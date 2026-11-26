@@ -56,7 +56,6 @@ export function VoiceRecorder({ onUse, onCancel, autoStart = false }: { onUse: (
   };
 
   // Unmount only: stop the microphone and close the audio context, whatever was reached.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => () => teardown(), []);
 
   // Stop capture in the native event handler (D249), even before React removes these controls.
