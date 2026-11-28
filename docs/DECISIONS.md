@@ -7979,7 +7979,9 @@ through shared clock updates and keeps their membership. When the party is still
 listener’s next Play releases the hold and catches up locally. This hold belongs to the active
 account and party instance. The existing shared clock check consumes the deadline even while
 audio is paused, before a shared seek or playback start can bring that listener back. Host-only
-rooms can keep advancing even while their host is held (D326).
+rooms can keep advancing even while their host is held (D326). The room’s ordinary permissions
+still govern Seek and Rate. A member who can use those controls can move the shared clock and
+keep their own device quiet.
 
 **Rejected.** Pausing the element alone lets the next shared update start it again. Sending a
 shared Pause stops the other listeners. Leaving the party would change membership without a tap.
@@ -7990,6 +7992,8 @@ A browser covered by D322 can arm End of track for the active party file. It sta
 when it ends locally or when the shared clock reaches a later file. The existing shared advance
 still runs for members who remain awake. A new timer set while asleep applies to the file the
 listener wakes to. The sleeper uses the same local hold and explicit wake as the timed setting.
+Before the timer fires, a backward room seek keeps the originally selected file as the target.
+Turn the timer off and choose End of track again to target the room’s current file.
 
 **Rejected.** Waiting only for the local ended event can miss the boundary when a different
 player reaches it first. Stopping the shared clock would interrupt other members.
@@ -8003,6 +8007,8 @@ at zero or stops at the final file’s duration, increments both revisions and b
 Speech tracking continues at ordinary file changes. The existing clock revision and
 `fromTrack` checks supersede late client commands. The final server stop has no named
 pauser and also ends a local browser End of track timer when its media event is late.
+If an awake host is still behind at the fallback, the room can move to the next file while
+some of the previous file remains unheard on that host’s device.
 
 Manual controls still belong to the host. Guests can keep listening through a local host sleep
 and hosts can catch up with one Play (D322, D323). Paused parties wait to resume and an empty
@@ -8031,3 +8037,12 @@ selected window right away. A loading or failed window still shows its own statu
 
 **Rejected.** Replacing the page at the counter boundary can make the words turn ahead of the
 narrator. Fetching the previous transcript again would add work when the page was already visible.
+
+## D332. Show host-only speed authority in the phone player
+
+The speed sheet shows the shared rate while the loaded edition belongs to the listener’s room,
+including while local audio is held. In a host-only room, only the host can change it. Guests
+see that rule next to the disabled speed controls. The sheet follows host handoff while it is
+open and still offers personal default settings. A different audio edition uses its own speed.
+
+**Rejected.** Showing an enabled picker invites guests to submit a change that the room refuses.

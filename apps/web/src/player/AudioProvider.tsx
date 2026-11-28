@@ -1146,7 +1146,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   return (
     <AudioContext.Provider value={controller}>
       <AudioTransportPlayingContext.Provider value={joinedParty ? !isPartySleeping() && (intendedPlaying() ?? joinedParty.playing) : state.playing}>
-        <AudioSpeedContext.Provider value={state.speed}>
+        <AudioSpeedContext.Provider value={joinedParty?.rate ?? state.speed}>
           <AudioNowPlayingContext.Provider value={nowPlaying}>
             <AudioElapsedSecondsContext.Provider value={Math.max(0, Math.floor(position))}>
               <AudioStateContext.Provider value={state}>{children}</AudioStateContext.Provider>
@@ -1202,7 +1202,7 @@ export function useAudioElapsedSeconds(): number {
   return useContext(AudioElapsedSecondsContext);
 }
 
-/** The chosen speed for the speed button and sheet (D279). */
+/** The room’s rate or the chosen solo speed for the button and sheet (D279, D332). */
 export function useAudioSpeed(): number {
   return useContext(AudioSpeedContext);
 }
