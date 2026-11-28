@@ -109,6 +109,8 @@ export class SectionFrame {
     this.iframe.style.height = `${g.height}px`;
     // Measure with a one-page-wide viewport; the layout itself is fixed by html's width.
     this.iframe.style.width = `${g.width}px`;
+    // Flush the hidden document's styles so the current font requests exist before awaiting ready (D307).
+    if (!this.visible) void doc.documentElement.scrollWidth;
     try {
       await doc.fonts?.ready;
     } catch {

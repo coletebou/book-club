@@ -13,7 +13,8 @@ through, and opens the reader there on a device that has never counted this book
 - **first page**: from navigation to the saved page drawn on screen (the reader's `data-start`);
 - **page turn**: a tap on "next page" while the pages are still being counted, until the next
   page is on screen;
-- **page numbers**: until "Page X of Y" (exact, book-wide) is shown;
+- **page numbers**: until "Page X of Y" (exact, book-wide) is shown, plus a fingerprint per
+  layout of every stored section count, contents page and story start for the first open;
 - then the same again on the same device (page counts cached for this layout), and, in Chromium,
   a fresh device on an emulated phone network (150 ms round trips, 9 Mbit/s).
 
@@ -49,6 +50,14 @@ count 27 % faster in WebKit and 11 % in Chromium, with exactly the same page num
 next sections ahead was tried and dropped: opening a book already keeps every file of it on the
 device (D19), which warms the HTTP cache for the counter, and the extra requests only competed on a
 slow network (7.7 s without them, 8.7 s with them).
+
+### Bounded parallel section loads (D307)
+
+In two matched low-pressure Linux WebKit pairs at the iPhone 15 viewport, the synthetic EPUB
+reached exact page numbers in 61.0 s, down from 77.7 s. The total stayed at 4,061 and the recorded
+layout, section counts, contents pages and story start all matched. Median in-count page turn
+was 1.122 s versus 1.104 s. Median first-page paint was 2.432 s versus 2.199 s. Chromium's full
+fingerprint also matched across builds at 1,476 pages.
 
 ## Limits
 

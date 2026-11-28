@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { type Page, expect, test } from '@playwright/test';
@@ -52,6 +53,47 @@ async function openAndTime(page: Page, url: string) {
   return { firstPage, pageTurn, numbers, label, countUpdates };
 }
 
+interface StoredPageCount {
+  key: string;
+  sectionPages: number[];
+  tocPages: number[];
+  storyStart: { section: number; page: number };
+}
+
+async function pageCountFingerprints(page: Page, publication: Publication) {
+  const prefix = `${publication.editionId}|`;
+  const entries = await page.evaluate((prefix) => new Promise<StoredPageCount[]>((resolve, reject) => {
+    const open = indexedDB.open('bookclub');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const database = open.result;
+      try {
+        const transaction = database.transaction('pagecounts');
+        const request = transaction.objectStore('pagecounts').getAll(IDBKeyRange.bound(prefix, `${prefix}\uffff`));
+        transaction.oncomplete = () => {
+          database.close();
+          resolve(request.result);
+        };
+        transaction.onabort = () => {
+          database.close();
+          reject(transaction.error);
+        };
+      } catch (error) {
+        database.close();
+        reject(error);
+      }
+    };
+  }), prefix);
+
+  expect(entries.length).toBeGreaterThan(0);
+  return entries.map(({ key, sectionPages, tocPages, storyStart }) => {
+    expect(sectionPages).toHaveLength(publication.sections.length);
+    expect(tocPages).toHaveLength(publication.toc.length);
+    const counts = JSON.stringify({ sectionPages, tocPages, storyStart });
+    return { layout: key.slice(prefix.length), sha256: createHash('sha256').update(counts).digest('hex') };
+  });
+}
+
 test(`${synthetic ? 'A synthetic long EPUB' : 'War and Peace'} opens at a saved place`, async ({ browser }, info) => {
   const club = await makeClub([]);
   const fileName = synthetic ? 'synthetic-long.epub' : 'war-and-peace.epub';
@@ -82,6 +124,7 @@ test(`${synthetic ? 'A synthetic long EPUB' : 'War and Peace'} opens at a saved 
     expect(first.countUpdates, 'an instrumented build must report EPUB reader commits').not.toBeNull();
     expect(first.countUpdates?.repeated).toBeLessThanOrEqual(25);
   }
+  const firstPageCounts = await pageCountFingerprints(page, pub);
   const second = await openAndTime(page, url);
   // On a phone's network (Chromium can emulate one): 150 ms round trips, 9 Mbit/s down, on a
   // device that has not counted this book's pages yet (a fresh context).
@@ -100,6 +143,7 @@ test(`${synthetic ? 'A synthetic long EPUB' : 'War and Peace'} opens at a saved 
     characters: pub.sections.reduce((n, s) => n + s.textLength, 0),
     ingestMs: ingest,
     firstOpen: first,
+    firstPageCounts,
     secondOpen: second,
     slowNetwork,
   };
