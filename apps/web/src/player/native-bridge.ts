@@ -52,6 +52,8 @@ export interface NativeQueue {
   readonly acceptsSelectedRate?: boolean;
   /** Every track in order: its absolute URL (as the element's `src` says it) and its lock-screen title. */
   readonly tracks: readonly { readonly url: string; readonly title: string }[];
+  /** Optional chapter markers within audio files, for the car's chapter list. */
+  readonly chapters?: readonly { readonly track: number; readonly ms: number; readonly title: string }[];
 }
 
 /** A status update from native: the element's state after whichever DOM event it names. */

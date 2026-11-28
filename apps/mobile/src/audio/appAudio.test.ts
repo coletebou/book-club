@@ -210,6 +210,37 @@ describe('CarPlay Cal controls in the app shell', () => {
     expect(next.pause).not.toHaveBeenCalled();
   });
 
+  it('renders embedded chapters from the signed-in page queue', async () => {
+    vi.setSystemTime(1_000);
+    mocks.fetch.mockResolvedValue(Response.json({ enabled: false }));
+    mocks.setWidgetSnapshot.mockImplementation(async (json) => { mocks.widgetJson = json; });
+    const { engine, extras } = await import('./appAudio');
+    const record = {
+      bookId: 'book01', clubId: 'club01', clubName: 'Book Club', title: 'A Tale in Three Chapters', author: 'Ada Tone',
+      coverUrl: 'https://books.test/cover', t: 0, percent: 0, label: 'Start', format: 'audio', finished: false, at: 1_000, stop: null,
+    };
+    extras.handle(JSON.stringify({
+      type: 'widgets', signedIn: true, userId: 'reader', snapshot: { generatedAt: 1_000, current: record, others: [] },
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    engine.handle(JSON.stringify({
+      type: 'queue', queue: {
+        bookId: record.bookId, editionId: 'edition', userId: 'reader', advance: true,
+        tracks: [{ url: 'https://books.test/book.m4b', title: record.title }],
+        chapters: [
+          { track: 0, ms: 0, title: 'Chapter One: The Start' },
+          { track: 0, ms: 4_000, title: 'Chapter Two: The Middle' },
+          { track: 0, ms: 8_000, title: 'Chapter Three: The End' },
+        ],
+      },
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    const model = JSON.parse(mocks.setCarPlayModel.mock.calls.at(-1)![0]);
+    expect(model.chapters?.rows.map((row: { id: string }) => row.id))
+      .toEqual(['chapter-at:book01:0:0', 'chapter-at:book01:0:4000', 'chapter-at:book01:0:8000']);
+  });
+
   it('hides the car control immediately when the account consent changes on the phone', async () => {
     mocks.fetch.mockResolvedValueOnce(Response.json({ enabled: true })).mockResolvedValueOnce(Response.json({ enabled: false }));
     const { extras } = await import('./appAudio');

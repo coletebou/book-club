@@ -18,6 +18,14 @@ const queue = (bookId: string, at: number, tracks = ['Chapter 1', 'Chapter 2', '
   tracks: tracks.map((title, i) => ({ url: `https://books.test/media/editions/e-${bookId}/tracks/${i}`, title })),
 });
 const kept = (bookId: string, track: number, ms: number, at: number): KeptPlace => ({ bookId, editionId: `e-${bookId}`, userId: 'u1', locator: { kind: 'audio', track, ms }, at, spans: [] });
+const markedQueue = (bookId: string, at: number): KeptQueue => ({
+  ...queue(bookId, at, ['A Tale in Three Chapters']),
+  chapters: [
+    { track: 0, ms: 0, title: 'Chapter One: The Start' },
+    { track: 0, ms: 4_000, title: 'Chapter Two: The Middle' },
+    { track: 0, ms: 8_000, title: 'Chapter Three: The End' },
+  ],
+});
 
 describe('what CarPlay lists (D221)', () => {
   it('lists only the books of the person signed in now, and plays only those opened on this phone', () => {
@@ -48,12 +56,26 @@ describe('what CarPlay lists (D221)', () => {
     expect(parseCarCommand('continue')).toEqual({ kind: 'continue' });
     expect(parseCarCommand('book:b-1_x')).toEqual({ kind: 'book', bookId: 'b-1_x' });
     expect(parseCarCommand('chapter:b1:12')).toEqual({ kind: 'chapter', bookId: 'b1', track: 12 });
+    expect(parseCarCommand('chapter-at:b1:0:4000')).toEqual({ kind: 'chapter', bookId: 'b1', track: 0, ms: 4_000 });
     expect(parseCarCommand('control:react:heart')).toEqual({ kind: 'control', id: 'react:heart' });
     expect(parseCarCommand('voice:cancel')).toEqual({ kind: 'voice', event: 'cancel' });
     expect(parseCarCommand('sheet:unavailable')).toEqual({ kind: 'sheet', event: 'unavailable' });
     // The car connecting is the audio session's news (appAudio.ts), not a tap.
     expect(parseCarCommand('connected')).toBeNull();
-    for (const bad of ['book:', 'book:a/b', 'chapter:b1:-1', 'chapter:b1:x', 'control:', 'control:a b', 'voice:nope', 'nope', 42, null]) expect(parseCarCommand(bad)).toBeNull();
+    for (const bad of ['book:', 'book:a/b', 'chapter:b1:-1', 'chapter:b1:x', 'chapter-at:b1:0:-1',
+      'chapter-at:b1:0:9999999999999999', 'control:', 'control:a b', 'voice:nope', 'nope', 42, null]) expect(parseCarCommand(bad)).toBeNull();
+  });
+
+  it('shows the three embedded chapters of a single audiobook file', () => {
+    const nowPlaying = { bookId: 'b1', track: 0, positionMs: 4_000, playing: true };
+    const model = carPlayModel({ snapshot: snapshot(book('b1', 'A Tale in Three Chapters')), queues: [markedQueue('b1', 5)], nowPlaying });
+    expect(model.chapters?.rows.map(({ id, title, playing }) => [id, title, playing])).toEqual([
+      ['chapter-at:b1:0:0', 'Chapter One: The Start', false],
+      ['chapter-at:b1:0:4000', 'Chapter Two: The Middle', true],
+      ['chapter-at:b1:0:8000', 'Chapter Three: The End', false],
+    ]);
+    expect(model.upNext).toEqual(model.chapters);
+    expect(model.continue?.detail).toBe('Chapter Two: The Middle');
   });
 
   it('shows the active book in Up Next while browsing another book’s Chapters', () => {
@@ -96,6 +118,13 @@ describe('the audiobooks kept on the device for the car (D221)', () => {
   it('drops what it cannot read', () => {
     expect(parseKeptQueues('not json')).toEqual([]);
     expect(parseKeptQueues(JSON.stringify([queue('b1', 1), { bookId: 'b2' }, { ...queue('b3', 1), tracks: [] }]))).toEqual([queue('b1', 1)]);
+  });
+
+  it('keeps the old playable file when an optional marker list is invalid', () => {
+    const oneFile = queue('b1', 1, ['A Tale in Three Chapters']);
+    expect(parseKeptQueues(JSON.stringify([{ ...oneFile, chapters: [
+      { track: 0, ms: 0, title: 'Start' }, { track: 1, ms: 4_000, title: 'Unknown track' },
+    ] }]))).toEqual([oneFile]);
   });
 
   it('writes each change through, but not the same queue again; and forgets everything signing out', async () => {
@@ -343,6 +372,57 @@ describe('a tap in the car (D221)', () => {
     expect(engine.playFromCar).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), 1, 777);
     await driver.command('chapter:book01:9');
     expect(engine.playFromCar).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps new embedded chapters for an already saved file and plays the selected marker after restart', async () => {
+    const old = queue('book01', 5, ['A Tale in Three Chapters']);
+    let stored = JSON.stringify([{ ...old, bookmark: { trackUrl: old.tracks[0]!.url, ms: 5_500 } }]);
+    const file = {
+      read: async () => stored,
+      write: vi.fn(async (json: string) => { stored = json; }),
+      remove: vi.fn(async () => {}),
+    };
+    const first = setup({ file });
+    await first.queues.ready;
+    first.queues.keep(markedQueue('book01', 6));
+    await vi.waitFor(() => expect(file.write).toHaveBeenCalledOnce());
+
+    const { driver, engine, native, queues } = setup({ file, kept: kept('book01', 0, 5_500, 10) });
+    await queues.ready;
+    expect(driver.model().chapters?.rows[0]).toMatchObject({ title: 'Bookmark', detail: 'Chapter Two: The Middle' });
+    driver.setNowPlaying({ bookId: 'book01', track: 0, position: 4.5, playing: true });
+    expect(driver.model().upNext?.rows.find((row) => row.playing)?.id).toBe('chapter-at:book01:0:4000');
+    native.setCarPlayModel.mockClear();
+    driver.setNowPlaying({ bookId: 'book01', track: 0, position: 5.5, playing: true });
+    expect(native.setCarPlayModel).not.toHaveBeenCalled();
+    driver.setNowPlaying({ bookId: 'book01', track: 0, position: 8.1, playing: true });
+    expect(driver.model().upNext?.rows.find((row) => row.playing)?.id).toBe('chapter-at:book01:0:8000');
+    expect(native.setCarPlayModel).toHaveBeenCalledOnce();
+
+    await driver.command('chapter-at:book01:0:4000');
+    expect(engine.playFromCar).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), 0, 5_500);
+    await driver.command('chapter-at:book01:0:8000');
+    expect(engine.playFromCar).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), 0, 8_000);
+    await driver.command('chapter-at:book01:0:7500');
+    await driver.command('chapter:book01:0'); // The file-only row was displayed before the queue gained markers.
+    expect(engine.playFromCar).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses the latest position if chapter markers change between player reports', async () => {
+    const { driver, native, queues } = setup();
+    await queues.ready;
+    const original = markedQueue('book01', 6);
+    queues.keep(original);
+    driver.setNowPlaying({ bookId: 'book01', track: 0, position: 4.5, playing: false });
+    expect(driver.model().continue?.detail).toBe('Chapter Two: The Middle');
+    native.setCarPlayModel.mockClear();
+    driver.setNowPlaying({ bookId: 'book01', track: 0, position: 5.5, playing: false });
+    expect(native.setCarPlayModel).not.toHaveBeenCalled();
+
+    const [first, middle, end] = original.chapters!;
+    queues.keep({ ...original, at: 7, chapters: [first!, middle!, { track: 0, ms: 5_000, title: 'Interlude' }, end!] });
+    driver.refresh();
+    expect(driver.model().continue?.detail).toBe('Interlude');
   });
 
   it('saves the active place locally and starts that bookmark after reopening offline', async () => {

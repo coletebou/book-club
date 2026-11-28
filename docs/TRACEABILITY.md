@@ -786,3 +786,9 @@ together; an optional Live Activity and iOS widgets.
 | ID | Requirement | Code | Verification |
 |---|---|---|---|
 | PERF19 | Live presence updates member places without re-rendering the whole library route | `apps/web/src/pages/LibraryPage.tsx`, `apps/web/src/lib/realtime.ts` | `e2e/perf/audio-renders.spec.ts` measures commits and checks the listener's moving marker. `realtime.test.ts` checks immutable snapshots and `e2e/tests/presence.spec.ts` checks live and saved places. |
+
+## CarPlay embedded chapters (D324)
+
+| # | Requirement | Code | Test |
+|---|---|---|---|
+| CP37 | Chapters and Up Next can show and start at embedded markers from a kept audiobook file. The selected chapter resumes its own saved place, a different chapter opens at its marker and old or malformed queues remain playable | `apps/web/src/player/useNativeQueue.ts`, `apps/mobile/src/audio/appAudio.ts`, `apps/mobile/src/carplay/{model,keptQueues,CarPlayDriver}.ts` | e2e `player-chapters.spec.ts` (M4B markers over the shell protocol); mobile `carplay.test.ts` (display, active row, disk upgrade, restart, validated tap and legacy queue) |

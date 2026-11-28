@@ -7942,3 +7942,19 @@ preview in view.
 
 **Rejected.** Looking up the next audio file misses chapters inside a single recording. Adding
 another button repeats a control the player already has.
+
+## D324. CarPlay lists chapters embedded in an audiobook file
+
+The page sends the embedded chapter titles, track indexes and millisecond offsets from the
+player's own chapter list (D254). The app stores these optional markers with the signed-in
+account's existing car queue and bookmark. Queues without usable markers keep their track rows.
+A tap carries the file index and marker offset and must match the currently kept queue. It resumes
+the saved place within the selected chapter, or seeks to the beginning of the selected chapter.
+Up Next highlights the marker that is playing and refreshes when the marker or playing state
+changes. The head unit's existing list cap still reserves the final chapter (D267).
+
+**Rejected.** A file-only list made the chapters inside one M4B unreachable. Deriving offsets from
+track names would guess at audio the player has no marker for. A marker's display index could point
+at a different chapter after a queue refresh.
+
+**Ships via.** The web app and iOS JavaScript update. Older shells can still play the file rows.
