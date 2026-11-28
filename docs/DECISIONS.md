@@ -7939,3 +7939,42 @@ preview in view.
 
 **Rejected.** Looking up the next audio file misses chapters inside a single recording. Adding
 another button repeats a control the player already has.
+
+## D322. Keep a browser quiet after timed sleep during shared listening
+
+A timed browser sleep pauses only the listener who set it. The player holds this member’s audio
+through shared clock updates and keeps their membership. When the party is still playing, the
+listener’s next Play releases the hold and catches up locally. This hold belongs to the active
+account and party instance. The existing shared clock check consumes the deadline even while
+audio is paused, before a shared seek or playback start can bring that listener back. Host-only
+rooms can keep advancing even while their host is held (D326).
+
+**Rejected.** Pausing the element alone lets the next shared update start it again. Sending a
+shared Pause stops the other listeners. Leaving the party would change membership without a tap.
+
+## D323. Keep end-of-track sleep local during shared listening
+
+A browser covered by D322 can arm End of track for the active party file. It stays on that file
+when it ends locally or when the shared clock reaches a later file. The existing shared advance
+still runs for members who remain awake. A new timer set while asleep applies to the file the
+listener wakes to. The sleeper uses the same local hold and explicit wake as the timed setting.
+
+**Rejected.** Waiting only for the local ended event can miss the boundary when a different
+player reaches it first. Stopping the shared clock would interrupt other members.
+
+## D326. Advance a host-only listening party from its shared clock
+
+The PartyManager tick can finish the current file in a playing host-only room. It uses the
+edition’s stored file duration plus half a second of grace so the awake host can still send
+its existing ended command. The first end event wins. The server advances to the next file
+at zero or stops at the final file’s duration, increments both revisions and broadcasts.
+Speech tracking continues at ordinary file changes. The existing clock revision and
+`fromTrack` checks supersede late client commands. The final server stop has no named
+pauser and also ends a local browser End of track timer when its media event is late.
+
+Manual controls still belong to the host. Guests can keep listening through a local host sleep
+and hosts can catch up with one Play (D322, D323). Paused parties wait to resume and an empty
+party ends. Rooms with shared controls keep their client-led handoff.
+
+**Rejected.** Allowing guest end commands in host-only rooms adds a guest control exception.
+Depending solely on the host’s player stalls at the boundary when the host’s audio is held.
