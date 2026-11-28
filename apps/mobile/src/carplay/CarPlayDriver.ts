@@ -1,7 +1,7 @@
 import { type AudioMetadata } from 'expo-audio';
-import { WidgetSnapshotSchema, type WidgetSnapshot } from '@bookclub/shared';
 import { type AudioPlace, type KeptPlace } from '../audio/BackgroundProgress';
 import { type Queue } from '../audio/NativeAudioEngine';
+import { readWidgetSnapshot, type StoredWidgetSnapshot } from '../widgets/widgetSnapshot';
 import { type BookmarkTarget, type KeptQueues } from './keptQueues';
 import { type CarAction, type CarCommand, type CarControls, type CarNav, type CarNowPlaying, type CarPlayModel, type CarVoice, type KeptQueue, NOT_READY, bookmarkPlace, carPlayModel, chapterAtPlace, parseCarCommand } from './model';
 
@@ -97,15 +97,8 @@ export class CarPlayDriver {
   constructor(private readonly deps: CarPlayDriverDeps) {}
 
   /** The widgets' snapshot, as the App Group has it: the books, and whose they are. */
-  private snapshot(): WidgetSnapshot | null {
-    if (this.signedOut) return null;
-    try {
-      const json = this.deps.native.widgetSnapshot();
-      const parsed = json ? WidgetSnapshotSchema.safeParse(JSON.parse(json)) : null;
-      return parsed?.success ? parsed.data : null;
-    } catch {
-      return null;
-    }
+  private snapshot(): StoredWidgetSnapshot | null {
+    return this.signedOut ? null : readWidgetSnapshot(this.deps.native);
   }
 
   setSignedOut(signedOut: boolean): void {

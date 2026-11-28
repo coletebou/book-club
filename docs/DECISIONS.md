@@ -7433,6 +7433,15 @@ car snapshot until the new account's publication is ready. Stop the old audioboo
 invalidate pending car selections, and clear its saved queues, bookmarks, progress and media tickets
 as at sign-out. Recheck the new account's Cal consent once its snapshot is available. An envelope
 from an older page can still refresh the existing session without changing the last known account.
+The App Group snapshot keeps the known account from the page's envelope. On a cold launch this
+lets CarPlay match a saved queue and bookmark to that account, including books shared by both
+accounts. A newly identified account clears the old publication before its covers load, including
+when the previous snapshot had no owner. On the first page report after launch, a stale car-owned
+player stops and the page can keep its already opened audiobook. Older snapshots without the
+account field use the existing book match until an account is known.
+Build 9 invalidates an older publication through its native generation. Build 7 serializes a
+second clear after any earlier publication. Terminating build 7 in that window can leave its
+previous snapshot on disk.
 The normal web device wipe on sign-out or account replacement still clears the reaction outbox.
 When a changed signed-in envelope arrives without that wipe, D283 keeps its durable taps by owner.
 

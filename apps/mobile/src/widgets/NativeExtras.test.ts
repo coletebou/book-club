@@ -27,6 +27,17 @@ describe('the widgets’ data, from the page (D188, D189)', () => {
     extras.handle(JSON.stringify({ type: 'widgets', snapshot: { generatedAt: 1, current: { bookId: 'b1' }, others: [] }, covers: { b1: 'https://books.example/c.webp', bad: 'javascript:x' } }));
     expect(n.setWidgetSnapshot).toHaveBeenCalledWith(JSON.stringify({ generatedAt: 1, current: { bookId: 'b1' }, others: [] }), { b1: 'https://books.example/c.webp' });
   });
+  it('persists the account on the car snapshot and keeps it through a legacy page report', async () => {
+    const n = native();
+    const extras = new NativeExtras(n, new LiveActivityDriver(n));
+    const snapshot = { generatedAt: 1, current: { bookId: 'book01' }, others: [] };
+    extras.handle(JSON.stringify({ type: 'widgets', signedIn: true, userId: 'reader-a', snapshot }));
+    expect(JSON.parse(n.setWidgetSnapshot.mock.calls[0]![0])).toMatchObject({ userId: 'reader-a' });
+
+    extras.handle(JSON.stringify({ type: 'widgets', signedIn: true, snapshot: { ...snapshot, generatedAt: 2 } }));
+    await vi.waitFor(() => expect(n.setWidgetSnapshot).toHaveBeenCalledTimes(2));
+    expect(JSON.parse(n.setWidgetSnapshot.mock.calls[1]![0])).toMatchObject({ userId: 'reader-a', generatedAt: 2 });
+  });
   it('clears the widgets when there is nobody’s reading to show, and ignores what is not its own', () => {
     const n = native();
     const extras = new NativeExtras(n, new LiveActivityDriver(n));
@@ -56,7 +67,7 @@ describe('the widgets’ data, from the page (D188, D189)', () => {
     extras.handle(JSON.stringify({ type: 'widgets', signedIn: true, userId: 'reader-a', snapshot: { generatedAt: 1, current: null, others: [] }, covers: {} }));
     expect(n.clearWidgets).toHaveBeenCalledTimes(1);
     expect(onSnapshot).toHaveBeenLastCalledWith(false);
-    expect(onWidgetAccount).toHaveBeenCalledWith('reader-a');
+    expect(onWidgetAccount).toHaveBeenCalledWith('reader-a', null);
     expect(n.shareSession).toHaveBeenLastCalledWith('https://books.example', true);
   });
 
@@ -101,17 +112,17 @@ describe('the widgets’ data, from the page (D188, D189)', () => {
     const extras = new NativeExtras(n, new LiveActivityDriver(n), null, onSnapshot, undefined, onWidgetAccount);
     const report = (id: string | null, userId: string) => extras.handle(JSON.stringify({ type: 'widgets', signedIn: id !== null, userId, snapshot: { current: id ? { bookId: id } : null } }));
     report('old-book', 'old-reader');
-    expect(onWidgetAccount.mock.calls).toEqual([['old-reader']]);
+    expect(onWidgetAccount.mock.calls).toEqual([['old-reader', null]]);
     expect(onSnapshot).not.toHaveBeenCalled();
     report(null, 'old-reader');
     expect(n.clearWidgets).toHaveBeenCalledOnce();
     report('new-book', 'current-reader');
-    expect(onWidgetAccount.mock.calls).toEqual([['old-reader'], ['current-reader']]);
+    expect(onWidgetAccount.mock.calls).toEqual([['old-reader', null], ['current-reader', null]]);
     expect(onSnapshot.mock.calls).toEqual([[true]]);
     expect(n.setWidgetSnapshot).not.toHaveBeenCalled();
     expect(n.setWidgetSnapshotForGeneration.mock.calls).toEqual([
-      ['{"current":{"bookId":"old-book"}}', {}, 'old'],
-      ['{"current":{"bookId":"new-book"}}', {}, 'new'],
+      ['{"current":{"bookId":"old-book"},"userId":"old-reader"}', {}, 'old'],
+      ['{"current":{"bookId":"new-book"},"userId":"current-reader"}', {}, 'new'],
     ]);
     await Promise.resolve();
     resolveOld(true);

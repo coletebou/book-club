@@ -1,5 +1,11 @@
 import { IdSchema } from '@bookclub/shared';
 import { type BookClubNativeApi, type NowPlayingRecord } from '../../modules/book-club-native';
+import { readWidgetSnapshot } from './widgetSnapshot';
+
+interface WidgetAccount {
+  readonly userId: string;
+  readonly reported: boolean;
+}
 
 /**
  * The page's messages for the widgets and the Live Activity (D188, D189), on the same channel as
@@ -10,7 +16,7 @@ export class NativeExtras {
   /**
    * `origin`: the server whose session the Messages extension may use (D220); none, none shared.
    * `onSnapshot` hears each snapshot once the App Group has it (CarPlay lists its books, D221).
-   * `onWidgetAccount` tells the outbox which account the page reports before any cover downloads (D283).
+   * `onWidgetAccount` reports the page's account and the last known one before cover downloads (D284).
    */
   constructor(
     private readonly native: BookClubNativeApi | null,
@@ -18,7 +24,7 @@ export class NativeExtras {
     private readonly origin: string | null = null,
     private readonly onSnapshot: (signedOut: boolean) => void = () => {},
     private readonly onCalConsentChanged: () => void = () => {},
-    private readonly onWidgetAccount: (userId: string | null) => void = () => {},
+    private readonly onWidgetAccount: (userId: string | null, previous: WidgetAccount | null) => void = () => {},
   ) {}
 
   /**
@@ -27,6 +33,7 @@ export class NativeExtras {
    * snapshot, the cookie decides (and the server, which ended a session signed out of, answers).
    */
   private signedIn = true;
+  private widgetAccount: WidgetAccount | null | undefined;
   private snapshotVersion = 0;
   private widgetWrite: Promise<void> | null = null;
 
@@ -37,6 +44,11 @@ export class NativeExtras {
     void next.then(() => {
       if (this.widgetWrite === next) this.widgetWrite = null;
     });
+  }
+
+  private clearWidgetPublication(): void {
+    this.native?.clearWidgets();
+    if (this.widgetWrite) this.writeWidgets(() => this.native?.clearWidgets());
   }
 
   /**
@@ -68,15 +80,30 @@ export class NativeExtras {
       // An empty library clears the display. Keep the old sign-out shape for older pages (D235).
       this.signedIn = typeof msg.signedIn === 'boolean' ? msg.signedIn : !empty;
       const owner = IdSchema.safeParse(msg.userId);
-      if (this.signedIn) this.onWidgetAccount(owner.success ? owner.data : null);
+      if (this.signedIn) {
+        const stored = this.widgetAccount === undefined || (this.widgetAccount === null && owner.success)
+          ? readWidgetSnapshot(this.native) : null;
+        if (this.widgetAccount === undefined) {
+          this.widgetAccount = stored?.userId ? { userId: stored.userId, reported: false } : null;
+        }
+        const previous = this.widgetAccount;
+        const userId = owner.success ? owner.data : null;
+        if (userId !== null) this.widgetAccount = { userId, reported: true };
+        // Persist the absence of the old snapshot before publishing the newly identified account.
+        if (userId !== null && userId !== previous?.userId && !empty && (previous || stored || this.widgetWrite)) {
+          this.clearWidgetPublication();
+        }
+        this.onWidgetAccount(userId, previous);
+      } else {
+        this.widgetAccount = null;
+      }
       const version = ++this.snapshotVersion;
       if (empty || !this.signedIn) {
-        this.native?.clearWidgets();
-        if (this.widgetWrite) this.writeWidgets(() => this.native?.clearWidgets());
+        this.clearWidgetPublication();
         this.onSnapshot(!this.signedIn);
       } else {
         const native = this.native;
-        const json = JSON.stringify(msg.snapshot);
+        const json = JSON.stringify({ ...msg.snapshot, userId: this.widgetAccount?.userId });
         if (native?.beginWidgetSnapshot && native.setWidgetSnapshotForGeneration) {
           const generation = native.beginWidgetSnapshot();
           void native.setWidgetSnapshotForGeneration(json, covers, generation).then((published) => {
