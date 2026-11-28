@@ -2,6 +2,7 @@ import { type FastifyInstance } from 'fastify';
 import { CAL_HANDS_FREE_MAX_MS, CAL_HANDS_FREE_MAX_TURNS, TurnBuffer } from '@bookclub/shared';
 import { originAllowed } from '../auth/plugin';
 import { calConsentFor } from '../cal/consent';
+import { CAL_REPLY_PENDING, calRepliesFor } from '../cal/reply-lifetime';
 import { calBudgetSpent, conversationById, settingsFor } from '../cal/store';
 import { runVoiceTurn } from '../cal/voice/pipeline';
 import { voiceRateLimiterFor } from '../cal/voice/transcription';
@@ -56,6 +57,7 @@ function parseControl(raw: string): ControlMessage | null {
  */
 export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
   const rateLimiter = voiceRateLimiterFor(ctx);
+  const replies = calRepliesFor(ctx);
 
   app.get<{ Querystring: { clubId?: string; conversationId?: string } }>('/ws/cal/voice', { websocket: true }, (socket, request) => {
     const origin = request.headers.origin;
@@ -147,6 +149,10 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
         send({ type: 'turnDone', outcome: 'silent' });
         return;
       }
+      if (replies.pending(conversationId)) {
+        send({ type: 'error', message: CAL_REPLY_PENDING });
+        return;
+      }
       const bounded = handsFreeDeadline !== undefined;
       if (bounded && handsFreeTurns >= CAL_HANDS_FREE_MAX_TURNS) {
         stopAtLimit();
@@ -165,6 +171,7 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
       const wholeSeries = settingsFor(ctx.db, userId).whole_series === 1;
       if (bounded) handsFreeTurns += 1;
       const controller = new AbortController();
+      const releaseReply = replies.track(conversationId, controller.signal);
       abort = controller;
       const sendTurn = (data: unknown) => {
         if (!controller.signal.aborted) send(data);
@@ -201,6 +208,7 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
         ctx.log.error({ err, conversationId }, 'cal voice turn failed');
         send({ type: 'error', message: 'Cal had trouble with that. Try again.' });
       }).finally(() => {
+        releaseReply();
         if (abort === controller) abort = null;
       });
     };

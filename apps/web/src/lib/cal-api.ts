@@ -1,20 +1,9 @@
 import type { CalConsent, CalConsentBody } from '@bookclub/shared';
 import { EXPECTED_USER_HEADER, getPageUser } from './api';
 
-/** Cal's own content parts, mirroring apps/server/src/cal/types.ts (CalContentPart). */
-export type CalContentPart =
-  | { type: 'text'; text: string }
-  | { type: 'citation'; chunkId: string; bookId: string; bookTitle: string; chapterTitle: string | null; t: number; quote: string }
-  | { type: 'tool_use'; id: string; name: string; input: unknown }
-  | { type: 'tool_result'; toolUseId: string; name: string; summary: string };
+import type { CalMessage } from '../cal/text-reply';
 
-export interface CalMessage {
-  readonly id: string;
-  readonly role: 'user' | 'assistant';
-  readonly content: CalContentPart[];
-  readonly wholeSeries: boolean;
-  readonly createdAt: string;
-}
+export type { CalContentPart, CalMessage } from '../cal/text-reply';
 
 /** A thread with Cal (D183): titled by its first question; `bookTitle` is the book it was begun from, while that book is still there. */
 export interface CalConversationSummary {
@@ -94,60 +83,4 @@ async function uploadShelfFile(clubId: string, file: File, kind: 'pdf' | 'epub' 
     throw new Error(err?.message ?? `Cal could not take that file (${res.status}).`);
   }
   return data as CalShelfItem;
-}
-
-export interface StreamHandlers {
-  readonly onDelta?: (text: string) => void;
-  readonly onDone?: (message: CalMessage) => void;
-  readonly onError?: (message: string) => void;
-}
-
-/**
- * Send a message and stream Cal's reply (server-sent events over a plain fetch body, not
- * EventSource: the message is a POST body, and EventSource only does GET). Each line pair
- * `event: X\ndata: Y\n\n` is parsed by hand.
- */
-export async function streamCalMessage(conversationId: string, text: string, handlers: StreamHandlers): Promise<void> {
-  const user = getPageUser();
-  const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'text/event-stream' };
-  if (user) headers[EXPECTED_USER_HEADER] = user;
-  const res = await fetch(`/api/cal/conversations/${conversationId}/messages`, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers,
-    // No spoiler scope here (D183): the server uses the asker's standing setting for every turn.
-    body: JSON.stringify({ text }),
-  });
-  if (!res.ok || !res.body) {
-    const errText = await res.text().catch(() => '');
-    let message = `Cal could not answer (${res.status}).`;
-    try {
-      message = (JSON.parse(errText) as { error?: { message?: string } }).error?.message ?? message;
-    } catch {
-      // not JSON
-    }
-    handlers.onError?.(message);
-    return;
-  }
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let sep: number;
-    while ((sep = buffer.indexOf('\n\n')) !== -1) {
-      const block = buffer.slice(0, sep);
-      buffer = buffer.slice(sep + 2);
-      const eventLine = block.split('\n').find((l) => l.startsWith('event: '));
-      const dataLine = block.split('\n').find((l) => l.startsWith('data: '));
-      if (!eventLine || !dataLine) continue;
-      const event = eventLine.slice('event: '.length);
-      const data = JSON.parse(dataLine.slice('data: '.length)) as unknown;
-      if (event === 'delta') handlers.onDelta?.((data as { text: string }).text);
-      else if (event === 'done') handlers.onDone?.(data as CalMessage);
-      else if (event === 'error') handlers.onError?.((data as { message: string }).message);
-    }
-  }
 }
