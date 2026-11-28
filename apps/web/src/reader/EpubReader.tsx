@@ -34,7 +34,7 @@ import { useAudioControls } from '../player/audio-controls';
 import { ListenHere } from '../player/ListenHere';
 import { AlongStart, ReaderDock } from '../player/ReaderDock';
 import { useReaderAudio } from './useReaderAudio';
-import { useAudioState } from '../player/AudioProvider';
+import { useReaderAudioState } from './ReaderAudioScope';
 import { type Narration, followTarget, narrationAt, offsetNow, onPage, sentencesOf } from './readalong';
 import { useToast } from '../components/Toasts';
 import { api, newClientId } from '../lib/api';
@@ -47,7 +47,7 @@ import { flushOutbox } from '../lib/outbox';
 import { keepOffline, useEditionOffline } from '../lib/offline';
 import { keys, mergeComment, mergeRevealed, removeComment, useChatUnread, useReadAlong } from '../lib/queries';
 import { useSheetComments } from '../lib/threads';
-import { useClubPresence } from '../lib/realtime';
+import { useBookPresence } from '../lib/realtime';
 import { ChatSheet } from '../live/ChatSheet';
 import { MARKER_TARGET, type PageGeometry, type ReaderSettings, THEMES, layoutSignature, pageGeometry } from './epub/layout';
 import { type BookPage, type PageCounts, PageCounter, bookPage, tocPageNumbers } from './epub/pagecount';
@@ -153,11 +153,11 @@ export function EpubReader({ book, edition, publication, start, startSource, sta
   const [error, setError] = useState<string | null>(null);
   const [overlayTick, setOverlayTick] = useState(0);
   // Reading along (D46): this book's audiobook is in the player and lined up with this text.
-  const audioState = useAudioState();
-  const narrating = audioState.book?.id === book.id && audioState.edition?.readAlong?.textEditionId === edition.id ? audioState.edition : null;
-  const readAlong = useReadAlong(narrating?.id, narrating ? audioState.track : undefined);
+  const { matching: audioState } = useReaderAudioState();
+  const narrating = audioState && audioState.edition?.readAlong?.textEditionId === edition.id ? audioState.edition : null;
+  const readAlong = useReadAlong(narrating?.id, narrating ? audioState?.track : undefined);
   const sentences = useMemo(() => sentencesOf(readAlong.data), [readAlong.data]);
-  const narratedMs = Math.round(audioState.position * 1000);
+  const narratedMs = Math.round((audioState?.position ?? 0) * 1000);
   // Where the narrator is in the text (D184): a sentence, or not in it yet (the opening credits, a
   // track's announcement, a track of credits), or past it.
   const narration: Narration | null = narrating ? narrationAt(readAlong.data, sentences, narratedMs) : null;
@@ -190,7 +190,7 @@ export function EpubReader({ book, edition, publication, start, startSource, sta
       });
   }, []);
   const listeningRef = useRef(false);
-  listeningRef.current = !!narrating && audioState.playing;
+  listeningRef.current = !!narrating && !!audioState?.playing;
   const [chapterEnd, setChapterEnd] = useState<ChapterEndInfo | null>(null);
   /** Just read past the club's next stop (D53), and who else is there. */
   const [atStop, setAtStop] = useState<MeetingReachedInfo | null>(null);
@@ -224,7 +224,7 @@ export function EpubReader({ book, edition, publication, start, startSource, sta
   const placeAt = useRef<number | null>(startSource === 'link' ? resumeAt : startAt);
   /** The furthest this screen has counted as read, which the server may not have said back yet. */
   const readHere = useRef(0);
-  const presence = useClubPresence(book.clubId);
+  const presence = useBookPresence(book.clubId, book.id);
   // Ask Cal from the reader's own header (D170): no floating button here, where it would sit over
   // the page or the footer's controls.
   const cal = useClubCalContext();
@@ -688,7 +688,7 @@ export function EpubReader({ book, edition, publication, start, startSource, sta
 
   // Pressing play again means following the narrator again (once it starts, not already playing as
   // the reader opens: a link opened while listening stays where it was opened).
-  const playing = !!narrating && audioState.playing;
+  const playing = !!narrating && !!audioState?.playing;
   const wasPlaying = useRef(playing);
   useEffect(() => {
     if (playing && !wasPlaying.current) resumeFollowing();

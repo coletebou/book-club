@@ -8063,3 +8063,21 @@ changed the resulting page numbers.
 are released on an error, cancellation or a newer layout. Only a complete exact count is cached. On the
 synthetic 368-section EPUB, Linux WebKit’s time to exact numbers fell from 77.7 to 61.0 s
 in two matched pairs, with identical section, contents and story-start counts.
+
+## D315. Keep playback renders inside the reader's own book
+
+**Decision.** Give the EPUB and PDF reader their open book's playback state. A small reader
+scope projects the existing audio context. It also keeps the global playing flag for the
+reading report's existing presence behavior (D46, D184). The other book's mini-player still
+has its own controls. Progress bars observe the current book's live locations, using the club
+subscription and retaining the same snapshot while its entries are unchanged.
+
+**Rejected.** Comparing books inside the reader after subscribing to the whole playback state
+still renders the document on each clock tick. Filtering an already subscribed club map in
+the reader similarly leaves renders from presence updates for other books.
+
+**Consequences.** With a different audiobook playing, settled Chromium EPUB and PDF renders
+both fell from 25 to zero over five seconds with 19 real clocks. The instrumented fixture
+checks received audiobook presence during the timed sample, page turns, pause and a live marker
+from another reader in the same book. The Chromium check runs in the Web performance workflow
+against a separate instrumented build. Existing read-along and retry behavior passes in both engines.

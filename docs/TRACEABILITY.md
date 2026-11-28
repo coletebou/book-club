@@ -810,3 +810,9 @@ together; an optional Live Activity and iOS widgets.
 | ID | Requirement | Code | Verification |
 |---|---|---|---|
 | PERF25 | Overlap at most two hidden section loads while keeping exact counts, page-turn responsiveness and cancellation | `apps/web/src/reader/epub/pagecount.ts`, `frame.ts` | `pagecount.test.ts`, `e2e/perf/long-book.spec.ts`, `e2e/tests/reader-pages.spec.ts` and `offline.spec.ts` |
+
+## Reader playback scope (D315)
+
+| ID | Requirement | Code | Verification |
+|---|---|---|---|
+| PERF27 | Unrelated playback and live markers for another book avoid full EPUB and PDF reader renders | `apps/web/src/reader/ReaderAudioScope.tsx`, `apps/web/src/reader/{EpubReader,PdfReader,useReaderAudio,useReadingReport}`, `apps/web/src/lib/realtime.ts` | `e2e/perf/reader-audio-renders.spec.ts` in `.github/workflows/performance.yml`, `e2e/tests/readalong.spec.ts`, and `e2e/tests/dock-listening.spec.ts` |

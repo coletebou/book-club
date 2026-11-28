@@ -3,7 +3,8 @@ import { useNavigate } from 'react-router';
 import { type BookDetail, type Edition, type Locator } from '@bookclub/shared';
 import { audiobookFor, needsStartTap, playFrom } from '../lib/two-formats';
 import { allowAudioOnly } from '../player/allow-audio-only';
-import { useAudio, useAudioState } from '../player/AudioProvider';
+import { useAudio } from '../player/AudioProvider';
+import { useReaderAudioState } from './ReaderAudioScope';
 import { tOf, translatePlace } from './position';
 
 /** The page on screen, on the book's timeline, and where it begins in its own edition. */
@@ -30,9 +31,9 @@ export interface PageOnScreen {
  */
 export function useReaderAudio(book: BookDetail, edition: Edition, page: PageOnScreen | null, along: string | null, flush?: () => Promise<unknown>) {
   const audio = useAudio();
-  const state = useAudioState();
+  const { matching: state, playing } = useReaderAudioState();
   const navigate = useNavigate();
-  const docked = state.book?.id === book.id && !!state.edition;
+  const docked = !!state?.edition;
   const audiobook = audiobookFor(book.editions, edition);
   const pageRef = useRef(page);
   pageRef.current = page;
@@ -116,8 +117,8 @@ export function useReaderAudio(book: BookDetail, edition: Edition, page: PageOnS
   }, [along, startT, book, audio, placeAtPage]);
   // Once it plays, the ask is answered: a pause later is a pause, not a start to prompt for.
   useEffect(() => {
-    if (asked && state.playing) setAsked(false);
-  }, [asked, state.playing]);
+    if (asked && playing) setAsked(false);
+  }, [asked, playing]);
 
-  return { play, listen, stop, openPlayer, docked, audiobook, startTap: needsStartTap(docked, state, asked) };
+  return { play, listen, stop, openPlayer, docked, audiobook, startTap: !!state && needsStartTap(docked, state, asked) };
 }
