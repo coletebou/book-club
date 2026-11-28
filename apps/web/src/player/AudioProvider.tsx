@@ -156,8 +156,8 @@ const PREFETCH_RETRY_MS = 5000;
 
 const AudioContext = createContext<AudioController | null>(null);
 const AudioStateContext = createContext<AudioState>(INITIAL);
-const AudioNowPlayingContext = createContext<Pick<AudioState, 'book' | 'edition' | 'track' | 'error'> & { readonly chapter: number | null }>({
-  book: INITIAL.book, edition: INITIAL.edition, track: INITIAL.track, error: INITIAL.error, chapter: null,
+const AudioNowPlayingContext = createContext<Pick<AudioState, 'book' | 'edition' | 'track' | 'error'> & { readonly chapter: number | null; readonly canSeek: boolean }>({
+  book: INITIAL.book, edition: INITIAL.edition, track: INITIAL.track, error: INITIAL.error, chapter: null, canSeek: true,
 });
 const AudioElapsedSecondsContext = createContext(0);
 const AudioSpeedContext = createContext<number>(DEFAULT_RATE);
@@ -1135,7 +1135,9 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   // Chapters change within a second. Only the mini player's clock uses whole seconds (D296).
   const { book, edition, track, position, error } = state;
   const chapter = edition ? chapterNamedAt(edition, track, position * 1000) : null;
-  const nowPlaying = useMemo(() => ({ book, edition, track, chapter, error }), [book, edition, track, chapter, error]);
+  // D333: The seek controls follow the loaded edition's room permissions.
+  const canSeek = !joinedParty || !joinedParty.settings.hostOnlyControls || joinedParty.hostId === selfId;
+  const nowPlaying = useMemo(() => ({ book, edition, track, chapter, error, canSeek }), [book, edition, track, chapter, error, canSeek]);
 
   // Media Session: the lock screen, Control Center, headphones, a watch or a car (D64, D190).
   useMediaSession(controller, state, audioRef, chapter);
@@ -1146,7 +1148,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   return (
     <AudioContext.Provider value={controller}>
       <AudioTransportPlayingContext.Provider value={joinedParty ? !isPartySleeping() && (intendedPlaying() ?? joinedParty.playing) : state.playing}>
-        <AudioSpeedContext.Provider value={state.speed}>
+        <AudioSpeedContext.Provider value={joinedParty?.rate ?? state.speed}>
           <AudioNowPlayingContext.Provider value={nowPlaying}>
             <AudioElapsedSecondsContext.Provider value={Math.max(0, Math.floor(position))}>
               <AudioStateContext.Provider value={state}>{children}</AudioStateContext.Provider>
@@ -1202,7 +1204,7 @@ export function useAudioElapsedSeconds(): number {
   return useContext(AudioElapsedSecondsContext);
 }
 
-/** The chosen speed for the speed button and sheet (D279). */
+/** The room’s rate or the chosen solo speed for the button and sheet (D279, D332). */
 export function useAudioSpeed(): number {
   return useContext(AudioSpeedContext);
 }
