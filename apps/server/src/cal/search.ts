@@ -12,6 +12,7 @@ export interface SearchOptions {
   readonly userId: string;
   readonly query: string;
   readonly wholeSeries: boolean;
+  readonly signal?: AbortSignal;
   readonly limit?: number;
   /** Which of the club's books it may draw on (D204); absent, all of them. */
   readonly books?: BookScope;
@@ -32,6 +33,8 @@ const CANDIDATE_LIMIT = 40;
  * chunk exists at all).
  */
 export async function hybridSearch(db: Db, embeddings: EmbeddingsProvider | null, options: SearchOptions): Promise<SearchHit[]> {
+  const { signal } = options;
+  signal?.throwIfAborted();
   const limit = options.limit ?? 8;
   const gate = new CalGate(db, options.userId, options.wholeSeries);
   const scope = options.books ?? null;
@@ -43,8 +46,10 @@ export async function hybridSearch(db: Db, embeddings: EmbeddingsProvider | null
   if (embeddings) {
     const candidates = embeddedChunksForClub(db, options.clubId, embeddings.name, embeddings.model, scope, shelf);
     if (candidates.length > 0) {
-      const { vectors } = await embeddings.embed([options.query]);
+      const { vectors } = await embeddings.embed([options.query], signal);
+      signal?.throwIfAborted();
       const scored = await vectorSearch(vectors[0]!, candidates, CANDIDATE_LIMIT);
+      signal?.throwIfAborted();
       vectorHits = scored.map((s) => ({ id: s.id }));
     }
   }

@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { type Client, type TestApp, closeApp, fileOf, joinClub, makeEpub, makeTestApp, setupOwner, uploadBook } from '../../test/helpers';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { type Client, type TestApp, allowCal, closeApp, fileOf, joinClub, makeEpub, makeTestApp, setupOwner, uploadBook } from '../../test/helpers';
 import { createSeries, setBookSeries } from './store';
 import { hybridSearch } from './search';
 import { FakeEmbeddingsProvider } from './embeddings/fake';
@@ -23,7 +23,7 @@ describe('Cal hybrid search + spoiler gate', () => {
   let t: TestApp;
 
   beforeEach(async () => {
-    t = await makeTestApp({ CAL_EMBEDDING_PROVIDER: 'fake' });
+    t = await makeTestApp({ CAL_TEST_FAKE_MODEL: 'true', CAL_EMBEDDING_PROVIDER: 'fake' });
   });
   afterEach(() => closeApp(t));
 
@@ -34,6 +34,36 @@ describe('Cal hybrid search + spoiler gate', () => {
     expect(rows.length).toBeGreaterThan(0);
     const status = t.ctx.db.get('SELECT status FROM cal_index_status WHERE kind = ? AND ref_id = ?', ['edition', editionId]);
     expect(status).toMatchObject({ status: 'ready' });
+  });
+
+  it('stops a cancelled search before reading chunks when its embedding returns late', async () => {
+    const { owner, club } = await setupOwner(t);
+    await allowCal(owner);
+    await uploadEpub(t, club.id, owner, [ch1], 'Alice Clone');
+    const ownerUserId = await userId(owner);
+    const embeddings = new FakeEmbeddingsProvider();
+    const embedded = await embeddings.embed(['alpha']);
+    let release!: (result: typeof embedded) => void;
+    const pending = new Promise<typeof embedded>((resolve) => { release = resolve; });
+    const embed = vi.spyOn(embeddings, 'embed').mockReturnValue(pending);
+    const controller = new AbortController();
+    const result = hybridSearch(t.ctx.db, embeddings, {
+      clubId: club.id, userId: ownerUserId, query: 'alpha', wholeSeries: false, signal: controller.signal,
+    }).catch((error: unknown) => error);
+
+    const chunkReads = vi.spyOn(t.ctx.db, 'get');
+    try {
+      expect(embed).toHaveBeenCalledOnce();
+      controller.abort(new Error('Search cancelled'));
+      release(embedded);
+      expect(await result).toBe(controller.signal.reason);
+      expect(chunkReads).not.toHaveBeenCalled();
+      expect(embed).toHaveBeenCalledWith(['alpha'], controller.signal);
+    } finally {
+      release(embedded);
+      await result;
+      chunkReads.mockRestore();
+    }
   });
 
   it('a chunk is only returned to a user who has read far enough to hold all of it', async () => {

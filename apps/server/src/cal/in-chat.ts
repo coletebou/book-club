@@ -12,6 +12,7 @@ import { runChatTurn } from './anthropic';
 import { calConsentFor, requireCalConsent, requireClubCalConsent } from './consent';
 import { embeddingsProviderFor } from './embeddings';
 import { DeterministicFakeChatModel } from './fake-model';
+import { CAL_TEXT_TURN_DEADLINE_MS } from './reply-lifetime';
 import { calBudgetSpent } from './store';
 import { type CalContentPart } from './types';
 
@@ -44,8 +45,6 @@ const CONTEXT_MESSAGES = 20;
 const CONTEXT_CHARS = 16_000;
 /** A fence a hair before the furthest place read: read to a place is read up to it (services/gating.ts READ_TO_STEP). */
 const BEFORE = 1e-9;
-/** How long one answer may take, tools and all, before he gives up on it (his panel's turns are bounded by the request). */
-const TURN_DEADLINE_MS = 3 * 60_000;
 
 /** What the asker is told when Cal will not answer (the panel's own words for the same, routes/cal.ts). */
 export const CAL_NOTICES = {
@@ -82,8 +81,8 @@ async function answer(ctx: AppContext, cal: ChatAgent, message: ChatMessageWithA
     const readBefore = book ? furthestRead(ctx, message.user_id, book) : 0;
     const turn = turnFor(ctx, cal, message, book, readBefore);
     const model = ctx.agents.calModel?.() ?? (ctx.config.CAL_TEST_FAKE_MODEL ? new DeterministicFakeChatModel(ctx.config.CAL_TEST_FAKE_MODEL_DELAY_MS) : undefined);
-    const signal = AbortSignal.any([AbortSignal.timeout(TURN_DEADLINE_MS), ctx.agents.shutdown]);
-    const result = await abortable(runChatTurn(
+    const signal = AbortSignal.any([AbortSignal.timeout(CAL_TEXT_TURN_DEADLINE_MS), ctx.agents.shutdown]);
+    const result = await runChatTurn(
       { ctx, embeddings: embeddingsProviderFor(ctx.config), model },
       {
         clubId: message.club_id,
@@ -102,7 +101,7 @@ async function answer(ctx: AppContext, cal: ChatAgent, message: ChatMessageWithA
         history: turn.history,
         message: turn.message,
       },
-    ), signal);
+    );
     // Still to be answered? Not a question deleted while he worked, nor one whose asker has left.
     const asked = chatMessageById(ctx.db, message.id);
     if (!asked || asked.deleted_at !== null || !membership(ctx.db, message.club_id, message.user_id)) return;
@@ -151,25 +150,6 @@ function typing(ctx: AppContext, cal: ChatAgent, message: ChatMessageWithAuthor)
     // Long past on every clock: a screen whose clock runs behind the server's drops it too.
     say(0);
   };
-}
-
-/** A promise, or its signal's abort, whichever comes first: a model that does not heed the signal cannot hold a shutdown either. */
-function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason as Error);
-  return new Promise<T>((resolve, reject) => {
-    const stop = () => reject(signal.reason as Error);
-    signal.addEventListener('abort', stop, { once: true });
-    work.then(
-      (value) => {
-        signal.removeEventListener('abort', stop);
-        resolve(value);
-      },
-      (err: unknown) => {
-        signal.removeEventListener('abort', stop);
-        reject(err instanceof Error ? err : new Error(String(err)));
-      },
-    );
-  });
 }
 
 /** The furthest place the asker has read in a book, on the shared timeline, by the very spans his search is gated by (D162). */

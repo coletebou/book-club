@@ -9,10 +9,11 @@ export class GeminiEmbeddingsProvider implements EmbeddingsProvider {
 
   constructor(private readonly apiKey: string, readonly model = 'gemini-embedding-001') {}
 
-  async embed(texts: readonly string[]): Promise<EmbedResult> {
+  async embed(texts: readonly string[], signal?: AbortSignal): Promise<EmbedResult> {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${this.model}:batchEmbedContents?key=${this.apiKey}`;
     const res = await fetch(url, {
       method: 'POST',
+      signal,
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         requests: texts.map((t) => ({ model: `models/${this.model}`, content: { parts: [{ text: t }] } })),
