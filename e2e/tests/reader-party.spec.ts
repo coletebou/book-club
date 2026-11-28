@@ -1,4 +1,5 @@
 import { type Page, expect, test } from '@playwright/test';
+import type { PartyState } from '@bookclub/shared';
 import { browserAs, clubWithAlice } from '../helpers/api';
 
 async function openReader(page: Page, bookId: string) {
@@ -141,15 +142,18 @@ for (const sharedState of ['playing', 'paused'] as const) {
       expect(after.seconds).toBeCloseTo(sleptAt, 1);
       await expect(guestAudio).toHaveAttribute('data-plays-during-sleep', '0');
 
+      const response = await club.owner.api.get(`/api/books/${book.id}/party`);
+      expect(response.ok()).toBe(true);
+      const room = (await response.json()) as PartyState;
+      expect(room.playing).toBe(true);
       await expect(play).toHaveAccessibleName('Play');
       await play.click();
       await expect.poll(async () => {
-        const [hostTime, guestNow] = await Promise.all([
-          hostSeconds(),
-          guestAudio.evaluate((el: HTMLAudioElement) => ({ paused: el.paused, seconds: el.currentTime })),
-        ]);
-        return !guestNow.paused && guestNow.seconds > sleptAt + 1 && Math.abs(hostTime - guestNow.seconds) < 1.5;
-      }).toBe(true);
+        const guestNow = await guestAudio.evaluate((el: HTMLAudioElement) => ({ paused: el.paused, seconds: el.currentTime }));
+        // The server clock is authoritative (D155). A headless background player can lag it.
+        const roomTime = room.position + ((Date.now() - room.updatedAt) / 1000) * room.rate;
+        return { ...guestNow, roomTime, advanced: guestNow.seconds > sleptAt + 1, trackingRoom: Math.abs(roomTime - guestNow.seconds) < 1.5 };
+      }).toMatchObject({ paused: false, advanced: true, trackingRoom: true });
       expect(sharedCommands).toBe(0);
     } finally {
       await Promise.all([hostContext.close(), guestContext.close(), club.owner.api.dispose(), club.members.Ana!.api.dispose()]);
