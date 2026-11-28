@@ -225,9 +225,9 @@ export class Realtime {
         break;
       }
       case 'presence:update': {
-        const club = this.presence.get(message.clubId) ?? new Map<string, PresenceEntry>();
+        const club = new Map(this.presence.get(message.clubId));
         club.set(message.entry.userId, message.entry);
-        this.presence.set(message.clubId, new Map(club));
+        this.presence.set(message.clubId, club);
         this.emit();
         break;
       }
@@ -442,17 +442,27 @@ export function realtime(): Realtime | null {
   return instance;
 }
 
-/** Subscribe to a club's live events while the component is mounted; returns its presence. */
-export function useClubPresence(clubId: string | undefined): ReadonlyMap<string, PresenceEntry> {
+/** Keep a club's live events subscribed while this route or feature is open. */
+export function useClubSubscription(clubId: string | undefined): void {
   useEffect(() => {
     if (!clubId || !instance) return;
     return instance.subscribe(clubId);
   }, [clubId]);
-  useSyncExternalStore(
-    (l) => instance?.listen(l) ?? (() => {}),
-    () => instance?.version() ?? 0,
-  );
-  return clubId && instance ? instance.presenceOf(clubId) : EMPTY;
+}
+
+function subscribeToRealtime(listener: Listener): () => void {
+  return instance?.listen(listener) ?? (() => {});
+}
+
+/** The presence snapshot for a club that is already subscribed. */
+export function useClubPresenceSnapshot(clubId: string | undefined): ReadonlyMap<string, PresenceEntry> {
+  return useSyncExternalStore(subscribeToRealtime, () => clubId && instance ? instance.presenceOf(clubId) : EMPTY);
+}
+
+/** Subscribe to a club's live events while the component is mounted; returns its presence. */
+export function useClubPresence(clubId: string | undefined): ReadonlyMap<string, PresenceEntry> {
+  useClubSubscription(clubId);
+  return useClubPresenceSnapshot(clubId);
 }
 
 export function useRealtimeConnected(): boolean {
