@@ -7,7 +7,7 @@ import { useAudioMaybe } from './AudioProvider';
 import { audioDisplayClock } from './native-bridge';
 
 const WORDS_PAGE_SIZE = 24;
-type NarratedLine = Pick<Sentence, 'index' | 'text' | 'startMs'>;
+type NarratedLine = Pick<Sentence, 'index' | 'text' | 'startMs' | 'endMs'>;
 type TimedLines = Pick<ReadAlongTrack, 'audioEditionId' | 'track' | 'wordTimings'>;
 
 function spokenWindowAt(ms: number, maxWindow: number): number {
@@ -19,7 +19,7 @@ function wordAt(words: readonly ReadAlongWordTiming[] | undefined, ms: number): 
 }
 
 /** Paint short words between transport updates. D260 wakes at the next change. */
-function useNarrationTime(audio: ReturnType<typeof useAudioMaybe>, data: TimedLines | undefined, sentences: readonly NarratedLine[], observedMs: number): number {
+function useNarrationTime(audio: ReturnType<typeof useAudioMaybe>, data: TimedLines | undefined, sentences: readonly NarratedLine[], observedMs: number, raw: boolean): number {
   const element = audio?.element;
   const playing = audio?.state.playing && !audio.state.buffering && audio.state.edition?.id === data?.audioEditionId && audio.state.track === data?.track;
   const timings = data?.wordTimings;
@@ -32,6 +32,7 @@ function useNarrationTime(audio: ReturnType<typeof useAudioMaybe>, data: TimedLi
     }
     let lastSentence = -2;
     let lastWord: ReadAlongWordTiming | undefined;
+    let lastRawPhraseActive = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const draw = () => {
       clearTimeout(timer);
@@ -39,15 +40,19 @@ function useNarrationTime(audio: ReturnType<typeof useAudioMaybe>, data: TimedLi
       const { seconds, advanceForMs } = audioDisplayClock(element);
       const ms = seconds * 1000;
       const sentence = sentenceIndexAt(sentences, ms);
+      const rawPhraseEnd = raw ? sentences[sentence]?.endMs : undefined;
+      const rawPhraseActive = rawPhraseEnd !== undefined && ms < rawPhraseEnd;
       const words = timings[sentence];
       const word = wordAt(words, ms);
-      if (sentence !== lastSentence || word !== lastWord) {
+      if (sentence !== lastSentence || word !== lastWord || rawPhraseActive !== lastRawPhraseActive) {
         lastSentence = sentence;
         lastWord = word;
+        lastRawPhraseActive = rawPhraseActive;
         setSample({ track: data, ms });
       }
       if (advanceForMs === 0) return;
       let nextMs = sentences[sentence + 1]?.startMs ?? Infinity;
+      if (rawPhraseEnd !== undefined && rawPhraseActive) nextMs = Math.min(nextMs, rawPhraseEnd);
       for (const [, , from, to] of words ?? []) {
         if (from > ms) nextMs = Math.min(nextMs, from);
         if (to > ms) nextMs = Math.min(nextMs, to);
@@ -65,19 +70,19 @@ function useNarrationTime(audio: ReturnType<typeof useAudioMaybe>, data: TimedLi
       document.removeEventListener('visibilitychange', draw);
       clearTimeout(timer);
     };
-  }, [playing, audio, element, data, timings, sentences]);
+  }, [playing, audio, element, data, timings, sentences, raw]);
 
   return playing && !element?.seeking && sample?.track === data && sample ? sample.ms : observedMs;
 }
 
-const SentenceLine = memo(function SentenceLine({ line, current, word, seek }: { line: NarratedLine; current: boolean; word?: ReadAlongWordTiming; seek?: (seconds: number) => void }) {
+const SentenceLine = memo(function SentenceLine({ line, current, large, word, seek }: { line: NarratedLine; current: boolean; large: boolean; word?: ReadAlongWordTiming; seek?: (seconds: number) => void }) {
   const offset = word?.[0] ?? 0;
   const end = offset + (word?.[1] ?? 0);
   return (
     <li>
       <button
         type="button"
-        className={`readalong-line${current ? ' is-current' : ''}`}
+        className={`readalong-line${current ? ' is-current' : large ? ' is-large' : ''}`}
         aria-current={current ? 'true' : undefined}
         disabled={!seek}
         onClick={seek ? () => seek(line.startMs / 1000) : undefined}
@@ -89,11 +94,11 @@ const SentenceLine = memo(function SentenceLine({ line, current, word, seek }: {
   );
 });
 
-const SentenceLines = memo(function SentenceLines({ lines, current, word, seek }: { lines: readonly NarratedLine[]; current: number | null; word?: ReadAlongWordTiming; seek?: (seconds: number) => void }) {
+const SentenceLines = memo(function SentenceLines({ lines, current, large, word, seek }: { lines: readonly NarratedLine[]; current: number | null; large?: number | null; word?: ReadAlongWordTiming; seek?: (seconds: number) => void }) {
   return (
     <ol className="readalong-lines">
       {lines.map((line) => (
-        <SentenceLine key={line.index} line={line} current={line.index === current} word={line.index === current ? word : undefined} seek={seek} />
+        <SentenceLine key={line.index} line={line} current={line.index === current} large={line.index === large} word={line.index === current ? word : undefined} seek={seek} />
       ))}
     </ol>
   );
@@ -121,23 +126,26 @@ export function ReadAlongPanel({ bookId, edition, track, ms: observedMs, onSeek,
   const atPlaybackWindow = window === playbackWindow;
   const nextNear = atPlaybackWindow && window < maxWindow && observedMs >= (window + 1) * SPOKEN_WORDS_WINDOW_MS - 12_000;
   const spoken = useSpokenWords(raw && expanded ? edition.id : undefined, track, window, nextNear);
-  const spokenLines = useMemo(() => spoken.data?.lines.map(({ text, startMs }, index) => ({ index, text, startMs })) ?? [], [spoken.data]);
+  const spokenLines = useMemo(() => spoken.data?.lines.map(({ text, startMs, endMs }, index) => ({ index, text, startMs, endMs })) ?? [], [spoken.data]);
   const timed = useMemo(() => spoken.data ? {
     audioEditionId: spoken.data.audioEditionId,
     track: spoken.data.track,
     wordTimings: spoken.data.lines.map((line) => line.words),
   } : data, [data, spoken.data]);
   const sentences = raw ? spokenLines : alignedSentences;
-  const ms = useNarrationTime(audio, expanded && atPlaybackWindow ? timed : undefined, sentences, observedMs);
+  const ms = useNarrationTime(audio, expanded && atPlaybackWindow ? timed : undefined, sentences, observedMs, raw);
   const narration = narrationAt(data, alignedSentences, ms);
   const lastAligned = alignedSentences.at(-1);
   const pastText = narration.state === 'after' || (!expanded && data?.finalTextTrack && lastAligned && ms >= lastAligned.endMs);
   const spokenIndex = raw && atPlaybackWindow ? sentenceIndexAt(spokenLines, ms) : -1;
-  const current = raw ? (spokenIndex < 0 ? null : spokenIndex) : !pastText && narration.state === 'reading' ? narration.sentence.index : null;
+  const spokenLine = spokenLines[spokenIndex];
+  const current = raw ? (spokenLine && ms < spokenLine.endMs ? spokenIndex : null) : !pastText && narration.state === 'reading' ? narration.sentence.index : null;
+  // D328: Keep the last spoken phrase's page in a gap while clearing its active marker.
+  const pageAnchor = spokenLine?.index ?? current;
   const pageCount = Math.max(1, Math.ceil(sentences.length / WORDS_PAGE_SIZE));
   const heldPage = browsed?.page === 'last' ? pageCount - 1 : browsed?.page;
   const holding = heldPage !== undefined && (raw || heldPage < pageCount);
-  const page = holding ? Math.min(heldPage, pageCount - 1) : Math.floor((current ?? 0) / WORDS_PAGE_SIZE);
+  const page = holding ? Math.min(heldPage, pageCount - 1) : Math.floor((pageAnchor ?? 0) / WORDS_PAGE_SIZE);
   const start = page * WORDS_PAGE_SIZE;
   const following = !holding;
   const followingIndex = following ? current : null;
@@ -218,7 +226,7 @@ export function ReadAlongPanel({ bookId, edition, track, ms: observedMs, onSeek,
     const view = scroller.current;
     if (!view || !showWords || !following) return;
     if (followingIndex === null) {
-      if (view.scrollTop > 0) view.scrollTo({ top: 0, behavior: 'instant' });
+      if (pageAnchor === null && view.scrollTop > 0) view.scrollTo({ top: 0, behavior: 'instant' });
       return;
     }
     const row = view.querySelector('[aria-current="true"]');
@@ -237,7 +245,7 @@ export function ReadAlongPanel({ bookId, edition, track, ms: observedMs, onSeek,
     size.observe(view);
     size.observe(row);
     return () => size.disconnect();
-  }, [showWords, following, followingIndex, page, listKey]);
+  }, [showWords, following, followingIndex, pageAnchor, page, listKey]);
 
   // A sentence can extend beyond the viewport. Follow the word within it as well as the sentence.
   useLayoutEffect(() => {
@@ -309,7 +317,7 @@ export function ReadAlongPanel({ bookId, edition, track, ms: observedMs, onSeek,
                   void spoken.refetch();
                 }}>Try again</button> : null}
               </>
-            ) : <SentenceLines key={listKey} lines={lines} current={activeLine} word={activeWord} seek={onSeek ? seek : undefined} />}
+            ) : <SentenceLines key={listKey} lines={lines} current={activeLine} large={raw ? pageAnchor : null} word={activeWord} seek={onSeek ? seek : undefined} />}
           </div>
           {/* Transcript navigation keeps its space and focus while the next window loads. */}
           {raw || pageCount > 1 || !following ? (

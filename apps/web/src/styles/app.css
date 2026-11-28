@@ -2435,7 +2435,8 @@
 .readalong-words .readalong-line {
   padding: 8px 10px;
 }
-.readalong-words .readalong-line.is-current {
+.readalong-words .readalong-line.is-current,
+.readalong-words .readalong-line.is-large {
   font-size: clamp(1.3rem, 4.7vw, 1.6rem);
   line-height: 1.4;
 }
