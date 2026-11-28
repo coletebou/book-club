@@ -33,7 +33,7 @@ import { useNoteOpener } from '../lib/note-opener';
 import { openPdf, pdfjs } from '../lib/pdf';
 import { keys, mergeComment, removeComment, useChatUnread } from '../lib/queries';
 import { useSheetComments } from '../lib/threads';
-import { useClubPresence } from '../lib/realtime';
+import { useBookPresence } from '../lib/realtime';
 import { ChatSheet } from '../live/ChatSheet';
 import { type ReaderProps } from './EpubReader';
 import { type ChapterEndInfo, FinishedCard, LookChip, MarkerSheet, NoteComposer, SelectionMenu, StopOrChapterEndCard, TocPanel, chapterEndInfo, firstTimeAtEnd } from './panels';
@@ -118,7 +118,7 @@ export default function PdfReader({ book, edition, start, startSource, startAt =
   const [selection, setSelection] = useState<{ text: string; y: number; rect: { left: number; top: number; width: number; height: number } } | null>(null);
   /** When a tap last turned the page: the click that follows it is not a tap on the new page. */
   const turnedAt = useRef(0);
-  const presence = useClubPresence(book.clubId);
+  const presence = useBookPresence(book.clubId, book.id);
   // Ask Cal from the reader's own header (D170): no floating button here, where it would sit over
   // the page or the footer's controls.
   const cal = useClubCalContext();

@@ -11,6 +11,7 @@ import { splitThreads } from '../lib/threads';
 import { resolveAlong } from '../lib/two-formats';
 import { type StartPosition, startPosition } from './position';
 import { EpubReader } from './EpubReader';
+import { ReaderAudioScope } from './ReaderAudioScope';
 
 const PdfReader = lazy(() => import('./PdfReader'));
 
@@ -102,12 +103,13 @@ export default function ReaderPage() {
     // Reading along opened from the book page (D187): the audiobook to load at the page.
     along: start.along,
   };
-  if (edition.kind === 'pdf') {
-    return (
-      <Suspense fallback={<Splash label="Opening the PDF" />}>
-        <PdfReader {...common} />
-      </Suspense>
-    );
-  }
-  return <EpubReader {...common} publication={publication.data!} />;
+  return (
+    <ReaderAudioScope bookId={book.data.id}>
+      {edition.kind === 'pdf' ? (
+        <Suspense fallback={<Splash label="Opening the PDF" />}>
+          <PdfReader {...common} />
+        </Suspense>
+      ) : <EpubReader {...common} publication={publication.data!} />}
+    </ReaderAudioScope>
+  );
 }

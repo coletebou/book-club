@@ -4,7 +4,7 @@ import { beaconProgress } from '../lib/api';
 import { flushOutbox, saveProgress, saveProgressNow } from '../lib/outbox';
 import { realtime } from '../lib/realtime';
 import { savedFromHere } from '../lib/saved-here';
-import { useAudioState } from '../player/AudioProvider';
+import { useReaderAudioState } from './ReaderAudioScope';
 import { tOf } from './position';
 
 /**
@@ -25,9 +25,9 @@ export function useReadingReport(book: BookDetail | undefined, edition: Edition 
   editionRef.current = edition;
   // Reading along while the audiobook plays: the player says where you are, so presence does not
   // flip between the page and the voice.
-  const audio = useAudioState();
+  const { playing } = useReaderAudioState();
   const listening = useRef(false);
-  listening.current = audio.playing;
+  listening.current = playing;
 
   /** Save what is pending now; `immediate` also sends it. Settles once that is done. */
   const flush = useCallback((immediate = false): Promise<void> => {
