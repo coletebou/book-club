@@ -5844,7 +5844,8 @@ the phone (D182, D196), with streaming tickets (D219).
   (`GET /api/books/:id/progress`, `mine`), in this audiobook's edition only. A book never started starts
   at its beginning. A place in the ebook, another edition, or none known while offline is not guessed
   at: the car shows the book's chapters instead. A chapter you are in goes on from your place in it;
-  any other starts at its beginning.
+  any other starts at its beginning. Tapping the chapter already playing in the car reopens Now
+  Playing with the same player, including when several chapters share a file (D324).
 - **The page and the car do not fight.** While CarPlay started what plays, the page (if open) hears
   nothing of the player, and the place is saved natively whether or not it is open. What the page
   says of its own player meanwhile (its queue, sleep timer, speed) is kept. It takes the player back

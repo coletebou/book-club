@@ -577,11 +577,12 @@ describe('streaming with a media ticket (D219, mocked Expo modules)', () => {
     }
   });
 
-  it('opens Now Playing from Continue without replacing ongoing car playback', async () => {
+  it.each([false, true])('reopens Now Playing from Continue and the active chapter without replacing playback (embedded: %s)', async (embedded) => {
     mocks.list.mockResolvedValue([]);
     const tk = tickets();
     engine = new NativeAudioEngine(() => {}, { tickets: tk });
-    const queue = { bookId: 'book01', editionId: 'ed_00001', userId: 'user-a', title: 'Earthsea', author: 'Ursula', artworkUrl: null, at: 1, tracks: [{ url: T, title: 'Chapter' }] };
+    const queue = { bookId: 'book01', editionId: 'ed_00001', userId: 'user-a', title: 'Earthsea', author: 'Ursula', artworkUrl: null, at: 1, tracks: [{ url: T, title: 'Chapter' }],
+      ...(embedded && { chapters: [{ track: 0, ms: 0, title: 'The Start' }, { track: 0, ms: 45_000, title: 'The Turning' }] }) };
     const snapshot = { generatedAt: 1, current: { bookId: 'book01', clubId: 'club01', clubName: 'Book Club', title: 'Earthsea', author: 'Ursula', coverUrl: 'https://books.test/cover', t: 0, percent: 0, label: 'Chapter', format: 'audio', finished: false, at: 1, stop: null }, others: [] };
     const serverPlace = vi.fn(async () => null);
     const driver = new CarPlayDriver({
@@ -614,14 +615,36 @@ describe('streaming with a media ticket (D219, mocked Expo modules)', () => {
     expect(mocks.player.seekTo).not.toHaveBeenCalled();
     expect(mocks.player.currentTime).toBe(37.5);
 
+    driver.dismiss();
+    const sameChapter = driver.command(embedded ? 'chapter-at:book01:0:0' : 'chapter:book01:0');
+    await settle();
+    expect(mocks.create).toHaveBeenCalledOnce();
+    await sameChapter;
+    expect(driver.model().nav?.to).toBe('nowPlaying');
+    expect(mocks.player.seekTo).not.toHaveBeenCalled();
+    expect(mocks.player.currentTime).toBe(37.5);
+
     mocks.player.playing = false;
     listen(status({ playing: false, currentTime: 37.5 }));
     const resumed = driver.command(driver.model().continue?.id);
     await settle();
     expect(serverPlace).toHaveBeenCalledTimes(2);
     const next = mocks.player.addListener.mock.calls.at(-1)![1] as (s: AudioStatus) => void;
-    next(status({ playing: true }));
+    mocks.player.playing = true;
+    mocks.player.currentTime = 1;
+    next(status({ playing: true, currentTime: 1 }));
     await resumed;
+
+    if (embedded) {
+      const otherChapter = driver.command('chapter-at:book01:0:45000');
+      await settle();
+      expect(mocks.create).toHaveBeenCalledTimes(3);
+      expect(mocks.player.seekTo).toHaveBeenLastCalledWith(45, 0, 0);
+      const latest = mocks.player.addListener.mock.calls.at(-1)![1] as (s: AudioStatus) => void;
+      latest(status({ playing: true, currentTime: 45 }));
+      await otherChapter;
+      expect(driver.model().nav?.to).toBe('nowPlaying');
+    }
   });
 
   it('a stream that fails is tried once more with a fresh ticket, where it was, before the page hears of it', async () => {

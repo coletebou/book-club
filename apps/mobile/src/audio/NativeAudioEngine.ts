@@ -305,9 +305,12 @@ export class NativeAudioEngine {
     return this.car;
   }
 
-  /** A row for the book already playing can reopen Now Playing without loading a new track. */
-  isPlayingCarBook(queue: Pick<Queue, 'bookId' | 'editionId' | 'userId' | 'tracks'>): boolean {
-    return this.playingCarPlace(queue) !== null;
+  /** A row for the book or chapter already playing can reopen Now Playing without a new load. */
+  isPlayingCarBook(queue: Pick<Queue, 'bookId' | 'editionId' | 'userId' | 'tracks' | 'chapters'>, chapter?: { track: number; ms?: number }): boolean {
+    const here = this.playingCarPlace(queue);
+    if (!here || !chapter) return here !== null;
+    return here.locator.track === chapter.track
+      && (chapter.ms === undefined || chapterAtPlace(queue, chapter.track, here.locator.ms)?.ms === chapter.ms);
   }
 
   private playingCarPlace(queue: Pick<Queue, 'bookId' | 'editionId' | 'userId' | 'tracks'>): LiveAudioPlace | null {
