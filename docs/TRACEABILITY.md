@@ -512,6 +512,8 @@ together; an optional Live Activity and iOS widgets.
 | PL63 | Browsing audiobook words holds the chosen page during a natural window transition (D314) | `ReadAlong.tsx` | `e2e/tests/spoken-words.spec.ts` plays through five minutes while browsing an earlier page, then resumes live words on Follow |
 | PL64 | Earlier and Later sentences browse adjacent transcript windows without seeking the audiobook (D316) | `ReadAlong.tsx` | `e2e/tests/spoken-words.spec.ts` holds the previous window, then checks the last and first pages and verifies the paused audio position |
 | PL66 | Narrated sentence buttons only seek the audiobook shown in the full player (D317) | `ListenPage.tsx`, `ReadAlong.tsx` | `e2e/tests/spoken-words.spec.ts` holds an incoming book’s saved place, browses while the previous book plays and jumps, then seeks the incoming audiobook after it loads |
+| PL73 | The raw transcript stays on the same page and clears its current marker between spoken phrases (D328) | `ReadAlong.tsx` | `e2e/tests/spoken-words.spec.ts` follows a real pause in LibriVox Alice and checks that the marker clears and returns when speech resumes |
+| PL74 | A ready adjacent transcript window follows speech onset through a quiet rollover (D330) | `ReadAlong.tsx` | `e2e/tests/spoken-words.spec.ts` crosses the real 600-second boundary during a quiet interval, then seeks directly into the same interval |
 | LW5 | A compact read-along preview stays empty after the printed text ends | `player/ReadAlong.tsx` | web `ReadAlong.test` “shows no compact preview when a track is past the printed text” |
 
 ## Chapters and listening controls inside the reader (D254)
