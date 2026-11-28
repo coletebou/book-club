@@ -1,7 +1,24 @@
+import { execFile } from 'node:child_process';
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import { ServerMessageSchema } from '@bookclub/shared';
-import { type Page, expect, test } from '@playwright/test';
-import { SYNTHETIC_DIR, aliceEpub, alicePdf, audioFolder, browserAs, makeClub, uploadBook } from '../helpers/api';
+import { type Page, type TestInfo, expect, test } from '@playwright/test';
+import { type LocalFile, SYNTHETIC_DIR, aliceEpub, alicePdf, audioFolder, browserAs, makeClub, uploadBook } from '../helpers/api';
 import { goInApp } from '../helpers/open';
+
+const exec = promisify(execFile);
+
+/** Keep both samples in a single playing file even when the PDF paints slowly. */
+async function continuousAudio(info: TestInfo): Promise<LocalFile> {
+  const fixture = info.outputPath('continuous.mp3');
+  await mkdir(path.dirname(fixture), { recursive: true });
+  await exec('ffmpeg', [
+    '-nostdin', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
+    '-i', 'sine=frequency=331:sample_rate=12000:duration=60', '-c:a', 'libmp3lame', fixture,
+  ], { timeout: 20_000 });
+  return { name: 'continuous.mp3', path: fixture, type: 'audio/mpeg', role: 'track' };
+}
 
 const readers = [
   { kind: 'epub', component: 'EpubReader', file: aliceEpub },
@@ -30,9 +47,9 @@ async function sampleReader(page: Page, component: string) {
 }
 
 for (const { kind, component, file } of readers) {
-  test(`profile the ${kind.toUpperCase()} reader while a different audiobook plays`, async ({ browser, baseURL }) => {
+  test(`profile the ${kind.toUpperCase()} reader while a different audiobook plays`, async ({ browser, baseURL }, info) => {
     const { id, owner, members } = await makeClub(kind === 'epub' ? ['Ben'] : []);
-    const audiobook = await uploadBook(owner, id, 'audio', audioFolder(SYNTHETIC_DIR), { title: 'Background audiobook', author: 'Fixture' });
+    const audiobook = await uploadBook(owner, id, 'audio', [await continuousAudio(info)], { title: 'Background audiobook', author: 'Fixture' });
     const book = await uploadBook(owner, id, kind, [file()], { title: 'A different book', author: 'Fixture' });
     const readerUrl = `/books/${book.id}/read?edition=${book.editions[0]!.id}`;
     const context = await browserAs(browser, owner, { baseURL, serviceWorkers: 'block' });
