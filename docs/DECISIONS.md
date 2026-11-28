@@ -4295,11 +4295,13 @@ is refused (404), because Cal would otherwise give that club's context line in t
 While a reply is still on its way, typed or spoken, switching threads, starting a new chat and
 deleting are all off, so a reply always lands in the thread it was asked in. A typed reply that
 loses its connection before the final event reports the interruption and releases those controls.
-The server can finish the first typed reply after that loss. Until it finishes, another typed
-or spoken question in the same thread is refused before being saved. The composer retains a
-refused typed question in the session that sent it, even if the panel closes before the refusal
-arrives. Once a typed
-reply succeeds, the open chat refreshes saved messages if they include the new answer. This
+The server can finish the first typed reply after that loss, up to the same three-minute text
+turn limit as in-chat Cal (D204). The turn also ends on server shutdown. Cal records incurred
+model usage before releasing the reply. The reply registry is process-local.
+Until the reply finishes, another typed or spoken question in the same thread
+is refused before being saved. The composer retains a refused typed question in the session
+that sent it, even if the panel closes before the refusal arrives. Once a typed reply succeeds,
+the open chat refreshes saved messages if they include the new answer. This
 recovers an answer saved during a disconnect even if the member reopened the panel. A history
 refresh replaces messages through its confirmed reply and keeps any newer local question.
 A voice turn counts from the moment the mic is asked for until Cal's reply has been sent in full
@@ -8051,6 +8053,24 @@ selected window right away. A loading or failed window still shows its own statu
 **Rejected.** Replacing the page at the counter boundary can make the words turn ahead of the
 narrator. Fetching the previous transcript again would add work when the page was already visible.
 
+
+
+
+## D307. Overlap two hidden section loads during EPUB pagination
+
+**Decision.** Use at most two hidden section frames to count a long book. One document can load
+while the other is measured. Keep exact counts in spine order and yield before refilling after
+a long slice (D50, D269). Force the hidden document’s styles to apply before checking font
+readiness (D122). The two-frame WebKit trial without that flush produced a different total.
+
+**Rejected.** Loading an entire spine ahead of the counter duplicates the reader’s existing
+file cache and can contend with page turns. Counting two sections without settling the fonts
+changed the resulting page numbers.
+
+**Consequences.** Both frames use the existing sandbox, load the same private section URLs and
+are released on an error, cancellation or a newer layout. Only a complete exact count is cached. On the
+synthetic 368-section EPUB, Linux WebKit’s time to exact numbers fell from 77.7 to 61.0 s
+in two matched pairs, with identical section, contents and story-start counts.
 ## D332. Show host-only speed authority in the phone player
 
 The speed sheet shows the shared rate while the loaded edition belongs to the listener’s room,

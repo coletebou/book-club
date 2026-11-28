@@ -13,6 +13,7 @@ import { type SearchHit } from './types';
 export interface ToolContext {
   readonly ctx: AppContext;
   readonly embeddings: EmbeddingsProvider | null;
+  readonly signal?: AbortSignal;
   readonly clubId: string;
   readonly userId: string;
   readonly wholeSeries: boolean;
@@ -95,7 +96,7 @@ async function searchLibraryTool(tc: ToolContext, input: { query?: unknown; limi
   const query = typeof input.query === 'string' ? input.query.slice(0, 500) : '';
   if (query.trim().length === 0) return { text: 'No query given.' };
   const limit = typeof input.limit === 'number' ? Math.min(12, Math.max(1, Math.floor(input.limit))) : 6;
-  const hits = await hybridSearch(tc.ctx.db, tc.embeddings, { clubId: tc.clubId, userId: tc.userId, query, wholeSeries: tc.wholeSeries, limit, books: tc.books, shelf: tc.shelf });
+  const hits = await hybridSearch(tc.ctx.db, tc.embeddings, { clubId: tc.clubId, userId: tc.userId, query, wholeSeries: tc.wholeSeries, limit, books: tc.books, shelf: tc.shelf, signal: tc.signal });
   for (const h of hits) tc.offeredChunkIds.add(h.chunkId);
   if (hits.length === 0) {
     return { text: 'No results — either nothing matches, or every match is past where the asker has read (spoiler-gated).' };

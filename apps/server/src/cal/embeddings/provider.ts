@@ -15,7 +15,7 @@ export interface EmbeddingsProvider {
   readonly model: string;
   readonly dim: number;
   /** Embed a batch of texts in one call. Throws on a non-retryable error; retried by the caller on 429/5xx. */
-  embed(texts: readonly string[]): Promise<EmbedResult>;
+  embed(texts: readonly string[], signal?: AbortSignal): Promise<EmbedResult>;
 }
 
 export class RetryableEmbedError extends Error {

@@ -19,9 +19,10 @@ export class OpenAiEmbeddingsProvider implements EmbeddingsProvider {
     this.dim = DIMS[model] ?? 1536;
   }
 
-  async embed(texts: readonly string[]): Promise<EmbedResult> {
+  async embed(texts: readonly string[], signal?: AbortSignal): Promise<EmbedResult> {
     const res = await fetch('https://api.openai.com/v1/embeddings', {
       method: 'POST',
+      signal,
       headers: { 'content-type': 'application/json', authorization: `Bearer ${this.apiKey}` },
       body: JSON.stringify({ model: this.model, input: texts }),
     });
