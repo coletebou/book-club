@@ -2799,6 +2799,9 @@ Reading the saved conversation also requires current membership in its club. The
 private and uncached. The service worker uses the live request for this history, including on a
 device that cached a previous response to the same URL.
 
+Marking a conversation as shared requires current membership in its club. Its owner can still
+rename, unshare or delete it after leaving.
+
 **Rejected.** *Persisting the full raw tool loop per turn*: more storage and complexity for no
 product benefit (nobody reads Cal's intermediate search calls back later), and it would need the
 same rebuild-and-trim-and-pass-the-same-tool-ids care a long-running agent session needs, for a
@@ -7837,6 +7840,20 @@ cold Home. Deferring the entire bar would put the club’s live progress behind 
 gzip bytes across the same five scripts. Six paired runs kept the first title tap within one
 millisecond of the prior median. Tests exercise the compact summary and the interactive version.
 
+## D305. Store the displayed EPUB pagination percentage
+
+**Decision.** Keep the reader's in-progress pagination state as the rounded percentage it
+displays. The counter still measures every section and stores its completed exact result (D50,
+D269). The existing status text and accessibility announcement follow the same percentage.
+
+**Rejected.** Storing a new progress object for every section caused the whole reader to commit
+on updates that showed the same percentage. Reducing the actual measurements would lose exact
+page numbers.
+
+**Consequences.** Long books still display progress, exact page numbers, and the same cached
+reopen. For the synthetic 368-section book, commits with an unchanged label fell from 271 to
+five in Chromium and from 277 to 15 in Linux WebKit.
+
 ## D306. Show audiobook playback failures while browsing
 
 The floating mini-player announces the active player's error alongside the book and chapter.
@@ -7940,6 +7957,21 @@ preview in view.
 **Rejected.** Looking up the next audio file misses chapters inside a single recording. Adding
 another button repeats a control the player already has.
 
+## D324. CarPlay lists chapters embedded in an audiobook file
+
+The page sends the embedded chapter titles, track indexes and millisecond offsets from the
+player's own chapter list (D254). The app stores these optional markers with the signed-in
+account's existing car queue and bookmark. Queues without usable markers keep their track rows.
+A tap carries the file index and marker offset and must match the currently kept queue. It resumes
+the saved place within the selected chapter, or seeks to the beginning of the selected chapter.
+Up Next highlights the marker that is playing and refreshes when the marker or playing state
+changes. The head unit's existing list cap still reserves the final chapter (D267).
+
+**Rejected.** A file-only list made the chapters inside one M4B unreachable. Deriving offsets from
+track names would guess at audio the player has no marker for. A marker's display index could point
+at a different chapter after a queue refresh.
+
+**Ships via.** The web app and iOS JavaScript update. Older shells can still play the file rows.
 ## D322. Keep a browser quiet after timed sleep during shared listening
 
 A timed browser sleep pauses only the listener who set it. The player holds this member’s audio

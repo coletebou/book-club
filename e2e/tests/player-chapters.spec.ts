@@ -119,6 +119,39 @@ test('opening the playing CarPlay book from another title adopts its newer chapt
   }
 });
 
+test('the Listen player sends embedded M4B chapters and their file offsets to CarPlay', async ({ browser }) => {
+  const club = await makeClub([]);
+  const name = 'tale-in-three-chapters.m4b';
+  const book = await uploadBook(club.owner, club.id, 'audio', [
+    { name, path: path.join(FIXTURES, 'audio/m4b', name), type: 'audio/mp4', role: 'track' },
+  ], { title: 'A Tale in Three Chapters', author: 'Ada Tone' });
+  const edition = book.editions.find((item) => item.kind === 'audio')!;
+  expect(edition.tracks).toHaveLength(1);
+  const ctx = await browserAs(browser, club.owner, { serviceWorkers: 'block' });
+  try {
+    const page = await ctx.newPage();
+    await page.addInitScript(() => {
+      const device = window as Window & { carChapterQueue?: unknown };
+      Object.assign(window, { BookClubNative: { carPlayConnected: true, postMessage(json: string) {
+        const cmd = JSON.parse(json);
+        if (cmd.type === 'queue' && cmd.queue) device.carChapterQueue = cmd.queue;
+      } } });
+    });
+    await page.goto(`/books/${book.id}/listen`);
+    await expect.poll(() => page.evaluate(() => (window as Window & { carChapterQueue?: unknown }).carChapterQueue))
+      .toMatchObject({
+        bookId: book.id, editionId: edition.id, userId: club.owner.id, tracks: [expect.anything()],
+        chapters: [
+          { track: 0, ms: 0, title: 'Chapter One: The Start' },
+          { track: 0, ms: 4_000, title: 'Chapter Two: The Middle' },
+          { track: 0, ms: 8_000, title: 'Chapter Three: The End' },
+        ],
+      });
+  } finally {
+    await ctx.close();
+  }
+});
+
 test('the reader’s Now Playing uses in-file chapters, speed and sleep, and Cal keeps the saved place during a look', async ({ browser }) => {
   const club = await makeClub([]);
   await allowCal(club.owner);

@@ -3,7 +3,7 @@ import { WidgetSnapshotSchema, type WidgetSnapshot } from '@bookclub/shared';
 import { type AudioPlace, type KeptPlace } from '../audio/BackgroundProgress';
 import { type Queue } from '../audio/NativeAudioEngine';
 import { type BookmarkTarget, type KeptQueues } from './keptQueues';
-import { type CarAction, type CarCommand, type CarControls, type CarNav, type CarNowPlaying, type CarPlayModel, type CarVoice, type KeptQueue, NOT_READY, bookmarkPlace, carPlayModel, parseCarCommand } from './model';
+import { type CarAction, type CarCommand, type CarControls, type CarNav, type CarNowPlaying, type CarPlayModel, type CarVoice, type KeptQueue, NOT_READY, bookmarkPlace, carPlayModel, chapterAtPlace, parseCarCommand } from './model';
 
 /**
  * CarPlay's side of the app (D221), in JavaScript: what the car lists (`model.ts`), and what a tap
@@ -140,13 +140,18 @@ export class CarPlayDriver {
     this.sent = json;
   }
 
-  /** What the engine plays now (its `onNowPlaying`): only which book and track, and whether it plays. */
-  setNowPlaying(np: { readonly bookId: string; readonly track: number; readonly playing: boolean } | null): void {
-    const next = np ? { bookId: np.bookId, track: np.track, playing: np.playing } : null;
-    const same = next === this.nowPlaying || (!!next && !!this.nowPlaying && next.bookId === this.nowPlaying.bookId && next.track === this.nowPlaying.track && next.playing === this.nowPlaying.playing);
-    if (same) return;
-    if (next && next.bookId !== this.nowPlaying?.bookId) this.chaptersOf = next.bookId;
+  /** What the engine plays now. Refresh the list only when a row or its playing state changes. */
+  setNowPlaying(np: { readonly bookId: string; readonly track: number; readonly playing: boolean; readonly position?: number } | null): void {
+    const previous = this.nowPlaying;
+    const next = np ? { bookId: np.bookId, track: np.track, playing: np.playing, positionMs: (np.position ?? 0) * 1000 } : null;
     this.nowPlaying = next;
+    if (next === previous) return;
+    if (next && previous && next.bookId === previous.bookId && next.track === previous.track && next.playing === previous.playing) {
+      const queue = this.deps.queues.get(next.bookId);
+      if (!queue || chapterAtPlace(queue, next.track, next.positionMs)?.ms
+        === chapterAtPlace(queue, previous.track, previous.positionMs ?? 0)?.ms) return;
+    }
+    if (next && next.bookId !== previous?.bookId) this.chaptersOf = next.bookId;
     this.refresh();
   }
 
@@ -254,10 +259,18 @@ export class CarPlayDriver {
     }
     if (cmd.kind === 'chapter') {
       if (cmd.track < 0 || cmd.track >= queue.tracks.length) return;
+      const shown = queue.chapters?.length
+        ? queue.chapters.some((chapter) => chapter.track === cmd.track && chapter.ms === cmd.ms)
+        : cmd.ms === undefined;
+      if (!shown) return;
       const kept = await this.deps.engine.keptPlace();
       if (tap !== this.tap) return;
       // The chapter you are in goes on from your place in it; any other starts at its beginning.
-      const ms = keptIsTheirs(kept, queue) && kept.locator.track === cmd.track ? kept.locator.ms : 0;
+      let ms = cmd.ms ?? 0;
+      if (keptIsTheirs(kept, queue) && kept.locator.track === cmd.track
+        && (cmd.ms === undefined || chapterAtPlace(queue, cmd.track, kept.locator.ms)?.ms === cmd.ms)) {
+        ms = kept.locator.ms;
+      }
       return this.play(queue, cmd.track, ms, tap);
     }
     if (cmd.kind === 'bookmark') {

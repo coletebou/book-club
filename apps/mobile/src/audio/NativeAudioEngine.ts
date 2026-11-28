@@ -165,6 +165,8 @@ export interface Queue {
   /** This page can receive acknowledgements of explicit speed selections. */
   readonly acceptsSelectedRate?: boolean;
   readonly tracks: readonly { readonly url: string; readonly title: string }[];
+  /** Optional WebView chapter metadata, validated when the car queue is kept. */
+  readonly chapters?: unknown;
 }
 
 /** The lock screen's skips, as the player's own buttons (SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS). */
