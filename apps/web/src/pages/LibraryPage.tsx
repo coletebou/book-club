@@ -1,7 +1,7 @@
 import { type RefObject, Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router';
-import type { BookSummary, MemberProgress } from '@bookclub/shared';
+import type { BookSummary, Member, MemberProgress } from '@bookclub/shared';
 import { BookCard } from '../components/BookCard';
 import { ContinueBanner } from '../components/ContinueBanner';
 import { Icon } from '../components/Icon';
@@ -12,7 +12,7 @@ import { InviteButton } from '../components/InviteButton';
 import { api } from '../lib/api';
 import { confirmAction } from '../lib/confirm';
 import { keys, useBooks, useChatUnread, useClub, useSession } from '../lib/queries';
-import { useClubPresence } from '../lib/realtime';
+import { useClubPresenceSnapshot, useClubSubscription } from '../lib/realtime';
 
 const UploadModal = lazy(() => import('../upload/UploadModal'));
 
@@ -84,13 +84,11 @@ export function LibraryPage() {
   const club = useClub(clubId);
   const books = useBooks(clubId);
   const session = useSession();
-  const presence = useClubPresence(clubId);
+  useClubSubscription(clubId);
   const [uploading, setUploading] = useState(false);
   const selfId = session.data?.user?.id;
   const ordered = useMemo(() => orderBooks(books.data ?? [], selfId), [books.data, selfId]);
   const resume = lastRead(ordered, selfId);
-  const membersRef = useRef<HTMLElement>(null);
-  const more = useMoreSideways(membersRef);
   const chatUnread = useChatUnread(clubId);
   const qc = useQueryClient();
   const clearUpNext = useMutation({
@@ -173,9 +171,33 @@ export function LibraryPage() {
           exactly where he stopped."), on the first screen whatever the phone. */}
       {resume ? <ContinueBanner book={resume.book} mine={resume.mine} selfId={selfId} /> : null}
 
+      <LibraryLiveSections clubId={clubId} members={club.data?.members} ordered={ordered} booksError={books.isError} selfId={selfId} />
+      <InstallHint />
+      {uploading ? (
+        <Suspense fallback={null}>
+          <UploadModal clubId={clubId} onClose={() => setUploading(false)} />
+        </Suspense>
+      ) : null}
+    </div>
+  );
+}
+
+/** Live member places update only the member strip and book cards (D298). */
+function LibraryLiveSections({ clubId, members, ordered, booksError, selfId }: {
+  clubId: string;
+  members: readonly Member[] | undefined;
+  ordered: readonly BookSummary[];
+  booksError: boolean;
+  selfId: string | undefined;
+}) {
+  const presence = useClubPresenceSnapshot(clubId);
+  const membersRef = useRef<HTMLElement>(null);
+  const more = useMoreSideways(membersRef);
+  return (
+    <>
       {/* A strip that scrolls sideways is a stop for the Tab key, so that the keyboard can scroll
           it too (WCAG 2.1.1); where everyone fits it is none. */}
-      {club.data ? (
+      {members ? (
         <section
           aria-labelledby="members-title"
           className="members-panel"
@@ -187,7 +209,7 @@ export function LibraryPage() {
           <h2 id="members-title" className="visually-hidden">
             Members
           </h2>
-          <PresenceList members={club.data.members} presence={presence} selfId={selfId} books={books.data ?? []} />
+          <PresenceList members={members} presence={presence} selfId={selfId} books={ordered} />
         </section>
       ) : null}
 
@@ -195,7 +217,7 @@ export function LibraryPage() {
         <h2 id="books-title" className="section-title">
           Books
         </h2>
-        {books.isError ? (
+        {booksError ? (
           <div className="card empty" role="alert">
             <p>The books could not be loaded. Check the connection and try again.</p>
           </div>
@@ -211,12 +233,6 @@ export function LibraryPage() {
           </ul>
         )}
       </section>
-      <InstallHint />
-      {uploading ? (
-        <Suspense fallback={null}>
-          <UploadModal clubId={clubId} onClose={() => setUploading(false)} />
-        </Suspense>
-      ) : null}
-    </div>
+    </>
   );
 }
