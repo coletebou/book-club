@@ -691,6 +691,7 @@ together; an optional Live Activity and iOS widgets.
 | PL72 | Host-only rooms advance from the shared clock while the host sleeps (D326) | `apps/server/src/realtime/party.ts`, `apps/server/src/routes/party.ts`, `apps/web/src/player/AudioProvider.tsx` | `apps/server/test/party-manager.test.ts` verifies pauses, last-file stop, control permissions and late ended commands. `e2e/tests/reader-party.spec.ts` plays through two boundaries with the host asleep and wakes the host with one tap. |
 | PL79 | The speed sheet shows the room speed and host-only controls for the loaded edition (D332) | `apps/web/src/player/AudioProvider.tsx`, `apps/web/src/player/SpeedControl.tsx` | `e2e/tests/reader-party.spec.ts` checks a held guest’s read-only picker, the server rate after host handoff and editable local speed in another edition |
 | PL80 | Shared seek controls reflect host-only authority in the phone player (D333) | `AudioProvider.tsx`, `ListenPage.tsx`, `ReaderDock.tsx`, `MiniPlayer.tsx` | `e2e/tests/reader-party.spec.ts` checks both player surfaces, words and the cross-book footer, then verifies a server-acknowledged seek after host handoff |
+| PL81 | A guest’s local browser wake waits for the paused host-only room to resume (D334) | `AudioProvider.tsx` | `e2e/tests/reader-party.spec.ts` wakes a sleeping guest while the room is paused, then verifies actual guest playback after the host resumes |
 
 ## Multi-track time skips (D292)
 
