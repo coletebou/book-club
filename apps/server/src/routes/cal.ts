@@ -9,7 +9,7 @@ import { calConsentFor, requireCalConsent, requireClubCalConsent } from '../cal/
 import { embeddingsProviderFor } from '../cal/embeddings';
 import { DeterministicFakeChatModel } from '../cal/fake-model';
 import { seriesProgress } from '../cal/gating';
-import { CAL_REPLY_PENDING, calRepliesFor } from '../cal/reply-lifetime';
+import { CAL_REPLY_PENDING, CAL_TEXT_TURN_DEADLINE_MS, calRepliesFor } from '../cal/reply-lifetime';
 import { MAX_SHELF_UPLOAD_BYTES, queueIndexShelfItem } from '../cal/shelf';
 import {
   booksInSeries,
@@ -277,6 +277,7 @@ export function calRoutes(app: FastifyInstance, ctx: AppContext): void {
     // A lost connection can leave the original question and reply running (D183).
     const releaseReply = replies.track(conversation.id);
     try {
+      const signal = AbortSignal.any([AbortSignal.timeout(CAL_TEXT_TURN_DEADLINE_MS), ctx.agents.shutdown]);
       const result = await runChatTurn(
         { ctx, embeddings: embeddingsProviderFor(ctx.config), model: ctx.config.CAL_TEST_FAKE_MODEL ? new DeterministicFakeChatModel() : undefined },
         {
@@ -287,9 +288,11 @@ export function calRoutes(app: FastifyInstance, ctx: AppContext): void {
           contextLine: contextLine(user.id, conversation.book_id),
           history,
           message: body.text,
+          signal,
           onDelta: (text) => send('delta', { text }),
         },
       );
+      signal.throwIfAborted();
       const saved = insertMessage(ctx.db, {
         conversationId: conversation.id,
         role: 'assistant',

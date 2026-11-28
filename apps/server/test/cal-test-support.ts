@@ -1,21 +1,33 @@
 import { vi } from 'vitest';
+import { type ChatModel } from '../src/cal/anthropic';
 import { DeterministicFakeChatModel } from '../src/cal/fake-model';
 
 /** Hold the first fake model response so another real request can reach the server while it runs. */
-export function pauseFakeCalReply() {
-  let begin!: () => void;
+export function pauseFakeCalReply({ afterFirstCall = false, reportedUsage }: {
+  afterFirstCall?: boolean;
+  reportedUsage?: ReturnType<ChatModel['stream']>['reportedUsage'];
+} = {}) {
+  let begin!: (signal: AbortSignal | undefined) => void;
   let resume!: () => void;
-  const started = new Promise<void>((resolve) => { begin = resolve; });
+  let finish!: () => void;
+  const started = new Promise<AbortSignal | undefined>((resolve) => { begin = resolve; });
   const waiting = new Promise<void>((resolve) => { resume = resolve; });
+  const finished = new Promise<void>((resolve) => { finish = resolve; });
   const model = DeterministicFakeChatModel.prototype;
   const original = model.stream;
-  const delayed = vi.spyOn(model, 'stream').mockImplementationOnce(function (this: DeterministicFakeChatModel, params) {
+  const delayed = vi.spyOn(model, 'stream');
+  if (afterFirstCall) delayed.mockImplementationOnce(original);
+  delayed.mockImplementationOnce(function (this: DeterministicFakeChatModel, params, options?: Parameters<ChatModel['stream']>[1]) {
     const stream = original.call(this, params);
-    return { ...stream, finalMessage: async () => {
-      begin();
+    return { ...stream, reportedUsage, finalMessage: async () => {
+      begin(options?.signal);
       await waiting;
-      return stream.finalMessage();
+      try {
+        return await stream.finalMessage();
+      } finally {
+        finish();
+      }
     } };
   });
-  return { started, release: () => { delayed.mockRestore(); resume(); } };
+  return { started, finished, release: () => { delayed.mockRestore(); resume(); } };
 }
