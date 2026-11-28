@@ -28,6 +28,7 @@ interface Runtime {
   clubId: string;
   bookId: string;
   editionId: string;
+  trackDurationsMs: readonly (number | null)[];
   hostId: string;
   track: number;
   position: number;
@@ -48,6 +49,7 @@ export type ControlResult = { readonly ok: true; readonly state: PartyState } | 
  * detection: a party's auto-resume is product correctness, needed in every run mode tests use.
  */
 const RESYNC_MS = 500;
+const TRACK_END_GRACE_S = 0.5;
 
 export class PartyManager {
   private readonly parties = new Map<string, Runtime>();
@@ -78,7 +80,7 @@ export class PartyManager {
     return r ? toState(r) : null;
   }
 
-  startParty(clubId: string, bookId: string, editionId: string, hostId: string, hostName: string, hostColor: string, settings?: Partial<PartySettings>): PartyState {
+  startParty(clubId: string, bookId: string, editionId: string, hostId: string, hostName: string, hostColor: string, settings?: Partial<PartySettings>, trackDurationsMs: readonly (number | null)[] = []): PartyState {
     const key = this.key(clubId, bookId);
     const existing = this.parties.get(key);
     if (existing) {
@@ -98,6 +100,7 @@ export class PartyManager {
       clubId,
       bookId,
       editionId,
+      trackDurationsMs,
       hostId,
       track: 0,
       position: 0,
@@ -274,9 +277,29 @@ export class PartyManager {
     runtime.speakingStates.clear();
   }
 
+  /** D326: Give an awake host's ended command the first chance to advance the file. */
+  private finishHostOnlyTrack(runtime: Runtime, now: number): void {
+    if (!runtime.settings.hostOnlyControls || runtime.members.size === 0) return;
+    const durationMs = runtime.trackDurationsMs[runtime.track];
+    if (durationMs == null || durationMs <= 0 || projectPosition(runtime, now) < durationMs / 1000 + TRACK_END_GRACE_S) return;
+
+    const hasNext = runtime.track + 1 < runtime.trackDurationsMs.length;
+    if (hasNext) runtime.track++;
+    runtime.position = hasNext ? 0 : durationMs / 1000;
+    runtime.playing = hasNext;
+    runtime.paused = hasNext ? null : { reason: 'manual', by: null };
+    runtime.updatedAt = now;
+    runtime.clockRevision++;
+    runtime.revision++;
+    if (!hasNext) {
+      runtime.autoPause.reset();
+      runtime.speakingStates.clear();
+    }
+    this.diagnostic(hasNext ? 'track-advance' : 'track-end', runtime);
+  }
+
   /**
-   * Re-checks the auto-pause threshold for speech that never sent a second event, the auto-resume
-   * countdown (D158), and a safety resync broadcast for late joiners' drift math.
+   * Re-checks speech, auto-resume (D158) and host-only track ends (D326) before the safety resync.
    */
   private tick(): void {
     const now = Date.now();
@@ -288,7 +311,10 @@ export class PartyManager {
         this.resume(runtime, now);
         this.diagnostic('auto-resume', runtime, { rewindMs: runtime.settings.rewindOnResumeMs });
         this.broadcast(runtime);
-      } else if (runtime.playing) this.broadcast(runtime);
+      } else if (runtime.playing) {
+        this.finishHostOnlyTrack(runtime, now);
+        this.broadcast(runtime);
+      }
     }
   }
 
