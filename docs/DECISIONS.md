@@ -5852,7 +5852,8 @@ the phone (D182, D196), with streaming tickets (D219).
   (`GET /api/books/:id/progress`, `mine`), in this audiobook's edition only. A book never started starts
   at its beginning. A place in the ebook, another edition, or none known while offline is not guessed
   at: the car shows the book's chapters instead. A chapter you are in goes on from your place in it;
-  any other starts at its beginning.
+  any other starts at its beginning. Tapping the chapter already playing in the car reopens Now
+  Playing with the same player, including when several chapters share a file (D324).
 - **The page and the car do not fight.** While CarPlay started what plays, the page (if open) hears
   nothing of the player, and the place is saved natively whether or not it is open. What the page
   says of its own player meanwhile (its queue, sleep timer, speed) is kept. It takes the player back
@@ -7975,6 +7976,9 @@ A tap carries the file index and marker offset and must match the currently kept
 the saved place within the selected chapter, or seeks to the beginning of the selected chapter.
 Up Next highlights the marker that is playing and refreshes when the marker or playing state
 changes. The head unit's existing list cap still reserves the final chapter (D267).
+While CarPlay owns playback, the same markers drive the standard Now Playing title (D221).
+The engine starts with the selected chapter and updates the existing player's metadata when its
+confirmed position crosses a marker or a remote seek lands in a different chapter.
 
 **Rejected.** A file-only list made the chapters inside one M4B unreachable. Deriving offsets from
 track names would guess at audio the player has no marker for. A marker's display index could point
