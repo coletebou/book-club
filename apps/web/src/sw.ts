@@ -238,6 +238,14 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   if (url.pathname.startsWith('/api/')) {
+    let apiPath: string;
+    try {
+      apiPath = decodeURI(url.pathname);
+    } catch {
+      return;
+    }
+    // Saved Cal replies need the live membership check for every spelling of the URL (D166).
+    if (/^\/api\/cal\/conversations\/[^/]+\/?$/.test(apiPath)) return;
     event.respondWith(apiRead(request));
     return;
   }
