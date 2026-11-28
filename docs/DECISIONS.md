@@ -4293,9 +4293,17 @@ opened from anywhere else, and in a new chat when there is none. The list's entr
 `bookTitle` and `createdAt`. Creating a thread for a book of *another* club the asker is also in
 is refused (404), because Cal would otherwise give that club's context line in this club's thread.
 While a reply is still on its way, typed or spoken, switching threads, starting a new chat and
-deleting are all off, so a reply always lands in the thread it was asked in. A voice turn counts
-from the moment the mic is asked for until Cal's reply has been sent in full (`useCalVoice`'s
-`busy`), including the wait between releasing the button and his first word. Its transcript shows
+deleting are all off, so a reply always lands in the thread it was asked in. A typed reply that
+loses its connection before the final event reports the interruption and releases those controls.
+The server can finish the first typed reply after that loss. Until it finishes, another typed
+or spoken question in the same thread is refused before being saved. The composer retains a
+refused typed question in the session that sent it, even if the panel closes before the refusal
+arrives. Once a typed
+reply succeeds, the open chat refreshes saved messages if they include the new answer. This
+recovers an answer saved during a disconnect even if the member reopened the panel. A history
+refresh replaces messages through its confirmed reply and keeps any newer local question.
+A voice turn counts from the moment the mic is asked for until Cal's reply has been sent in full
+(`useCalVoice`'s `busy`), including the wait between releasing the button and his first word. Its transcript shows
 only in the thread it was spoken in. A send and a mic tap at the same moment in a new chat (or two
 quick taps) share the one thread being created, rather than making two.
 
@@ -7105,7 +7113,8 @@ Entering an existing destination restores its text.
 Only text is stored. Sign-out clears the drafts with the browser's other account data. Chat
 clears submitted text when the post succeeds. Reopening the reader's chat sheet while the
 post is on its way keeps Send disabled until that attempt finishes. Cal clears its question
-on explicit Send, as before. A storage failure leaves the current input editable.
+on explicit Send and restores it to the same draft if a pending reply prevents the send (D183).
+A storage failure leaves the current input editable.
 
 **Rejected.** A club-wide draft could put text into the wrong thread. Saving drafts on the server
 would send a member's words before they choose to share them.

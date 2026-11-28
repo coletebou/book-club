@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { THREAD_TITLE_MAX, threadTitle } from '../src/cal/store';
 import { createBook } from '../src/repos/books';
+import { pauseFakeCalReply } from './cal-test-support';
 import { type Client, type TestApp, allowCal, closeApp, joinClub, makeTestApp, setupOwner } from './helpers';
 
 /**
@@ -161,5 +162,26 @@ describe('threads with Cal (D183)', () => {
     const after = await list(owner);
     expect(after.map((x) => x.id)).toEqual(before.filter((x) => x.id !== gone.id).map((x) => x.id));
     expect((await owner.get(`/api/cal/conversations/${gone.id}`)).statusCode).toBe(404);
+  });
+
+  it('keeps the pending reply ahead of another typed question in the same thread', async () => {
+    const thread = await newThread(owner);
+    const other = await newThread(owner);
+    const { started, release } = pauseFakeCalReply();
+    const first = ask(owner, thread.id, 'Which chapter are we reading?');
+    try {
+      await started;
+      const conflict = await ask(owner, thread.id, 'Where will we meet?');
+      expect(conflict.statusCode).toBe(409);
+      expect(conflict.json()).toMatchObject({ error: { code: 'cal_reply_pending' } });
+      expect((await detail(owner, thread.id)).messages.map((message) => message.role)).toEqual(['user']);
+      expect((await ask(owner, other.id, 'Another question in another chat')).statusCode).toBe(200);
+    } finally {
+      release();
+      await first;
+    }
+    expect((await first).statusCode).toBe(200);
+    expect((await ask(owner, thread.id, 'Where will we meet?')).statusCode).toBe(200);
+    expect((await detail(owner, thread.id)).messages.map((message) => message.role)).toEqual(['user', 'assistant', 'user', 'assistant']);
   });
 });

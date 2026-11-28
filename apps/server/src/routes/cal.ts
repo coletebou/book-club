@@ -9,10 +9,12 @@ import { calConsentFor, requireCalConsent, requireClubCalConsent } from '../cal/
 import { embeddingsProviderFor } from '../cal/embeddings';
 import { DeterministicFakeChatModel } from '../cal/fake-model';
 import { seriesProgress } from '../cal/gating';
+import { CAL_REPLY_PENDING, calRepliesFor } from '../cal/reply-lifetime';
 import { MAX_SHELF_UPLOAD_BYTES, queueIndexShelfItem } from '../cal/shelf';
 import {
   booksInSeries,
   conversationById,
+  conversationHasMessages,
   conversationsForUser,
   createConversation,
   createSeries,
@@ -241,6 +243,7 @@ export function calRoutes(app: FastifyInstance, ctx: AppContext): void {
 
   /* Chat (SSE) ------------------------------------------------------------------------------ */
 
+  const replies = calRepliesFor(ctx);
   app.post<{ Params: { id: string } }>('/api/cal/conversations/:id/messages', async (request, reply) => {
     requireCal();
     const user = requireUser(request);
@@ -248,6 +251,10 @@ export function calRoutes(app: FastifyInstance, ctx: AppContext): void {
     requireMember(ctx.db, conversation.club_id, user.id);
     requireCalConsent(ctx, user.id);
     const body = parse(SendMessageSchema, request.body);
+    if (replies.pending(conversation.id)) {
+      const code = conversationHasMessages(ctx.db, conversation.id) ? 'cal_reply_pending' : 'cal_empty_reply_pending';
+      throw conflict(CAL_REPLY_PENDING, code);
+    }
     if (!rateLimiter.attempt(user.id)) throw tooMany("You've asked Cal a lot in the last minute. Try again shortly.");
     const spent = calBudgetSpent(ctx.db, conversation.club_id, { club: ctx.config.CAL_MONTHLY_SPEND_CAP_USD, instance: ctx.config.CAL_INSTANCE_MONTHLY_SPEND_CAP_USD });
     if (spent === 'club') throw new HttpError(402, 'spend_cap', "This club has reached its Cal budget for this month. Ask the club owner to raise CAL_MONTHLY_SPEND_CAP_USD.");
@@ -267,6 +274,8 @@ export function calRoutes(app: FastifyInstance, ctx: AppContext): void {
     reply.hijack();
     const send = (event: string, data: unknown) => reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 
+    // A lost connection can leave the original question and reply running (D183).
+    const releaseReply = replies.track(conversation.id);
     try {
       const result = await runChatTurn(
         { ctx, embeddings: embeddingsProviderFor(ctx.config), model: ctx.config.CAL_TEST_FAKE_MODEL ? new DeterministicFakeChatModel() : undefined },
@@ -294,6 +303,7 @@ export function calRoutes(app: FastifyInstance, ctx: AppContext): void {
       ctx.log.error({ err, conversationId: conversation.id }, 'cal chat turn failed');
       send('error', { message: 'Cal ran into a problem answering that. Try again in a moment.' });
     } finally {
+      releaseReply();
       reply.raw.end();
     }
   });
