@@ -1,5 +1,7 @@
 import { type AudioStatus } from 'expo-audio';
+import * as FileSystem from 'expo-file-system/legacy';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { type CarPlayModel } from '../carplay/model';
 
 const mocks = vi.hoisted(() => ({
   carCommand: undefined as ((event: { id: string }) => void) | undefined,
@@ -20,7 +22,7 @@ vi.mock('../../modules/book-club-native', () => ({
     addListener: (name: string, listener: (event: { id: string }) => void) => {
       if (name === 'onCarPlayCommand') mocks.carCommand = listener;
     },
-    clearWidgets: vi.fn(), widgetSnapshot: () => mocks.widgetJson, setWidgetSnapshot: mocks.setWidgetSnapshot,
+    clearWidgets: vi.fn(() => { mocks.widgetJson = null; }), widgetSnapshot: () => mocks.widgetJson, setWidgetSnapshot: mocks.setWidgetSnapshot,
     setCarPlayModel: mocks.setCarPlayModel, setWatchNowPlaying: vi.fn(),
     get isCarPlayConnected() { return mocks.nativeConnection; },
   },
@@ -30,7 +32,7 @@ vi.mock('expo-crypto', () => ({ randomUUID: vi.fn() }));
 vi.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///private/', cacheDirectory: null,
   getInfoAsync: vi.fn(async () => ({ exists: false })), deleteAsync: mocks.removeFile,
-  readDirectoryAsync: vi.fn(async () => []), writeAsStringAsync: vi.fn(async () => {}),
+  readDirectoryAsync: vi.fn(async () => []), readAsStringAsync: vi.fn(), writeAsStringAsync: vi.fn(async () => {}),
 }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios', get Version() { return mocks.platformVersion; } },
@@ -349,5 +351,100 @@ describe('CarPlay Cal controls in the app shell', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(bookRows()).toEqual([expect.objectContaining({ playable: false })]);
     expect(mocks.fetch.mock.calls.filter(([input]) => String(input).endsWith('/api/cal/spoken/status'))).toHaveLength(2);
+  });
+
+  it('keeps a previous account’s saved queue and bookmark out of the cold CarPlay model', async () => {
+    const book = {
+      bookId: 'shared-book', clubId: 'shared-club', clubName: 'Book Club', title: 'Shared book', author: 'Author',
+      coverUrl: 'https://books.test/cover', t: 0.12, percent: 12, label: 'Chapter 1',
+      format: 'audio', finished: false, at: 1_000, stop: null,
+    };
+    const url = 'https://books.test/old-audio.m4a';
+    mocks.widgetJson = JSON.stringify({ userId: 'new-reader', generatedAt: 1_000, current: book, others: [] });
+    vi.mocked(FileSystem.getInfoAsync).mockImplementation(async (uri) => uri.endsWith('bookclub-kept-queues.json')
+      ? { exists: true, uri, isDirectory: false, size: 1, modificationTime: 1 }
+      : { exists: false, uri, isDirectory: false });
+    vi.mocked(FileSystem.readAsStringAsync).mockResolvedValue(JSON.stringify([{
+      bookId: book.bookId, editionId: 'edition-old', userId: 'old-reader', title: book.title,
+      author: book.author, artworkUrl: null, at: 999, tracks: [{ url, title: 'Chapter 1' }],
+      bookmark: { trackUrl: url, ms: 12_000 },
+    }]));
+
+    const { engine, extras } = await import('./appAudio');
+    await vi.advanceTimersByTimeAsync(0);
+    const model = () => JSON.parse(mocks.setCarPlayModel.mock.calls.at(-1)![0]) as CarPlayModel;
+    expect(model().books).toEqual([expect.objectContaining({ playable: false })]);
+    expect(model().continue).toBeNull();
+    expect(model().chapters).toBeNull();
+    mocks.carCommand!({ id: 'bookmark:shared-book' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.createPlayer).not.toHaveBeenCalled();
+
+    engine.handle(JSON.stringify({ type: 'queue', queue: {
+      bookId: book.bookId, editionId: 'edition-new', userId: 'new-reader', advance: true,
+      tracks: [{ url: 'https://books.test/new-audio.m4a', title: 'Chapter 1' }],
+    } }));
+    expect(model().books).toEqual([expect.objectContaining({ playable: true })]);
+    expect(model().continue).toMatchObject({ coverBookId: 'shared-book' });
+    expect(model().chapters?.rows.map(({ title }) => title)).toEqual(['Chapter 1']);
+
+    // The first page report in this run uses the persisted owner to detect another account change.
+    let publish!: () => void;
+    mocks.setWidgetSnapshot.mockImplementation(async (json) => {
+      await new Promise<void>((resolve) => { publish = resolve; });
+      mocks.widgetJson = json;
+    });
+    extras.handle(JSON.stringify({ type: 'widgets', signedIn: true, userId: 'third-reader',
+      snapshot: { generatedAt: 2_000, current: book, others: [] } }));
+    expect(model().books).toEqual([]);
+    expect(mocks.widgetJson).toBeNull();
+    publish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(model().books).toEqual([expect.objectContaining({ playable: false })]);
+  });
+
+  it.each([
+    { previous: undefined, fromCar: false },
+    { previous: 'old-reader', fromCar: false },
+    { previous: 'old-reader', fromCar: true },
+  ])('clears the previous publication and gates playback on first identified report ($previous, car-owned: $fromCar)', async ({ previous, fromCar }) => {
+    const book = {
+      bookId: 'shared-book', clubId: 'shared-club', clubName: 'Book Club', title: 'Shared book', author: 'Author',
+      coverUrl: 'https://books.test/cover', t: 0.12, percent: 12, label: 'Chapter 1',
+      format: 'audio', finished: false, at: 1_000, stop: null,
+    };
+    mocks.widgetJson = JSON.stringify({ userId: previous, generatedAt: 1_000, current: book, others: [] });
+    mocks.fetch.mockResolvedValue(new Response(null, { status: 204 }));
+    const player = audioPlayer();
+    mocks.createPlayer.mockReturnValue(player);
+    const { engine, extras } = await import('./appAudio');
+    const url = 'https://books.test/current.m4a';
+    const queue = { bookId: book.bookId, editionId: 'edition-now', userId: fromCar ? 'old-reader' : 'current-reader',
+      advance: true, tracks: [{ url, title: 'Chapter 1' }] };
+    engine.handle(JSON.stringify({ type: 'queue', queue }));
+    const started = fromCar ? engine.playFromCar(queue, { title: 'Chapter 1' }, 0, 0) : null;
+    if (!fromCar) engine.handle(JSON.stringify({ type: 'load', url }));
+    await vi.advanceTimersByTimeAsync(0);
+    player.addListener.mock.calls[0]![1]({ isLoaded: true, playing: true, currentTime: 12, duration: 60, playbackRate: 1 } as AudioStatus);
+    if (started) await expect(started).resolves.toBe(true);
+    expect(engine.livePlace()).toMatchObject({ userId: queue.userId });
+
+    let publish!: () => void;
+    mocks.setWidgetSnapshot.mockImplementation(async (json) => {
+      await new Promise<void>((resolve) => { publish = resolve; });
+      mocks.widgetJson = json;
+    });
+    extras.handle(JSON.stringify({ type: 'widgets', signedIn: true, userId: 'current-reader',
+      snapshot: { generatedAt: 2_000, current: book, others: [] } }));
+    const model = () => JSON.parse(mocks.setCarPlayModel.mock.calls.at(-1)![0]) as CarPlayModel;
+    expect(model().books).toEqual([]);
+    expect(mocks.widgetJson).toBeNull();
+    expect(player.remove).toHaveBeenCalledTimes(fromCar ? 1 : 0);
+    if (fromCar) expect(engine.livePlace()).toBeNull();
+    else expect(engine.livePlace()).toMatchObject({ userId: 'current-reader', playing: true });
+
+    publish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(model().books).toEqual([expect.objectContaining({ playable: !fromCar })]);
   });
 });

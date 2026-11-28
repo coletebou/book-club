@@ -1,5 +1,6 @@
 import { type WidgetBook, type WidgetSnapshot } from '@bookclub/shared';
 import { type AudioPlace } from '../audio/BackgroundProgress';
+import { type StoredWidgetSnapshot } from '../widgets/widgetSnapshot';
 
 /**
  * What CarPlay shows (D221), built here and drawn as is by the native side
@@ -201,7 +202,7 @@ function snapshotBooks(snapshot: WidgetSnapshot | null): WidgetBook[] {
  * tab was last sent to (a tap on a book whose place is not known); `nav` is passed through.
  */
 export function carPlayModel(input: {
-  readonly snapshot: WidgetSnapshot | null;
+  readonly snapshot: StoredWidgetSnapshot | null;
   readonly queues: readonly KeptQueue[];
   readonly nowPlaying: CarNowPlaying | null;
   readonly chaptersOf?: string | null;
@@ -210,8 +211,10 @@ export function carPlayModel(input: {
 }): CarPlayModel {
   const books = snapshotBooks(input.snapshot);
   const listed = new Set(books.map((b) => b.bookId));
-  // Only books of the person signed in now: a queue kept for a book not in their snapshot is never shown.
-  const queues = new Map(input.queues.filter((q) => listed.has(q.bookId)).map((q) => [q.bookId, q]));
+  // New snapshots name their owner (D284). Queues from another account can outlive sign-out on disk.
+  const userId = input.snapshot?.userId;
+  const queues = new Map(input.queues.filter((q) => listed.has(q.bookId) && (userId === undefined || q.userId === userId))
+    .map((q) => [q.bookId, q]));
   const np = input.nowPlaying && queues.has(input.nowPlaying.bookId) ? input.nowPlaying : null;
   const newest = [...queues.values()].sort((a, b) => b.at - a.at)[0] ?? null;
   const continueBook = np ? queues.get(np.bookId)! : newest;
