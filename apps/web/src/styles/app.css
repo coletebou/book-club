@@ -1828,6 +1828,18 @@
   accent-color: var(--gold);
   min-height: var(--tap);
 }
+.scrubber input[type='range']:disabled,
+.dock-scrub input[type='range']:disabled {
+  accent-color: var(--text-muted);
+  cursor: default;
+}
+.dock-scrub input[type='range']:disabled::-webkit-slider-thumb {
+  background: var(--text-muted);
+  box-shadow: none;
+}
+.dock-scrub input[type='range']:disabled::-moz-range-thumb {
+  background: var(--text-muted);
+}
 .scrubber-marks {
   position: relative;
   height: 16px;
@@ -1847,6 +1859,12 @@
   display: flex;
   align-items: center;
   gap: 12px;
+}
+.transport .icon-btn:disabled,
+.footer-player .icon-btn:disabled {
+  color: var(--text-muted);
+  background: transparent;
+  cursor: default;
 }
 .transport-skip {
   position: relative;

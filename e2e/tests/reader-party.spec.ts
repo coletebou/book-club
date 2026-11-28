@@ -1,6 +1,7 @@
 import { type Page, expect, test } from '@playwright/test';
-import type { PartyState } from '@bookclub/shared';
-import { ALICE_TINY_DIR, LIBRIVOX_DIR, audioFolder, browserAs, clubWithAlice, uploadBook } from '../helpers/api';
+import type { BookDetail, PartyState } from '@bookclub/shared';
+import { ALICE_TINY_DIR, LIBRIVOX_DIR, aliceEpub, audioFolder, browserAs, clubWithAlice, uploadBook } from '../helpers/api';
+import { goInApp } from '../helpers/open';
 
 async function openReader(page: Page, bookId: string) {
   await page.goto(`/books/${bookId}/read`);
@@ -411,3 +412,102 @@ test('a host-only room for another audio edition leaves local speed editable', a
     await Promise.all([context.close(), club.owner.api.dispose(), guest.api.dispose()]);
   }
 });
+
+for (const surface of ['full player', 'reader sheet'] as const) {
+  test(`${surface} follows host-only seek permissions when the host changes`, async ({ browser }) => {
+    const { club, book } = await clubWithAlice(['Ana'], { audio: 'tiny' });
+    const hostContext = await browserAs(browser, club.owner, { serviceWorkers: 'block' });
+    const guestContext = await browserAs(browser, club.members.Ana!, { serviceWorkers: 'block', audioOnlyView: surface === 'full player' });
+    try {
+      const [host, guest] = await Promise.all([hostContext.newPage(), guestContext.newPage()]);
+      await openReader(host, book.id);
+      const hostSheet = await openPausedPlayer(host);
+      const edition = book.editions.find((e) => e.kind === 'audio')!;
+      const transcript = await club.owner.api.put(`/api/editions/${edition.id}/transcript`, {
+        data: {
+          format: 'bookclub-transcript/1', engine: 'test',
+          tracks: edition.tracks.map(({ durationMs }) => ({ durationMs, words: [[100, 300, 'Sample'], [300, 600, 'words.']] })),
+        },
+      });
+      expect(transcript.status()).toBe(202);
+      await expect.poll(async () => {
+        const details = (await (await club.owner.api.get(`/api/books/${book.id}`)).json()) as BookDetail;
+        return details.editions.find((e) => e.id === edition.id)?.hasTranscript;
+      }).toBe(true);
+      if (surface === 'full player') await guest.goto(`/books/${book.id}/listen?edition=${edition.id}`);
+      else await openReader(guest, book.id);
+      const player = surface === 'full player' ? guest.getByTestId('listen-page') : await openPausedPlayer(guest);
+      const partyPath = `/api/books/${book.id}/party`;
+      await host.route(`**${partyPath}/start`, async (route) => {
+        const body = route.request().postDataJSON();
+        await route.continue({ postData: { ...body, settings: { ...body.settings, hostOnlyControls: true } } });
+      });
+      await hostSheet.getByRole('button', { name: 'Listen together' }).click();
+      await expect(hostSheet.getByTestId('party-bar')).toHaveAttribute('data-joined', 'true');
+      await player.getByTestId('party-join').click();
+      const warn = guest.getByRole('button', { name: 'Join anyway' });
+      const joined = player.locator('[data-testid="party-bar"][data-joined="true"]');
+      await expect(warn.or(joined).first()).toBeVisible();
+      if (await warn.isVisible()) await warn.click();
+      await expect(joined).toBeVisible();
+
+      const next = player.getByRole('button', { name: 'Next chapter', exact: true });
+      const previous = player.getByRole('button', { name: 'Previous chapter', exact: true });
+      const scrubber = player.getByTestId(surface === 'full player' ? 'scrubber' : 'sheet-scrubber');
+      const seekControls = [
+        next, player.getByRole('button', { name: 'Back 15 seconds', exact: true }),
+        player.getByRole('button', { name: 'Forward 30 seconds', exact: true }), scrubber,
+      ];
+      const hint = player.getByText('Only the host can move playback for the room.');
+      await expect(hint).toBeVisible();
+      for (const control of seekControls) await expect(control).toBeDisabled();
+      await expect(next).toHaveCSS('cursor', 'default');
+      await expect(scrubber).toHaveCSS('cursor', 'default');
+      const words = player.getByRole('region', { name: 'Audiobook transcript' });
+      const sentence = words.getByRole('button', { name: 'Sample words.', exact: true });
+      await words.getByRole('button', { name: 'Show words' }).click();
+      await expect(sentence).toBeDisabled();
+      if (surface === 'reader sheet') {
+        for (const id of ['dock-scrubber', 'footer-skip-back', 'footer-skip-forward']) {
+          await expect(guest.getByTestId(id)).toBeDisabled();
+        }
+      }
+      const audio = guest.getByTestId('audio-element');
+      await hostSheet.getByRole('button', { name: 'Next chapter', exact: true }).click();
+      await expect(audio).toHaveAttribute('src', /\/tracks\/1$/);
+      await expect(previous).toBeDisabled();
+      if (surface === 'reader sheet') {
+        const other = await uploadBook(club.owner, club.id, 'epub', [aliceEpub()], { title: 'Another book', author: 'Lewis Carroll' });
+        await goInApp(guest, `/books/${other.id}/read`);
+        const fallback = guest.getByRole('group', { name: 'Now playing', exact: true }).getByTestId('footer-skip-back');
+        await expect(fallback).toBeDisabled();
+        await expect(fallback).toHaveCSS('cursor', 'default');
+      }
+      expect((await club.owner.api.post(`${partyPath}/leave`, { data: {} })).ok()).toBe(true);
+      if (surface === 'reader sheet') {
+        await expect(guest.getByRole('group', { name: 'Now playing', exact: true }).getByTestId('footer-skip-back')).toBeEnabled();
+        await goInApp(guest, `/books/${book.id}/read`);
+        await guest.getByTestId('dock-expand').click();
+        await words.getByRole('button', { name: 'Show words' }).click();
+      }
+      await expect(hint).toHaveCount(0);
+      for (const control of seekControls) await expect(control).toBeEnabled();
+      await expect(previous).toBeEnabled();
+      await expect(sentence).toBeEnabled();
+      const [seek] = await Promise.all([
+        guest.waitForResponse((res) => res.url().endsWith(`${partyPath}/control`) && res.request().postDataJSON()?.action === 'seek'),
+        next.click(),
+      ]);
+      expect(seek.ok()).toBe(true);
+      expect(await seek.json()).toMatchObject({ track: 2, hostId: club.members.Ana!.id });
+      await expect(audio).toHaveAttribute('src', /\/tracks\/2$/);
+      if (surface === 'reader sheet') {
+        await player.getByRole('button', { name: 'Close', exact: true }).click();
+        await expect(guest.getByTestId('dock-scrubber')).toBeEnabled();
+        await expect(guest.getByTestId('footer-skip-forward')).toBeEnabled();
+      }
+    } finally {
+      await Promise.all([hostContext.close(), guestContext.close(), club.owner.api.dispose(), club.members.Ana!.api.dispose()]);
+    }
+  });
+}

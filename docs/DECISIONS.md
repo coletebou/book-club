@@ -8046,3 +8046,12 @@ see that rule next to the disabled speed controls. The sheet follows host handof
 open and still offers personal default settings. A different audio edition uses its own speed.
 
 **Rejected.** Showing an enabled picker invites guests to submit a change that the room refuses.
+
+## D333. Present host-only seek controls as read-only on the phone
+
+The loaded edition’s role in the room governs the phone scrubbers, skips, chapter arrows and
+narrated sentence seeks. A host-only guest sees the current place and next chapter. The seek
+controls explain the host’s authority and become available when the listener takes over.
+Personal chapter looks and waking a device from local sleep keep their own behavior (D254, D322).
+
+**Rejected.** Leaving the shared seek controls active invites a tap that the room refuses.
