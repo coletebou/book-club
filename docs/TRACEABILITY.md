@@ -792,3 +792,8 @@ together; an optional Live Activity and iOS widgets.
 | # | Requirement | Code | Test |
 |---|---|---|---|
 | CP37 | Chapters and Up Next can show and start at embedded markers from a kept audiobook file. The selected chapter resumes its own saved place, a different chapter opens at its marker and old or malformed queues remain playable | `apps/web/src/player/useNativeQueue.ts`, `apps/mobile/src/audio/appAudio.ts`, `apps/mobile/src/carplay/{model,keptQueues,CarPlayDriver}.ts` | e2e `player-chapters.spec.ts` (M4B markers over the shell protocol); mobile `carplay.test.ts` (display, active row, disk upgrade, restart, validated tap and legacy queue) |
+## EPUB pagination progress rendering (D305)
+
+| ID | Requirement | Code | Verification |
+|---|---|---|---|
+| PERF24 | Repeated pagination updates with the same displayed percentage avoid a reader render | `apps/web/src/reader/EpubReader.tsx` | `e2e/perf/long-book.spec.ts` records reader commits while the displayed count progresses and verifies page turns and exact counting |

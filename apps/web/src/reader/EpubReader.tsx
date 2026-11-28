@@ -139,7 +139,7 @@ export function EpubReader({ book, edition, publication, start, startSource, sta
   const [geometry, setGeometry] = useState<PageGeometry | null>(null);
   const [reloc, setReloc] = useState<Relocation | null>(null);
   const [rawCounts, setCounts] = useState<PageCounts | null>(null);
-  const [counting, setCounting] = useState<{ done: number; total: number } | null>(null);
+  const [countingPercent, setCountingPercent] = useState<number | null>(null);
   const [selection, setSelection] = useState<SelectionInfo | null>(null);
   const [composer, setComposer] = useState<(ComposerTarget & { locator: EpubLocator; endLocator?: EpubLocator }) | null>(null);
   const [panel, setPanel] = useState<'toc' | 'settings' | null>(null);
@@ -541,18 +541,19 @@ export function EpubReader({ book, edition, publication, start, startSource, sta
     const warm = counter.peek(geometry, settings);
     if (warm) {
       setCounts(warm);
-      setCounting(null);
+      setCountingPercent(null);
       return;
     }
     let cancelled = false;
     void counter
       .count(geometry, settings, (done, total) => {
-        if (!cancelled) setCounting({ done, total });
+        // React can skip progress updates while the displayed percentage stays the same (D305).
+        if (!cancelled) setCountingPercent(Math.round((done / total) * 100));
       })
       .then((result) => {
         if (cancelled || !result) return;
         setCounts(result);
-        setCounting(null);
+        setCountingPercent(null);
       });
     return () => {
       cancelled = true;
@@ -877,7 +878,7 @@ export function EpubReader({ book, edition, publication, start, startSource, sta
   const pageInfo = (
     <div className="page-info" aria-live="polite">
       <span data-testid="page-number" data-page={page?.page ?? ''} data-total={page?.total ?? ''} data-ready={counts ? 'true' : 'false'}>
-        {page?.page != null ? `Page ${page.page} of ${page.total}` : counts ? '—' : counting ? `Counting pages… ${Math.round((counting.done / counting.total) * 100)}%` : 'Counting pages…'}
+        {page?.page != null ? `Page ${page.page} of ${page.total}` : counts ? '—' : countingPercent !== null ? `Counting pages… ${countingPercent}%` : 'Counting pages…'}
       </span>
       <span className="page-sep" aria-hidden="true">
         ·
