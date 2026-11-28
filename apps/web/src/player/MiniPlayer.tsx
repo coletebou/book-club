@@ -16,7 +16,7 @@ function MiniElapsedTime() {
  * reading along (never over the text, never changing the page's layout).
  */
 export const MiniPlayer = memo(function MiniPlayer({ footer = false, onPlay }: { footer?: boolean; onPlay?: () => void }) {
-  const { book, edition, track, chapter, error } = useAudioNowPlaying();
+  const { book, edition, track, chapter, error, canSeek } = useAudioNowPlaying();
   const audio = useAudio();
   const transportPlaying = useAudioTransportPlaying();
   const location = useLocation();
@@ -43,7 +43,7 @@ export const MiniPlayer = memo(function MiniPlayer({ footer = false, onPlay }: {
     return (
       <span className="footer-player" role="group" aria-label="Now playing" data-testid="mini-player">
         {/* "What did they say?": back a little without leaving the page (D186). */}
-        <button type="button" className="icon-btn" aria-label={`Back ${SKIP_BACK_SECONDS} seconds`} onClick={() => audio.seekBy(-SKIP_BACK_SECONDS)} data-testid="footer-skip-back">
+        <button type="button" className="icon-btn" aria-label={`Back ${SKIP_BACK_SECONDS} seconds`} onClick={() => audio.seekBy(-SKIP_BACK_SECONDS)} disabled={!canSeek} data-testid="footer-skip-back">
           <Icon name="back15" size={18} />
         </button>
         <button

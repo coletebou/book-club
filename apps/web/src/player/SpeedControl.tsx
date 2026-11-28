@@ -6,7 +6,7 @@ import { useAllowAudioOnly } from './allow-audio-only';
 import { Modal } from '../components/Modal';
 import { useToast } from '../components/Toasts';
 import { keys, useListening, useParty, useSession } from '../lib/queries';
-import { useAudio, useAudioSpeed } from './AudioProvider';
+import { useAudio, useAudioNowPlaying, useAudioSpeed } from './AudioProvider';
 import { maxPlayableRate } from './native-bridge';
 import { chooseDefaultRate, currentDefaultRate } from './speed-memory';
 import { useAudioControlsDefaultChoice } from './audio-controls';
@@ -17,7 +17,7 @@ import { setReactionNotices, useReactionNotices } from './reaction-notices';
  * speeds most people use one tap away. Used by the player's speed sheet and by Settings, for the
  * default; `max` is what this device plays (an older iOS build stops at 2×).
  */
-export function SpeedPicker({ value, onChange, max = RATE_MAX, label }: { value: number; onChange: (rate: number) => void; max?: number; label: string }) {
+export function SpeedPicker({ value, onChange, max = RATE_MAX, label, disabled = false }: { value: number; onChange: (rate: number) => void; max?: number; label: string; disabled?: boolean }) {
   const presetsName = useId();
   const speed = normalizeRate(value);
   const slower = stepRate(speed, -1, max);
@@ -25,13 +25,13 @@ export function SpeedPicker({ value, onChange, max = RATE_MAX, label }: { value:
   return (
     <div className="speed-picker">
       <div className="speed-stepper" role="group" aria-label={label}>
-        <button type="button" className="icon-btn speed-step" aria-label={`Slower, ${rateLabel(slower)}`} disabled={speed <= RATE_MIN} onClick={() => onChange(slower)} data-testid="speed-down">
+        <button type="button" className="icon-btn speed-step" aria-label={`Slower, ${rateLabel(slower)}`} disabled={disabled || speed <= RATE_MIN} onClick={() => onChange(slower)} data-testid="speed-down">
           <span aria-hidden="true">−</span>
         </button>
         <output className="speed-value" aria-live="polite" aria-label={rateLabel(speed)} data-testid="speed-value">
           {formatRate(speed)}
         </output>
-        <button type="button" className="icon-btn speed-step" aria-label={`Faster, ${rateLabel(faster)}`} disabled={speed >= max} onClick={() => onChange(faster)} data-testid="speed-up">
+        <button type="button" className="icon-btn speed-step" aria-label={`Faster, ${rateLabel(faster)}`} disabled={disabled || speed >= max} onClick={() => onChange(faster)} data-testid="speed-up">
           <span aria-hidden="true">+</span>
         </button>
       </div>
@@ -49,6 +49,7 @@ export function SpeedPicker({ value, onChange, max = RATE_MAX, label }: { value:
               name={presetsName}
               aria-label={rateLabel(r)}
               checked={speed === r}
+              disabled={disabled}
               onChange={() => onChange(r)}
               // Choosing the inherited speed still makes it this book's own (D195).
               onClick={() => { if (speed === r) onChange(r); }}
@@ -100,15 +101,17 @@ function SpeedSheet({ bookId, onClose }: { bookId: string; onClose: () => void }
   const toast = useToast();
   const selfId = useSession().data?.user?.id;
   const party = useParty(bookId).data;
-  const together = !!party && party.members.some((m) => m.userId === selfId);
+  const { edition } = useAudioNowPlaying();
+  const together = !!party && party.editionId === edition?.id && party.members.some((m) => m.userId === selfId);
+  const roomSpeedLocked = together && party.settings.hostOnlyControls && party.hostId !== selfId;
   const fallback = useDefaultRate();
   const max = maxPlayableRate();
   const isDefault = speed === fallback.rate;
   return (
     <Modal title="Playback speed" onClose={onClose} className="speed-sheet">
       <div className="stack">
-        <SpeedPicker value={speed} onChange={(r) => audio.setRate(r)} max={max} label="Playback speed" />
-        {together ? <p className="small muted">You are listening together: a new speed is everyone’s.</p> : null}
+        <SpeedPicker value={speed} onChange={(r) => audio.setRate(r)} max={max} label="Playback speed" disabled={roomSpeedLocked} />
+        {together ? <p className="small muted">{roomSpeedLocked ? 'Only the host can change the room speed.' : 'A speed change applies to everyone listening together.'}</p> : null}
         {speed > max ? (
           <p className="small muted" data-testid="speed-capped">
             This version of the app plays up to {formatRate(max)}, so {formatRate(speed)} plays at {formatRate(max)} here.

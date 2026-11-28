@@ -8,7 +8,7 @@ import { useBrowserOnline } from '../lib/online';
 import { useParty, useSession } from '../lib/queries';
 import { PartyBar } from '../live/PartyBar';
 import { tOf } from '../reader/position';
-import { useAudio, useAudioState, useAudioTransportPlaying } from './AudioProvider';
+import { useAudio, useAudioNowPlaying, useAudioState, useAudioTransportPlaying } from './AudioProvider';
 import { AskListeningCal, ListeningNote, ListeningReactions } from './ListeningActions';
 import { ListeningChapterList, UpcomingChapter } from './ListeningChapterList';
 import { listeningCaptureAllowed, useListeningCaptureAllowed } from './native-bridge';
@@ -33,6 +33,7 @@ function useHeard(book: BookDetail) {
 /** The track's scrubber, with the time heard and the time left in it. */
 function Scrubber({ book, testId, className }: { book: BookDetail; testId: string; className: string }) {
   const audio = useAudio();
+  const { canSeek } = useAudioNowPlaying();
   const { state, ms, duration, title } = useHeard(book);
   return (
     <div className={className}>
@@ -45,6 +46,7 @@ function Scrubber({ book, testId, className }: { book: BookDetail; testId: strin
         max={Math.max(1, Math.floor(duration))}
         step={1}
         value={Math.floor(state.position)}
+        disabled={!canSeek}
         onChange={(e) => audio.seek(Number(e.target.value))}
         aria-label={`Position in ${chapterHeading(title)}`}
         aria-valuetext={`${formatDuration(ms)} of ${formatDuration(duration * 1000)}`}
@@ -64,6 +66,7 @@ function Scrubber({ book, testId, className }: { book: BookDetail; testId: strin
  */
 export function ReaderDock({ book, prev, next, info, onPlay, onStop, onOpenPlayer }: { book: BookDetail; prev: ReactNode; next: ReactNode; info: ReactNode; onPlay: () => void; onStop: () => void; onOpenPlayer: () => void }) {
   const audio = useAudio();
+  const { canSeek } = useAudioNowPlaying();
   const playing = useAudioTransportPlaying();
   const { title, edition, state } = useHeard(book);
   const [open, setOpen] = useState(false);
@@ -94,7 +97,7 @@ export function ReaderDock({ book, prev, next, info, onPlay, onStop, onOpenPlaye
       </div>
       <div className="dock-controls footer-player">
         {/* "What did they say?": back a little without leaving the page (D186). */}
-        <button type="button" className="icon-btn" aria-label={`Back ${SKIP_BACK_SECONDS} seconds`} onClick={() => audio.seekBy(-SKIP_BACK_SECONDS)} data-testid="footer-skip-back">
+        <button type="button" className="icon-btn" aria-label={`Back ${SKIP_BACK_SECONDS} seconds`} onClick={() => audio.seekBy(-SKIP_BACK_SECONDS)} disabled={!canSeek} data-testid="footer-skip-back">
           <Icon name="back15" size={20} />
         </button>
         <button
@@ -107,7 +110,7 @@ export function ReaderDock({ book, prev, next, info, onPlay, onStop, onOpenPlaye
         >
           <Icon name={playing ? 'pause' : 'play'} size={22} />
         </button>
-        <button type="button" className="icon-btn" aria-label={`Forward ${SKIP_FORWARD_SECONDS} seconds`} onClick={() => audio.seekBy(SKIP_FORWARD_SECONDS)} data-testid="footer-skip-forward">
+        <button type="button" className="icon-btn" aria-label={`Forward ${SKIP_FORWARD_SECONDS} seconds`} onClick={() => audio.seekBy(SKIP_FORWARD_SECONDS)} disabled={!canSeek} data-testid="footer-skip-forward">
           <Icon name="fwd30" size={20} />
         </button>
         <SpeedSlot compact />
@@ -149,6 +152,7 @@ export function NowPlayingSheet({ book, onTogglePlayback, onClose, onStop, onOpe
   const audio = useAudio();
   const playing = useAudioTransportPlaying();
   const { state, edition, title, ms, t } = useHeard(book);
+  const { canSeek } = useAudioNowPlaying();
   const online = useBrowserOnline();
   const canCapture = useListeningCaptureAllowed();
   const party = useParty(book.id).data;
@@ -194,24 +198,25 @@ export function NowPlayingSheet({ book, onTogglePlayback, onClose, onStop, onOpe
         {state.error ? <p className="form-error" role="alert">{state.error}</p> : null}
         <Scrubber book={book} testId="sheet-scrubber" className="dock-scrub now-playing-scrub" />
         <div className="transport" role="group" aria-label="Playback">
-          <button type="button" className="icon-btn" aria-label="Previous chapter" onClick={() => goTo(previous)} disabled={!previous || atBookStart(stops, here)}>
+          <button type="button" className="icon-btn" aria-label="Previous chapter" onClick={() => goTo(previous)} disabled={!canSeek || !previous || atBookStart(stops, here)}>
             <Icon name="prev" />
           </button>
-          <button type="button" className="icon-btn transport-skip" aria-label={`Back ${SKIP_BACK_SECONDS} seconds`} onClick={() => audio.seekBy(-SKIP_BACK_SECONDS)}>
+          <button type="button" className="icon-btn transport-skip" aria-label={`Back ${SKIP_BACK_SECONDS} seconds`} onClick={() => audio.seekBy(-SKIP_BACK_SECONDS)} disabled={!canSeek}>
             <Icon name="back15" />
             <span className="skip-num">{SKIP_BACK_SECONDS}</span>
           </button>
           <button type="button" className="play-btn" aria-label={playing ? 'Pause' : 'Play'} onClick={onTogglePlayback} data-testid="sheet-play" data-playing={playing ? 'true' : 'false'}>
             <Icon name={playing ? 'pause' : 'play'} size={30} />
           </button>
-          <button type="button" className="icon-btn transport-skip" aria-label={`Forward ${SKIP_FORWARD_SECONDS} seconds`} onClick={() => audio.seekBy(SKIP_FORWARD_SECONDS)}>
+          <button type="button" className="icon-btn transport-skip" aria-label={`Forward ${SKIP_FORWARD_SECONDS} seconds`} onClick={() => audio.seekBy(SKIP_FORWARD_SECONDS)} disabled={!canSeek}>
             <Icon name="fwd30" />
             <span className="skip-num">{SKIP_FORWARD_SECONDS}</span>
           </button>
-          <button type="button" className="icon-btn" aria-label="Next chapter" aria-describedby={next?.title ? upcomingId : undefined} onClick={() => goTo(next)} disabled={!next}>
+          <button type="button" className="icon-btn" aria-label="Next chapter" aria-describedby={next?.title ? upcomingId : undefined} onClick={() => goTo(next)} disabled={!canSeek || !next}>
             <Icon name="next" />
           </button>
         </div>
+        {!canSeek ? <p className="small muted">Only the host can move playback for the room.</p> : null}
         <UpcomingChapter id={upcomingId} title={next?.title} />
         <div className="listen-tools">
           <button type="button" className="btn btn-small" disabled={inParty} aria-expanded={showChapters && !inParty} aria-controls={showChapters && !inParty ? chaptersId : undefined} onClick={() => setShowChapters(!showChapters)}>
@@ -255,7 +260,7 @@ export function NowPlayingSheet({ book, onTogglePlayback, onClose, onStop, onOpe
         </div>
         <ListeningReactions bookId={book.id} editionId={edition.id} locate={() => audio.locator()} />
         {online ? <PartyBar bookId={book.id} editionId={edition.id} /> : null}
-        <ReadAlongPanel bookId={book.id} edition={book.editions.find(({ id }) => id === edition.id) ?? edition} track={state.track} ms={ms} onSeek={(seconds) => audio.seek(seconds)} inBook />
+        <ReadAlongPanel bookId={book.id} edition={book.editions.find(({ id }) => id === edition.id) ?? edition} track={state.track} ms={ms} onSeek={canSeek ? audio.seek : undefined} inBook />
         <div className="now-playing-modes">
           <button type="button" className="btn btn-small" onClick={onOpenPlayer} data-testid="open-full-player">
             <Icon name="headphones" size={16} /> Full player
