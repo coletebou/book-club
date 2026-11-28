@@ -8088,3 +8088,15 @@ controls explain the host’s authority and become available when the listener t
 Personal chapter looks and waking a device from local sleep keep their own behavior (D254, D322).
 
 **Rejected.** Leaving the shared seek controls active invites a tap that the room refuses.
+
+## D329. Chat confirms a send after a dropped response
+
+**Decision.** Chat tries one transport failure again after the short retry delay while the
+browser is online and the original account session still owns the page. It repeats the same
+body, client ID and expected user. The server's existing deduplication returns the saved message
+if the first request reached it. Channel and thread confirmation still use the gated history
+refresh in D288. A server refusal keeps its HTTP status if its body drops. A refusal or a
+second transport failure returns to the composer.
+
+**Rejected.** Generating a fresh client ID for an automatic retry can store the same message
+twice. Retrying after the page session ends can send a draft the member already left behind.

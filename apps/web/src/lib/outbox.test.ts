@@ -347,6 +347,16 @@ describe('saveProgress and flushOutbox', () => {
     expect(await pendingCount()).toBe(1);
   });
 
+  it('keeps the report when a conflict response loses its body', async () => {
+    const { sent } = progressEndpoint(() => new Response(new ReadableStream({
+      start(controller) { controller.error(new TypeError('Response interrupted')); },
+    }), { status: 409 }));
+    await saveProgress(report());
+    await flushOutbox();
+    expect(sent).toHaveLength(1);
+    expect(await pendingCount()).toBe(1);
+  });
+
   it.each([400, 403, 404, 422])('drops the report when the server refuses it with %i', async (status) => {
     const { sent } = progressEndpoint(() => refusal(status));
     await saveProgress(report());
