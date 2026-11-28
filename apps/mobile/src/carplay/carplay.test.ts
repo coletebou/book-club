@@ -400,7 +400,11 @@ describe('a tap in the car (D221)', () => {
     expect(native.setCarPlayModel).toHaveBeenCalledOnce();
 
     await driver.command('chapter-at:book01:0:4000');
-    expect(engine.playFromCar).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), 0, 5_500);
+    expect(engine.playFromCar).toHaveBeenLastCalledWith(expect.objectContaining({ chapters: [
+      { track: 0, ms: 0, title: 'Chapter One: The Start' },
+      { track: 0, ms: 4_000, title: 'Chapter Two: The Middle' },
+      { track: 0, ms: 8_000, title: 'Chapter Three: The End' },
+    ] }), expect.anything(), 0, 5_500);
     await driver.command('chapter-at:book01:0:8000');
     expect(engine.playFromCar).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), 0, 8_000);
     await driver.command('chapter-at:book01:0:7500');

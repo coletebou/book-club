@@ -52,7 +52,7 @@ export interface CarPlayNative {
 
 export interface CarPlayEngine {
   playFromCar(queue: Queue, metadata: AudioMetadata, track: number, ms: number): Promise<boolean>;
-  isPlayingCarBook(queue: KeptQueue): boolean;
+  isPlayingCarBook(queue: KeptQueue, chapter?: { track: number; ms?: number }): boolean;
   carDisconnected(): void;
   keptPlace(): Promise<KeptPlace | null>;
   prewarmCarStart?(queue: Pick<Queue, 'editionId' | 'tracks' | 'userId'>, track: number, current: () => boolean): Promise<void>;
@@ -263,6 +263,11 @@ export class CarPlayDriver {
         ? queue.chapters.some((chapter) => chapter.track === cmd.track && chapter.ms === cmd.ms)
         : cmd.ms === undefined;
       if (!shown) return;
+      if (this.deps.engine.isPlayingCarBook(queue, cmd)) {
+        this.chaptersOf = queue.bookId;
+        this.go('nowPlaying');
+        return;
+      }
       const kept = await this.deps.engine.keptPlace();
       if (tap !== this.tap) return;
       // The chapter you are in goes on from your place in it; any other starts at its beginning.
@@ -304,7 +309,8 @@ export class CarPlayDriver {
     this.chaptersOf = queue.bookId;
     const started = await this.deps.engine.playFromCar(
       // The car's queue always goes on to the next track, independently of a party on the phone.
-      { bookId: queue.bookId, editionId: queue.editionId, userId: queue.userId, advance: true, tracks: queue.tracks },
+      { bookId: queue.bookId, editionId: queue.editionId, userId: queue.userId, advance: true, tracks: queue.tracks,
+        ...(queue.chapters && { chapters: queue.chapters }) },
       { title: queue.tracks[track]?.title ?? queue.title, artist: queue.author, albumTitle: queue.title, artworkUrl: queue.artworkUrl ?? undefined },
       track,
       ms,
