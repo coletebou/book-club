@@ -831,3 +831,9 @@ together; an optional Live Activity and iOS widgets.
 | ID | Requirement | Code | Verification |
 |---|---|---|---|
 | PERF29 | Suppress full book-detail renders when another book’s live audio position changes and preserve the current book’s live marker | `apps/web/src/pages/BookPage.tsx`, `apps/web/src/lib/realtime.ts` | `e2e/perf/reader-audio-renders.spec.ts` checks recorded book-detail commits during received unrelated audiobook updates, then verifies the playing book’s own live marker moves |
+
+## Player note markers (D321)
+
+| ID | Requirement | Code | Verification |
+|---|---|---|---|
+| PERF30 | Keep the scrubber’s marker positions and spoiler placeholders stable during playback and redraw them for another track | `apps/web/src/player/ListenPage.tsx` | `e2e/perf/player-note-marks.mts` checks 501 markers, one held note, real playback, unchanged markup, the projection budget and a track change. `e2e/tests/crossformat.spec.ts` checks the same note in text and audio. |

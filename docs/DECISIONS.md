@@ -8175,3 +8175,20 @@ that cost.
 route commits in Chromium and six in Linux WebKit. Both fall to zero with identical clock
 counts. The playing book’s own live marker still moves in both engines. The performance
 fixture now covers both cases.
+
+## D321. Keep scrubber note markers stable during playback
+
+**Decision.** The scrubber draws its note markers in a memoized child that receives the
+current track, duration, edition and comments. Playback time updates the controls without
+rebuilding the same marker positions, hidden-state classes and reaction glyphs. A track,
+duration, edition or comments change can redraw the markers.
+
+**Rejected.** Computing every position inside the live player render rebuilt all 501
+marker elements on each update in the large fixture. Memoizing just the positions
+would still reconstruct those elements on each update.
+
+**Consequences.** The 501-marker fixture projects 13,527 marks in five settled seconds
+on the unchanged build. The candidate projects zero with the same 19 audio clocks and
+the same marker markup, including one held note. Three quiet Chromium pairs measure
+median renderer task time of 948 and 921 ms. The performance check requires the
+instrumented projection ceiling and verifies the marks change when selecting a different track.
