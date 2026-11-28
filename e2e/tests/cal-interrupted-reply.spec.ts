@@ -1,0 +1,212 @@
+import { devices, expect, test } from '@playwright/test';
+import { PASSWORD, allowCal, browserAs, makeClub } from '../helpers/api';
+
+const messagesEndpoint = '**/api/cal/conversations/*/messages';
+
+for (const interruption of ['before the response', 'during the reply', 'before its thread is listed', 'before a closed thread is listed', 'with an invalid final event'] as const) {
+  const partial = interruption === 'during the reply' || interruption === 'before its thread is listed' || interruption === 'before a closed thread is listed';
+  test(`Cal can answer the next question after a connection drops ${interruption}`, async ({ browser, browserName }, testInfo) => {
+    const club = await makeClub();
+    await allowCal(club.owner);
+    const context = await browserAs(browser, club.owner, { ...(browserName === 'webkit' ? devices['iPhone 15'] : {}), serviceWorkers: 'block' });
+    let revealThreads = () => {};
+    let answerConflict = () => {};
+    try {
+      const page = await context.newPage();
+      let sends = 0;
+      let threadId: string | undefined;
+      page.on('request', (request) => {
+        if (request.method() === 'POST' && /\/api\/cal\/conversations\/[^/]+\/messages$/.test(request.url())) sends += 1;
+      });
+      await page.route(messagesEndpoint, async (route) => {
+        threadId = new URL(route.request().url()).pathname.split('/').at(-2);
+        if (interruption === 'before the response') {
+          await route.abort();
+          return;
+        }
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        expect(await response.text()).toContain('event: done');
+        // Let the real server save the question and answer. Break what reaches the browser.
+        const body = partial
+          ? 'event: delta\ndata: {"text":"Only a partial reply."}\n\n'
+          : 'event: done\ndata: {}\n\n';
+        await route.fulfill({ status: 200, contentType: 'text/event-stream', body });
+      }, { times: 1 });
+
+      await page.goto(`/clubs/${club.id}`);
+      await page.getByTestId('cal-launcher').click();
+      const input = page.getByTestId('cal-input');
+      const send = page.getByTestId('cal-send');
+      const nextChat = page.getByTestId('cal-new-chat');
+      await expect(nextChat).toBeEnabled();
+      if (partial) {
+        const threadsHeld = new Promise<void>((resolve) => { revealThreads = resolve; });
+        await page.route(`**/api/clubs/${club.id}/cal/conversations`, async (route) => {
+          if (route.request().method() === 'GET') await threadsHeld;
+          await route.continue();
+        });
+      }
+      await input.fill('When is our first meeting?');
+      await send.click();
+      const dialog = page.getByRole('dialog', { name: 'Ask Cal' });
+      try {
+        await expect(dialog).toContainText('The connection to Cal was interrupted.');
+      } finally {
+        if (await dialog.isVisible()) await testInfo.attach('Cal after the interrupted reply', { body: await dialog.screenshot(), contentType: 'image/png' });
+      }
+      await expect(nextChat).toBeEnabled();
+      await expect(dialog).not.toContainText('Only a partial reply.');
+      await expect(page.getByTestId('cal-message-assistant')).toHaveCount(1);
+      expect(sends).toBe(1);
+
+      const nextQuestion = 'Where are we meeting?';
+      await input.fill(nextQuestion);
+      if (partial) {
+        // Use the same response as the server's pending-reply gate, tested through HTTP separately.
+        const conflictHeld = new Promise<void>((resolve) => { answerConflict = resolve; });
+        await page.route(messagesEndpoint, async (route) => {
+          await conflictHeld;
+          await route.fulfill({
+            status: 409,
+            json: { error: { code: 'cal_reply_pending', message: 'Cal is still answering in this chat. Try again shortly.' } },
+          });
+        }, { times: 1 });
+        await send.click();
+        const thread = page.getByTestId('cal-thread-current');
+        if (interruption === 'during the reply') {
+          // The thread can appear in history before the refusal reaches the composer.
+          revealThreads();
+          await expect(thread).toHaveText('When is our first meeting?');
+        }
+        if (interruption === 'before a closed thread is listed') {
+          // Another draft may be entered while the old panel's refusal is arriving.
+          await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+          await page.getByTestId('cal-launcher').click();
+          await input.fill('An unrelated new question');
+          answerConflict();
+          const key = `bookclub:draft:${JSON.stringify(['cal-thread', club.owner.id, club.id, threadId])}`;
+          await expect.poll(() => page.evaluate((draftKey) => localStorage.getItem(draftKey), key)).toBe(nextQuestion);
+          await expect(input).toHaveValue('An unrelated new question');
+          await input.fill('');
+          revealThreads();
+          await expect(thread).toHaveText('When is our first meeting?');
+          await expect(input).toHaveValue(nextQuestion);
+        } else {
+          answerConflict();
+          await expect(dialog).toContainText('Cal is still answering in this chat.');
+          await expect(input).toHaveValue(nextQuestion);
+        }
+        if (interruption === 'before its thread is listed') {
+          await expect(thread).toHaveText('New chat');
+          await page.getByTestId('cal-new-chat').click();
+          await expect(input).toHaveValue('');
+          await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+          await page.getByTestId('cal-launcher').click();
+          revealThreads();
+          await expect(thread).toHaveText('When is our first meeting?');
+          await expect(input).toHaveValue(nextQuestion);
+        }
+        await expect(page.getByTestId('cal-message-user')).toHaveCount(1);
+      }
+      await send.click();
+      await expect(page.getByTestId('cal-message-user').last()).toHaveText(nextQuestion);
+      await expect(nextChat).toBeEnabled();
+      expect(sends).toBe(partial ? 3 : 2);
+      const questions = interruption === 'before the response' ? [nextQuestion] : ['When is our first meeting?', nextQuestion];
+      await expect(page.getByTestId('cal-message-user')).toHaveText(questions);
+      await expect(page.getByTestId('cal-message-assistant').filter({ hasText: 'Let me check the shelf.' })).toHaveCount(questions.length);
+      await expect(dialog).not.toContainText('The connection to Cal was interrupted.');
+
+      await page.getByTestId('cal-threads-open').click();
+      await page.getByTestId('cal-thread').click();
+      await expect(page.getByTestId('cal-message-user')).toHaveText(questions);
+      await expect(page.getByTestId('cal-message-assistant')).toHaveCount(questions.length);
+    } finally {
+      revealThreads();
+      answerConflict();
+      await context.close();
+    }
+  });
+}
+
+const reopenedCases = [
+  { newer: false, signedOut: false, title: 'Cal saves a refused follow-up when its panel closes before the response arrives' },
+  { newer: true, signedOut: false, title: 'Cal skips an old refusal after the reopened panel sends a newer question' },
+  { newer: false, signedOut: true, title: 'Cal does not recreate a private draft after sign-out' },
+  { newer: false, signedOut: true, signsBackIn: true, title: 'Cal ignores an old-session refusal after signing back in with the same account' },
+  { newer: false, signedOut: true, deleted: true, title: 'Cal does not recreate a private draft after account deletion' },
+];
+
+for (const { newer, signedOut, signsBackIn, deleted, title } of reopenedCases) test(title, async ({ browser, browserName }) => {
+  const club = await makeClub();
+  await allowCal(club.owner);
+  const created = await club.owner.api.post(`/api/clubs/${club.id}/cal/conversations`, { data: {} });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json() as { id: string };
+  const messages = `/api/cal/conversations/${id}/messages`;
+  expect((await club.owner.api.post(messages, { data: { text: 'When should we meet?' } })).status()).toBe(200);
+
+  const context = await browserAs(browser, club.owner, { ...(browserName === 'webkit' ? devices['iPhone 15'] : {}), serviceWorkers: 'block' });
+  let refuse!: () => void;
+  const held = new Promise<void>((resolve) => { refuse = resolve; });
+  try {
+    const page = await context.newPage();
+    await page.route(`**${messages}`, async (route) => {
+      await held;
+      await route.fulfill({ status: 409, json: { error: { code: 'cal_reply_pending', message: 'Cal is still answering in this chat.' } } });
+    }, { times: 1 });
+    await page.goto(`/clubs/${club.id}`);
+    const launcher = page.getByTestId('cal-launcher');
+    await launcher.click();
+    await expect(page.getByTestId('cal-thread-current')).toHaveText('When should we meet?');
+    const text = 'Which station should we meet at?';
+    await page.getByTestId('cal-input').fill(text);
+    const started = page.waitForRequest((request) => request.url().endsWith(messages) && request.method() === 'POST');
+    await page.getByTestId('cal-send').click();
+    await started;
+    await page.getByRole('dialog', { name: 'Ask Cal' }).getByRole('button', { name: 'Close', exact: true }).click();
+    if (signedOut) {
+      await page.getByRole('link', { name: /^Settings for/ }).click();
+      if (deleted) {
+        await page.getByTestId('delete-account').click();
+        await page.getByLabel('Your password').fill(PASSWORD);
+        await page.getByTestId('confirm-delete-account').click();
+      } else await page.getByTestId('sign-out').click();
+      await expect(page).toHaveURL(/\/signin(?:\?|$)/);
+      if (signsBackIn) {
+        await page.getByLabel('Email').fill(club.owner.email);
+        await page.getByLabel('Password').fill(PASSWORD);
+        await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+        await expect(page.getByRole('heading', { level: 1, name: club.name })).toBeVisible();
+        await expect.poll(() => page.evaluate(() => localStorage.getItem('bookclub:last-user'))).toBe(club.owner.id);
+      }
+    } else {
+      await launcher.click();
+      await expect(page.getByTestId('cal-thread-current')).toHaveText('When should we meet?');
+      await expect(page.getByTestId('cal-input')).toHaveValue('');
+    }
+    const newerText = 'Where do we find the entrance?';
+    const threads = `/api/clubs/${club.id}/cal/conversations`;
+    if (newer) {
+      const refreshed = page.waitForResponse((res) => res.url().endsWith(threads) && res.request().method() === 'GET');
+      await page.getByTestId('cal-input').fill(newerText);
+      await page.getByTestId('cal-send').click();
+      await refreshed;
+      await expect(page.getByTestId('cal-message-assistant')).toHaveCount(2);
+    }
+    const response = page.waitForResponse((res) => res.url().endsWith(messages) && res.status() === 409);
+    const handled = page.waitForRequest((request) => request.url().endsWith(threads) && request.method() === 'GET');
+    refuse();
+    await response;
+    await handled;
+    const draftKey = `bookclub:draft:${JSON.stringify(['cal-thread', club.owner.id, club.id, id])}`;
+    await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), draftKey)).toBe(newer || signedOut ? null : text);
+    if (signedOut) return;
+    await expect(page.getByTestId('cal-input')).toHaveValue(newer ? '' : text);
+    await expect(page.getByTestId('cal-message-user')).toHaveText(newer ? ['When should we meet?', newerText] : ['When should we meet?']);
+  } finally {
+    refuse();
+    await context.close();
+  }
+});

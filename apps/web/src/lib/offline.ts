@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { BookDetail, Edition, Publication } from '@bookclub/shared';
 import { REACTION_NOTICE_STORAGE_KEY, resetReactionNoticeMemory, storedReactionNotice } from '../player/reaction-notices';
+import { invalidatePageUserGeneration } from './api';
 import { clearLocalData, db } from './db';
 import { moderatedResponsePath, moderationGeneration } from './moderation-cache';
 import { clearNativeWidgets } from './native-widgets';
@@ -143,6 +144,8 @@ export function useEditionOffline(editionId: string | undefined): [boolean, () =
 
 /** Clear the account's caches and stored data, keeping the device accessibility setting (D262). */
 export async function wipeDevice(reactionNoticeBeforeRequest?: ReturnType<typeof storedReactionNotice>): Promise<void> {
+  // Late responses from the account being removed may still reach the page.
+  invalidatePageUserGeneration();
   clearNativeWidgets();
   resetReactionNoticeMemory();
   navigator.serviceWorker?.controller?.postMessage({ type: 'wipe' });

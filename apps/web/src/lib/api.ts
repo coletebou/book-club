@@ -87,13 +87,23 @@ export const unauthorizedEvents = new EventTarget();
  * undefined until then.
  */
 let pageUser: string | null | undefined;
+let pageUserGeneration = 0;
 
 export function setPageUser(userId: string | null | undefined): void {
+  if (pageUser !== userId) pageUserGeneration += 1;
   pageUser = userId;
 }
 
 export function getPageUser(): string | null | undefined {
   return pageUser;
+}
+
+export function getPageUserGeneration(): number {
+  return pageUserGeneration;
+}
+
+export function invalidatePageUserGeneration(): void {
+  pageUserGeneration += 1;
 }
 
 export const EXPECTED_USER_HEADER = 'X-Bookclub-User';
