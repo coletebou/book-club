@@ -218,7 +218,7 @@ test('the reader’s Now Playing uses in-file chapters, speed and sleep, and Cal
     await expect(last).toHaveAttribute('aria-current', 'true');
     expect(await serverPlace(page, book.id)).toEqual(saved);
 
-    const ask = sheet.getByRole('button', { name: 'Ask Cal', exact: true });
+    const ask = sheet.getByRole('button', { name: /^Ask Cal(?: by voice)?$/ });
     const cal = page.getByRole('dialog', { name: 'Ask Cal' });
     await ask.click();
     await expect(page.getByText('Could not sync your listening position. Try again.')).toBeVisible();
