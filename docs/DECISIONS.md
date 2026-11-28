@@ -8118,3 +8118,13 @@ The player keeps focus on the control as room authority returns. The reader uses
 room action while joined and keeps its page-based start prompt for solo listening.
 
 **Rejected.** A second shared Play asks for a room command even though only this browser needs a tap.
+
+## D337. Retry a failed room file at the shared place
+
+While the room plays, a browser that failed to fetch its file can use Play on this device.
+The retry reloads the room’s current file at its projected position in the same tap (D285, D336).
+The sync loop waits for this tap on the failed file and still follows room file changes. Local
+sleep and interruptions keep their precedence.
+
+**Rejected.** Replaying the failed file from the old local position makes the guest hear a different
+passage until room sync can catch up. A shared seek would also move listeners who have the file.

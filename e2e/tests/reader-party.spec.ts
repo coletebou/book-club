@@ -678,3 +678,87 @@ for (const surface of ['full player', 'reader sheet'] as const) {
     }
   });
 }
+
+test('a guest can retry the current room file when its download failed', async ({ browser }) => {
+  const { club, book } = await clubWithAlice(['Ana'], { audio: 'librivox' });
+  const hostContext = await browserAs(browser, club.owner, { serviceWorkers: 'block' });
+  const guestContext = await browserAs(browser, club.members.Ana!, { serviceWorkers: 'block' });
+  try {
+    const [host, guest] = await Promise.all([hostContext.newPage(), guestContext.newPage()]);
+    let guestSeek: PartyState | undefined;
+    guest.on('websocket', (socket) => {
+      if (!socket.url().endsWith('/ws')) return;
+      socket.on('framereceived', ({ payload }) => {
+        const event = JSON.parse(payload.toString()) as { type: string; bookId?: string; state?: PartyState };
+        if (event.type === 'party:state' && event.bookId === book.id && event.state?.track === 1 && event.state.position === 8) {
+          guestSeek = event.state;
+        }
+      });
+    });
+    await Promise.all([openReader(host, book.id), openReader(guest, book.id)]);
+    const [hostSheet, guestSheet] = await Promise.all([openPausedPlayer(host), openPausedPlayer(guest)]);
+    const partyPath = `/api/books/${book.id}/party`;
+    await host.route(`**${partyPath}/start`, async (route) => {
+      const body = route.request().postDataJSON();
+      await route.continue({ postData: { ...body, settings: { ...body.settings, hostOnlyControls: true } } });
+    });
+    let chapterAvailable = false;
+    await guest.route('**/tracks/1', async (route) => {
+      if (chapterAvailable) await route.continue();
+      else await route.abort('failed');
+    });
+    await hostSheet.getByRole('button', { name: 'Listen together' }).click();
+    await expect(hostSheet.getByTestId('party-bar')).toHaveAttribute('data-joined', 'true');
+    await guestSheet.getByTestId('party-join').click();
+    const warn = guest.getByRole('button', { name: 'Join anyway' });
+    const joined = guestSheet.locator('[data-testid="party-bar"][data-joined="true"]');
+    await expect(warn.or(joined).first()).toBeVisible();
+    if (await warn.isVisible()) await warn.click();
+    await expect(joined).toBeVisible();
+
+    await hostSheet.getByTestId('sheet-play').click();
+    await expect(hostSheet.getByTestId('sheet-play')).toHaveAccessibleName('Pause');
+    await hostSheet.getByRole('button', { name: 'Next chapter', exact: true }).click();
+    const guestAudio = guest.getByTestId('audio-element');
+    await expect(guestAudio).toHaveAttribute('src', /\/tracks\/1$/);
+    await expect.poll(() => guestAudio.evaluate((audio: HTMLAudioElement) => audio.error?.code ?? 0)).toBeGreaterThan(0);
+    const error = guestSheet.getByText('This track could not be played.');
+    await expect(error).toBeVisible();
+    const [seek] = await Promise.all([
+      host.waitForResponse((res) => res.url().endsWith(`${partyPath}/control`) && res.request().postDataJSON()?.position === 8),
+      hostSheet.getByTestId('sheet-scrubber').fill('8'),
+    ]);
+    expect(seek.ok()).toBe(true);
+    const snapshot = await seek.json() as PartyState;
+    expect(snapshot).toMatchObject({ playing: true, track: 1, position: 8, rate: 1 });
+    await expect.poll(() => guestSeek?.updatedAt).toBe(snapshot.updatedAt);
+    await expect.poll(() => Date.now() - snapshot.updatedAt).toBeGreaterThan(1500);
+
+    chapterAvailable = true;
+    const localPlay = guestSheet.getByTestId('sheet-play');
+    await expect(localPlay).toHaveAccessibleName('Play on this device');
+    await expect(localPlay).toBeEnabled();
+    await guestAudio.evaluate((audio: HTMLAudioElement) => {
+      audio.addEventListener('playing', () => { audio.dataset.retryStartedAt = String(audio.currentTime); }, { once: true });
+    });
+    let sharedCommands = 0;
+    guest.on('request', (req) => {
+      if (req.method() === 'POST' && req.url().endsWith(`${partyPath}/control`)) sharedCommands++;
+    });
+    const beforeTap = Date.now();
+    await localPlay.click();
+    const afterTap = Date.now();
+    await expect.poll(() => guestAudio.getAttribute('data-retry-started-at')).not.toBeNull();
+    const startedAt = Number(await guestAudio.getAttribute('data-retry-started-at'));
+    // The room clock runs during the failure, so merely using the eight-second seek would fail.
+    expect(startedAt).toBeGreaterThan(8 + (beforeTap - snapshot.updatedAt) / 1000 - 0.5);
+    expect(startedAt).toBeLessThan(8 + (afterTap - snapshot.updatedAt) / 1000 + 0.75);
+    await expect(guestAudio).toHaveJSProperty('paused', false);
+    await expect(error).toHaveCount(0);
+    await expect(localPlay).toHaveAccessibleName('Pause');
+    await expect(localPlay).toBeDisabled();
+    expect(sharedCommands).toBe(0);
+  } finally {
+    await Promise.all([hostContext.close(), guestContext.close(), club.owner.api.dispose(), club.members.Ana!.api.dispose()]);
+  }
+});

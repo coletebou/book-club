@@ -95,7 +95,7 @@ export interface AudioController {
    */
   saveNow(options?: { confirm?: boolean; waitForOutbox?: boolean }): Promise<void>;
   play(): Promise<void>;
-  /** Start a browser that needs a gesture to follow a playing room (D336). */
+  /** Start a browser that needs a gesture or file retry to follow a playing room (D336, D337). */
   playRoomHere(): Promise<void>;
   pause(): void;
   toggle(): void;
@@ -228,8 +228,9 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   const needsRoomPlayTap = useCallback(() => {
     const room = partyRef.current;
     const current = stateRef.current;
+    const element = audioRef.current;
     return !native && room?.playing === true && room.editionId === current.edition?.id &&
-      current.blocked && audioRef.current?.paused === true && !locallyHeld();
+      element?.paused === true && (current.blocked || !!element.error) && !locallyHeld();
   }, [native, locallyHeld]);
   /** Set when a hold paused a playing solo player: the edition to resume once every hold ends. */
   const resumeAfterHold = useRef<string | null>(null);
@@ -1049,7 +1050,14 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       async play() { await (wakeFromSleep() ?? shared.play()); },
       async playRoomHere() {
         expirePartySleep();
-        if (needsRoomPlayTap()) await ctl.play();
+        const room = partyRef.current;
+        if (!room || !needsRoomPlayTap()) return;
+        if (a()?.error) {
+          // D337: Catch up to the room before replaying the failed file in this tap.
+          const duration = (stateRef.current.edition?.tracks[room.track]?.durationMs ?? 0) / 1000;
+          const expected = projectPosition(room, Date.now());
+          loadTrack(room.track, duration > 0 ? Math.min(expected, duration) : expected, true);
+        } else await ctl.play();
       },
       pause() { if (!isPartySleeping()) shared.pause(); },
       toggle() { if (!wakeFromSleep()) shared.toggle(); },
