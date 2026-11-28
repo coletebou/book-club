@@ -4295,11 +4295,13 @@ is refused (404), because Cal would otherwise give that club's context line in t
 While a reply is still on its way, typed or spoken, switching threads, starting a new chat and
 deleting are all off, so a reply always lands in the thread it was asked in. A typed reply that
 loses its connection before the final event reports the interruption and releases those controls.
-The server can finish the first typed reply after that loss. Until it finishes, another typed
-or spoken question in the same thread is refused before being saved. The composer retains a
-refused typed question in the session that sent it, even if the panel closes before the refusal
-arrives. Once a typed
-reply succeeds, the open chat refreshes saved messages if they include the new answer. This
+The server can finish the first typed reply after that loss, up to the same three-minute text
+turn limit as in-chat Cal (D204). The turn also ends on server shutdown. Cal records incurred
+model usage before releasing the reply. The reply registry is process-local.
+Until the reply finishes, another typed or spoken question in the same thread
+is refused before being saved. The composer retains a refused typed question in the session
+that sent it, even if the panel closes before the refusal arrives. Once a typed reply succeeds,
+the open chat refreshes saved messages if they include the new answer. This
 recovers an answer saved during a disconnect even if the member reopened the panel. A history
 refresh replaces messages through its confirmed reply and keeps any newer local question.
 A voice turn counts from the moment the mic is asked for until Cal's reply has been sent in full

@@ -5,6 +5,7 @@ import { type AppContext } from '../context';
 import { bookById } from '../repos/books';
 import { type EmbeddingsProvider } from './embeddings';
 import { CalGate } from './gating';
+import { abortable } from './reply-lifetime';
 import { type BookScope, chunkById, inScope, logCost } from './store';
 import { CAL_TOOLS, type ToolContext, runTool } from './tools';
 import { type CalContentPart } from './types';
@@ -183,6 +184,7 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
   const toolContext: ToolContext = {
     ctx: deps.ctx,
     embeddings: deps.embeddings,
+    signal: req.signal,
     clubId: req.clubId,
     userId: req.userId,
     wholeSeries: req.wholeSeries,
@@ -204,16 +206,18 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
           ? { max_tokens: 16000, thinking: { type: 'adaptive' as const }, output_config: { effort: deps.ctx.config.CAL_EFFORT } }
           : { max_tokens: req.maxOutputTokens };
         const params = { model, ...budget, system, messages, tools };
-        // A turn that can be called off says so; one that cannot (his panel) calls the model as ever.
         const stream = req.signal ? activeModel.stream(params, { signal: req.signal }) : activeModel.stream(params);
         let outputChars = 0;
         try {
           stream.on('text', (delta) => {
+            if (req.signal?.aborted) return;
             outputChars += delta.length;
             if (delta) visibleText = true;
             req.onDelta?.(delta);
           });
-          return await stream.finalMessage();
+          // Stop here so the turn's finally records usage before the caller releases the reply.
+          const completion = stream.finalMessage();
+          return await (req.signal ? abortable(completion, req.signal) : completion);
         } catch (error) {
           const partial = stream.currentMessage;
           const reported = stream.reportedUsage;
@@ -239,6 +243,7 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
       }
       inputTokens += response.usage.input_tokens;
       outputTokens += response.usage.output_tokens;
+      req.signal?.throwIfAborted();
 
       const textBlocks = response.content.filter((b): b is Anthropic.TextBlock => b.type === 'text');
       const turnText = textBlocks.map((b) => b.text).join('');
@@ -248,7 +253,7 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
       if (response.stop_reason !== 'tool_use' || toolUses.length === 0) break;
 
       messages.push({ role: 'assistant', content: response.content });
-      const results = await Promise.all(
+      const pendingTools = Promise.all(
         toolUses.map(async (call) => {
           // Only a tool offered this turn runs: a model naming another (General has no search, D204) gets nothing from it.
           if (!tools.some((tool) => tool.name === call.name)) return { call, result: { text: `Unknown tool: ${call.name}` } };
@@ -259,6 +264,7 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
           return { call, result };
         }),
       );
+      const results = await (req.signal ? abortable(pendingTools, req.signal) : pendingTools);
       messages.push({
         role: 'user',
         content: results.map(({ call, result }): Anthropic.ToolResultBlockParam => ({ type: 'tool_result', tool_use_id: call.id, content: result.text })),

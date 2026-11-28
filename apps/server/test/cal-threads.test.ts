@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { THREAD_TITLE_MAX, threadTitle } from '../src/cal/store';
 import { createBook } from '../src/repos/books';
 import { pauseFakeCalReply } from './cal-test-support';
@@ -184,4 +184,67 @@ describe('threads with Cal (D183)', () => {
     expect((await ask(owner, thread.id, 'Where will we meet?')).statusCode).toBe(200);
     expect((await detail(owner, thread.id)).messages.map((message) => message.role)).toEqual(['user', 'assistant', 'user', 'assistant']);
   });
+
+  it('releases a stalled typed turn at the deadline even if its model keeps running', async () => {
+    const thread = await newThread(owner);
+    const chatCosts = () => t.ctx.db.all<{ input_units: number; output_units: number }>(
+      "SELECT input_units, output_units FROM cal_cost_log WHERE kind = 'chat' ORDER BY rowid",
+    );
+    const costsBefore = chatCosts().length;
+    const deadline = new AbortController();
+    const timeout = AbortSignal.timeout;
+    const timer = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => ms === 180_000 ? deadline.signal : timeout(ms));
+    const { started, finished, release } = pauseFakeCalReply({ afterFirstCall: true, reportedUsage: { input_tokens: 3, output_tokens: 4 } });
+    const first = ask(owner, thread.id, 'A question whose provider stalls');
+    const completed = vi.fn();
+    void first.then(completed, completed);
+    try {
+      const signal = await started;
+      expect(timer).toHaveBeenCalledWith(180_000);
+      expect(signal?.aborted).toBe(false);
+      expect((await ask(owner, thread.id, 'A question while it is still pending')).statusCode).toBe(409);
+      deadline.abort(new DOMException('Test deadline', 'TimeoutError'));
+      expect(signal?.aborted).toBe(true);
+      await vi.waitFor(() => expect(completed).toHaveBeenCalledOnce());
+      const expired = await first;
+      expect(expired.statusCode).toBe(200);
+      expect(expired.body).toContain('event: error');
+      expect(expired.body).not.toContain('event: done');
+      expect(chatCosts().slice(costsBefore)).toEqual([{ input_units: 13, output_units: 14 }]);
+      timer.mockRestore();
+      const next = await ask(owner, thread.id, 'A new question while the old model is still held');
+      expect(next.statusCode).toBe(200);
+      expect(next.body).toContain('event: done');
+    } finally {
+      timer.mockRestore();
+      release();
+      await Promise.all([first, finished]);
+    }
+    expect((await detail(owner, thread.id)).messages.map((message) => message.role)).toEqual(['user', 'user', 'assistant']);
+    expect(chatCosts()).toHaveLength(costsBefore + 2);
+  });
+});
+
+it('signals a stalled typed model when the HTTP server shuts down', async () => {
+  const app = await makeTestApp({ CAL_TEST_FAKE_MODEL: 'true', CAL_EMBEDDING_PROVIDER: 'fake' });
+  let closing: Promise<void> | undefined;
+  try {
+    const { owner, club } = await setupOwner(app, 'Alice', 'Rabbit Hole');
+    await allowCal(owner);
+    const thread = await owner.json<ThreadSummary>(owner.post(`/api/clubs/${club.id}/cal/conversations`, {}), 201);
+    const { started, finished, release } = pauseFakeCalReply();
+    const answer = owner.post(`/api/cal/conversations/${thread.id}/messages`, { text: 'A question during shutdown' }).catch((error: unknown) => error);
+    try {
+      const signal = await started;
+      expect(signal?.aborted).toBe(false);
+      closing = app.close();
+      await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+      expect(signal?.reason).toMatchObject({ message: 'the server is stopping' });
+    } finally {
+      release();
+      await Promise.all([answer, finished]);
+    }
+  } finally {
+    await (closing ?? closeApp(app));
+  }
 });
