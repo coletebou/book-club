@@ -1,5 +1,5 @@
 import { Icon } from '../components/Icon';
-import { useAudio, useAudioTransportPlaying } from './AudioProvider';
+import { useAudio, useAudioNowPlaying, useAudioTransportPlaying } from './AudioProvider';
 
 /**
  * The main transport button describes its next command, not whether this device is audible. Until
@@ -8,9 +8,23 @@ import { useAudio, useAudioTransportPlaying } from './AudioProvider';
  */
 export function PlayPauseButton({ loaded }: { loaded: boolean }) {
   const audio = useAudio();
+  const { canPlayPause, roomNeedsPlayTap } = useAudioNowPlaying();
   const playing = useAudioTransportPlaying() && loaded;
+  const label = loaded && roomNeedsPlayTap ? 'Play on this device' : playing ? 'Pause' : 'Play';
   return (
-    <button type="button" className="play-btn" aria-label={playing ? 'Pause' : 'Play'} onClick={() => audio.toggle()} disabled={!loaded} data-testid="play-pause" data-playing={playing ? 'true' : 'false'}>
+    <button
+      type="button"
+      className="play-btn"
+      aria-label={label}
+      aria-disabled={loaded && !canPlayPause}
+      onClick={() => {
+        if (roomNeedsPlayTap) void audio.playRoomHere();
+        else if (canPlayPause) audio.toggle();
+      }}
+      disabled={!loaded}
+      data-testid="play-pause"
+      data-playing={playing ? 'true' : 'false'}
+    >
       <Icon name={playing ? 'pause' : 'play'} size={30} />
     </button>
   );

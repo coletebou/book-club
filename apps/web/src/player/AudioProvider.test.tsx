@@ -61,6 +61,7 @@ function Probe() {
     <output data-testid="local-playing">{String(state.playing)}</output>
     <output data-testid="local-track">{state.track}</output>
     <button onClick={() => audio.setRate(1.5)}>Rate</button>
+    <button onClick={() => void audio.play()}>Request Play</button>
     <button onClick={() => audio.pause()}>Pause</button>
     <button onClick={() => audio.seek(20)}>Seek 20</button>
     <button onClick={() => audio.seek(40)}>Seek 40</button>
@@ -266,7 +267,7 @@ describe('AudioProvider party transport integration', () => {
     status();
     const control = vi.spyOn(api, 'partyControl').mockRejectedValue(new Error('private raw URL must not be surfaced'));
     commands.length = 0;
-    fireEvent.click(screen.getByTestId('play-pause'));
+    fireEvent.click(screen.getByRole('button', { name: 'Request Play' }));
     expect(control).not.toHaveBeenCalled();
     expect(screen.getByTestId('error').textContent).toBe('Only the host controls this party.');
     expect(commands.some((c) => c.type === 'play')).toBe(false);

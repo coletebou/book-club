@@ -95,6 +95,8 @@ export interface AudioController {
    */
   saveNow(options?: { confirm?: boolean; waitForOutbox?: boolean }): Promise<void>;
   play(): Promise<void>;
+  /** Start a browser that needs a gesture or file retry to follow a playing room (D336, D337). */
+  playRoomHere(): Promise<void>;
   pause(): void;
   toggle(): void;
   seek(seconds: number): void;
@@ -156,8 +158,15 @@ const PREFETCH_RETRY_MS = 5000;
 
 const AudioContext = createContext<AudioController | null>(null);
 const AudioStateContext = createContext<AudioState>(INITIAL);
-const AudioNowPlayingContext = createContext<Pick<AudioState, 'book' | 'edition' | 'track' | 'error'> & { readonly chapter: number | null; readonly canSeek: boolean }>({
-  book: INITIAL.book, edition: INITIAL.edition, track: INITIAL.track, error: INITIAL.error, chapter: null, canSeek: true,
+const AudioNowPlayingContext = createContext<Pick<AudioState, 'book' | 'edition' | 'track' | 'error'> & {
+  readonly chapter: number | null;
+  readonly canSeek: boolean;
+  readonly canPlayPause: boolean;
+  readonly roomNeedsPlayTap: boolean;
+  readonly inParty: boolean;
+}>({
+  book: INITIAL.book, edition: INITIAL.edition, track: INITIAL.track, error: INITIAL.error,
+  chapter: null, canSeek: true, canPlayPause: true, roomNeedsPlayTap: false, inParty: false,
 });
 const AudioElapsedSecondsContext = createContext(0);
 const AudioSpeedContext = createContext<number>(DEFAULT_RATE);
@@ -216,6 +225,13 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       asleep.party.editionId === current.editionId && asleep.party.partyId === current.partyId;
   }, [selfId]);
   const locallyHeld = useCallback(() => holds.current > 0 || isPartySleeping(), [isPartySleeping]);
+  const needsRoomPlayTap = useCallback(() => {
+    const room = partyRef.current;
+    const current = stateRef.current;
+    const element = audioRef.current;
+    return !native && room?.playing === true && room.editionId === current.edition?.id &&
+      element?.paused === true && (current.blocked || !!element.error) && !locallyHeld();
+  }, [native, locallyHeld]);
   /** Set when a hold paused a playing solo player: the edition to resume once every hold ends. */
   const resumeAfterHold = useRef<string | null>(null);
   const pendingSeek = useRef<number | null>(null);
@@ -535,7 +551,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
         looking.current = false;
         patch({ returnTo: null });
       }
-      patch({ playing: true, blocked: false });
+      patch({ playing: true, blocked: false, ...(stateRef.current.blocked ? { error: null } : {}) });
       heardFrom.current = currentLocator();
       lastReport.current = Date.now();
       // Friends see you start listening at once, not at the next progress report.
@@ -713,7 +729,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       patch({ sleepUntil: null });
       return true;
     };
-    const ctl: Omit<AudioController, 'local' | 'inParty'> = {
+    const ctl: Omit<AudioController, 'local' | 'inParty' | 'playRoomHere'> = {
       get state() {
         return stateRef.current;
       },
@@ -740,8 +756,8 @@ export function AudioProvider({ children }: { children: ReactNode }) {
         const speed = normalizeRate(options.rate ?? chosenRate.current);
         chosenRate.current = speed;
         const rate = Math.min(speed, maxPlayableRate());
-        stateRef.current = { ...stateRef.current, book, edition, rate, speed };
-        patch({ book, edition, rate, speed, track: at?.track ?? 0, position: (at?.ms ?? 0) / 1000, playing: false, error: null, returnTo: options.look ? (options.returnTo ?? null) : null });
+        stateRef.current = { ...stateRef.current, book, edition, rate, speed, blocked: false };
+        patch({ book, edition, rate, speed, track: at?.track ?? 0, position: (at?.ms ?? 0) / 1000, playing: false, blocked: false, error: null, returnTo: options.look ? (options.returnTo ?? null) : null });
         heardFrom.current = null;
         // Opening a book can adopt the running car chapter (D221). Send its signed-in queue
         // with the source, before the effect replaces the queue of any earlier phone book.
@@ -872,7 +888,9 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       hold(options = {}) {
         const el = a();
         const s = stateRef.current;
+        const hidePlayTap = needsRoomPlayTap();
         holds.current++;
+        if (hidePlayTap) patch({});
         // A track still loading to autoplay counts as playing: the hold must win over that too.
         if (s.playing || (!!el && !el.paused) || autoplayNext.current) {
           if (!partyRef.current && options.resumeAlone !== false && s.edition) resumeAfterHold.current = s.edition.id;
@@ -888,7 +906,10 @@ export function AudioProvider({ children }: { children: ReactNode }) {
           resumeAfterHold.current = null;
           const p = partyRef.current;
           // In a party the shared clock decides: seek to where everyone is now, playing or not.
-          if (p) syncParty(p, ctl);
+          if (p) {
+            if (needsRoomPlayTap()) patch({});
+            syncParty(p, ctl);
+          }
           else if (resume && resume === stateRef.current.edition?.id && !clearExpiredBrowserSleep()) void ctl.play();
         };
       },
@@ -1027,6 +1048,17 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     return {
       ...ctl, ...shared,
       async play() { await (wakeFromSleep() ?? shared.play()); },
+      async playRoomHere() {
+        expirePartySleep();
+        const room = partyRef.current;
+        if (!room || !needsRoomPlayTap()) return;
+        if (a()?.error) {
+          // D337: Catch up to the room before replaying the failed file in this tap.
+          const duration = (stateRef.current.edition?.tracks[room.track]?.durationMs ?? 0) / 1000;
+          const expected = projectPosition(room, Date.now());
+          loadTrack(room.track, duration > 0 ? Math.min(expected, duration) : expected, true);
+        } else await ctl.play();
+      },
       pause() { if (!isPartySleeping()) shared.pause(); },
       toggle() { if (!wakeFromSleep()) shared.toggle(); },
       get state() { return stateRef.current; },
@@ -1035,7 +1067,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       get inParty() { return !!partyRef.current; },
       local: ctl,
     };
-  }, [patch, report, loadTrack, currentLocator, qc, selfId, intendedPlaying, savePausedPlace, native, locallyHeld, isPartySleeping, expirePartySleep, syncParty]);
+  }, [patch, report, loadTrack, currentLocator, qc, selfId, intendedPlaying, savePausedPlace, native, locallyHeld, isPartySleeping, needsRoomPlayTap, expirePartySleep, syncParty]);
 
   // Diagnostics exist only during this participation, with no durable device id or offline outbox.
   const partyBookId = joinedParty?.bookId;
@@ -1141,7 +1173,15 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   const chapter = edition ? chapterNamedAt(edition, track, position * 1000) : null;
   // D333: The seek controls follow the loaded edition's room permissions.
   const canSeek = !joinedParty || !joinedParty.settings.hostOnlyControls || joinedParty.hostId === selfId;
-  const nowPlaying = useMemo(() => ({ book, edition, track, chapter, error, canSeek }), [book, edition, track, chapter, error, canSeek]);
+  const sleeping = isPartySleeping();
+  const roomNeedsPlayTap = needsRoomPlayTap();
+  const inParty = joinedParty !== null;
+  // D335: Play still wakes this device when its local sleep timer has expired.
+  const canPlayPause = canSeek || sleeping || roomNeedsPlayTap;
+  const nowPlaying = useMemo(
+    () => ({ book, edition, track, chapter, error, canSeek, canPlayPause, roomNeedsPlayTap, inParty }),
+    [book, edition, track, chapter, error, canSeek, canPlayPause, roomNeedsPlayTap, inParty],
+  );
 
   // Media Session: the lock screen, Control Center, headphones, a watch or a car (D64, D190).
   useMediaSession(controller, state, audioRef, chapter);
@@ -1151,7 +1191,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
 
   return (
     <AudioContext.Provider value={controller}>
-      <AudioTransportPlayingContext.Provider value={joinedParty ? !isPartySleeping() && (intendedPlaying() ?? joinedParty.playing) : state.playing}>
+      <AudioTransportPlayingContext.Provider value={joinedParty ? !sleeping && !roomNeedsPlayTap && (intendedPlaying() ?? joinedParty.playing) : state.playing}>
         <AudioSpeedContext.Provider value={joinedParty?.rate ?? state.speed}>
           <AudioNowPlayingContext.Provider value={nowPlaying}>
             <AudioElapsedSecondsContext.Provider value={Math.max(0, Math.floor(position))}>

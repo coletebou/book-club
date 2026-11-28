@@ -414,7 +414,7 @@ test('a host-only room for another audio edition leaves local speed editable', a
 });
 
 for (const surface of ['full player', 'reader sheet'] as const) {
-  test(`${surface} follows host-only seek permissions when the host changes`, async ({ browser }) => {
+  test(`${surface} follows host-only transport permissions when the host changes`, async ({ browser }) => {
     const { club, book } = await clubWithAlice(['Ana'], { audio: 'tiny' });
     const hostContext = await browserAs(browser, club.owner, { serviceWorkers: 'block' });
     const guestContext = await browserAs(browser, club.members.Ana!, { serviceWorkers: 'block', audioOnlyView: surface === 'full player' });
@@ -451,6 +451,15 @@ for (const surface of ['full player', 'reader sheet'] as const) {
       if (await warn.isVisible()) await warn.click();
       await expect(joined).toBeVisible();
 
+      if (surface === 'reader sheet') {
+        const close = player.getByRole('button', { name: 'Close', exact: true });
+        await close.click();
+        await guest.getByTestId('dock-expand').click();
+        await expect(close).toBeFocused();
+      }
+      const play = player.getByTestId(surface === 'full player' ? 'play-pause' : 'sheet-play');
+      await expect(play).toHaveAccessibleName('Play');
+      await expect.soft(play, `${surface} room Play is unavailable to the guest`).toBeDisabled({ timeout: 1500 });
       const next = player.getByRole('button', { name: 'Next chapter', exact: true });
       const previous = player.getByRole('button', { name: 'Previous chapter', exact: true });
       const scrubber = player.getByTestId(surface === 'full player' ? 'scrubber' : 'sheet-scrubber');
@@ -458,16 +467,18 @@ for (const surface of ['full player', 'reader sheet'] as const) {
         next, player.getByRole('button', { name: 'Back 15 seconds', exact: true }),
         player.getByRole('button', { name: 'Forward 30 seconds', exact: true }), scrubber,
       ];
-      const hint = player.getByText('Only the host can move playback for the room.');
+      const hint = player.getByText('Only the host controls playback for the room.');
       await expect(hint).toBeVisible();
       for (const control of seekControls) await expect(control).toBeDisabled();
       await expect(next).toHaveCSS('cursor', 'default');
+      await expect(play).toHaveCSS('cursor', 'default');
       await expect(scrubber).toHaveCSS('cursor', 'default');
       const words = player.getByRole('region', { name: 'Audiobook transcript' });
       const sentence = words.getByRole('button', { name: 'Sample words.', exact: true });
       await words.getByRole('button', { name: 'Show words' }).click();
       await expect(sentence).toBeDisabled();
       if (surface === 'reader sheet') {
+        await expect.soft(guest.getByTestId('footer-play'), 'reader dock Play is unavailable to the guest').toBeDisabled({ timeout: 1500 });
         for (const id of ['dock-scrubber', 'footer-skip-back', 'footer-skip-forward']) {
           await expect(guest.getByTestId(id)).toBeDisabled();
         }
@@ -479,9 +490,14 @@ for (const surface of ['full player', 'reader sheet'] as const) {
       if (surface === 'reader sheet') {
         const other = await uploadBook(club.owner, club.id, 'epub', [aliceEpub()], { title: 'Another book', author: 'Lewis Carroll' });
         await goInApp(guest, `/books/${other.id}/read`);
-        const fallback = guest.getByRole('group', { name: 'Now playing', exact: true }).getByTestId('footer-skip-back');
-        await expect(fallback).toBeDisabled();
-        await expect(fallback).toHaveCSS('cursor', 'default');
+        const fallback = guest.getByRole('group', { name: 'Now playing', exact: true });
+        await expect(fallback.getByTestId('footer-skip-back')).toBeDisabled();
+        await expect(fallback.getByTestId('footer-skip-back')).toHaveCSS('cursor', 'default');
+        await expect.soft(fallback.getByTestId('footer-play'), 'cross-book footer Play is unavailable to the guest').toBeDisabled({ timeout: 1500 });
+        await goInApp(guest, `/clubs/${club.id}`);
+        const miniPlay = guest.getByRole('region', { name: 'Now playing', exact: true }).getByRole('button', { name: 'Play', exact: true });
+        await expect.soft(miniPlay, 'browse mini-player Play is unavailable to the guest').toBeDisabled({ timeout: 1500 });
+        await goInApp(guest, `/books/${other.id}/read`);
       }
       expect((await club.owner.api.post(`${partyPath}/leave`, { data: {} })).ok()).toBe(true);
       if (surface === 'reader sheet') {
@@ -501,6 +517,13 @@ for (const surface of ['full player', 'reader sheet'] as const) {
       expect(seek.ok()).toBe(true);
       expect(await seek.json()).toMatchObject({ track: 2, hostId: club.members.Ana!.id });
       await expect(audio).toHaveAttribute('src', /\/tracks\/2$/);
+      await expect(play).toBeEnabled();
+      const [start] = await Promise.all([
+        guest.waitForResponse((res) => res.url().endsWith(`${partyPath}/control`) && res.request().postDataJSON()?.action === 'play'),
+        play.click(),
+      ]);
+      expect(start.ok()).toBe(true);
+      expect(await start.json()).toMatchObject({ playing: true, hostId: club.members.Ana!.id });
       if (surface === 'reader sheet') {
         await player.getByRole('button', { name: 'Close', exact: true }).click();
         await expect(guest.getByTestId('dock-scrubber')).toBeEnabled();
@@ -554,11 +577,16 @@ test('a sleeping guest can wake locally while the host-only room is paused', asy
     });
     const play = guestSheet.getByTestId('sheet-play');
     await expect(play).toHaveAccessibleName('Play');
+    await expect(play).toBeEnabled();
     let guestControls = 0;
     guest.on('request', (request) => {
       if (request.method() === 'POST' && request.url().endsWith(`${partyPath}/control`)) guestControls++;
     });
-    await play.click();
+    await play.focus();
+    await play.press('Space');
+    await expect.soft(play, 'room Play is unavailable after the local hold clears').toBeDisabled({ timeout: 1500 });
+    await expect(play).toBeFocused();
+    await play.press('Space');
     const refusal = guestSheet.getByText('Only the host controls this party.');
     await expect(refusal).toHaveCount(0);
     const response = await club.owner.api.get(partyPath);
@@ -569,7 +597,167 @@ test('a sleeping guest can wake locally while the host-only room is paused', asy
     await expect(guestAudio).toHaveAttribute('data-plays-before-host', '0');
     await hostSheet.getByTestId('sheet-play').click();
     await expect.poll(() => guestAudio.evaluate((el: HTMLAudioElement) => !el.paused && el.currentTime > 0.15)).toBe(true);
+    await expect(play).toHaveAccessibleName('Pause');
+    await expect.soft(play, 'room Pause is unavailable while the guest follows playback').toBeDisabled({ timeout: 1500 });
     expect(guestControls).toBe(0);
+  } finally {
+    await Promise.all([hostContext.close(), guestContext.close(), club.owner.api.dispose(), club.members.Ana!.api.dispose()]);
+  }
+});
+
+for (const surface of ['full player', 'reader sheet'] as const) {
+  test(`a guest can start this device after the browser refuses room playback in the ${surface}`, async ({ browser }) => {
+    const { club, book } = await clubWithAlice(['Ana'], { audio: 'librivox' });
+    const hostContext = await browserAs(browser, club.owner, { serviceWorkers: 'block' });
+    const guestContext = await browserAs(browser, club.members.Ana!, { serviceWorkers: 'block', audioOnlyView: surface === 'full player' });
+    try {
+      const [host, guest] = await Promise.all([hostContext.newPage(), guestContext.newPage()]);
+      await openReader(host, book.id);
+      const hostSheet = await openPausedPlayer(host);
+      if (surface === 'full player') await guest.goto(`/books/${book.id}/listen`);
+      else await openReader(guest, book.id);
+      const player = surface === 'full player' ? guest.getByTestId('listen-page') : await openPausedPlayer(guest);
+      const guestAudio = guest.getByTestId('audio-element');
+      await expect(guestAudio).toHaveAttribute('src', /\/tracks\/0$/);
+      const playTestId = surface === 'full player' ? 'play-pause' : 'sheet-play';
+      await guestAudio.evaluate((audio: HTMLAudioElement, testId) => {
+        // Reproduce the browser's gesture requirement after the two players are in place.
+        const play = audio.play.bind(audio);
+        let acceptedTap = false;
+        let playClick: MouseEvent | null = null;
+        document.addEventListener('click', (e) => {
+          if (e.isTrusted && e.target instanceof Element && e.target.closest(`[data-testid="${testId}"]`)) playClick = e;
+        }, { capture: true });
+        audio.play = () => {
+          if (playClick && playClick.eventPhase !== Event.NONE) acceptedTap = true;
+          return acceptedTap ? play() : Promise.reject(new DOMException('A gesture is required', 'NotAllowedError'));
+        };
+      }, playTestId);
+      const partyPath = `/api/books/${book.id}/party`;
+      await host.route(`**${partyPath}/start`, async (route) => {
+        const body = route.request().postDataJSON();
+        await route.continue({ postData: { ...body, settings: { ...body.settings, hostOnlyControls: true } } });
+      });
+      await hostSheet.getByRole('button', { name: 'Listen together' }).click();
+      await expect(hostSheet.getByTestId('party-bar')).toHaveAttribute('data-joined', 'true');
+      await player.getByTestId('party-join').click();
+      const warn = guest.getByRole('button', { name: 'Join anyway' });
+      const joined = player.locator('[data-testid="party-bar"][data-joined="true"]');
+      await expect(warn.or(joined).first()).toBeVisible();
+      if (await warn.isVisible()) await warn.click();
+      await expect(joined).toBeVisible();
+
+      await hostSheet.getByTestId('sheet-play').click();
+      const warning = player.getByText('Tap play to start listening.');
+      await expect(warning).toBeVisible();
+      await expect(guestAudio).toHaveJSProperty('paused', true);
+      if (surface === 'reader sheet') await expect(guest.getByTestId('along-start')).toHaveCount(0);
+      const room = await club.owner.api.get(partyPath);
+      expect(room.ok()).toBe(true);
+      expect(await room.json()).toMatchObject({ playing: true, settings: { hostOnlyControls: true } });
+
+      const localPlay = player.getByTestId(playTestId);
+      await expect(localPlay).toHaveAccessibleName('Play on this device');
+      await expect(localPlay).toBeEnabled();
+      let sharedCommands = 0;
+      guest.on('request', (req) => {
+        if (req.method() === 'POST' && req.url().endsWith(`${partyPath}/control`)) sharedCommands++;
+      });
+      await localPlay.focus();
+      await localPlay.press('Space');
+      await expect.poll(() => guestAudio.evaluate((audio: HTMLAudioElement) => !audio.paused && audio.currentTime > 0.15)).toBe(true);
+      await expect(warning).toHaveCount(0);
+      await expect(localPlay).toHaveAccessibleName('Pause');
+      await expect(localPlay).toBeDisabled();
+      await expect(localPlay).toBeFocused();
+      await localPlay.press('Space');
+      await expect(player.getByText('Only the host controls this party.', { exact: true })).toHaveCount(0);
+      expect(sharedCommands).toBe(0);
+    } finally {
+      await Promise.all([hostContext.close(), guestContext.close(), club.owner.api.dispose(), club.members.Ana!.api.dispose()]);
+    }
+  });
+}
+
+test('a guest can retry the current room file when its download failed', async ({ browser }) => {
+  const { club, book } = await clubWithAlice(['Ana'], { audio: 'librivox' });
+  const hostContext = await browserAs(browser, club.owner, { serviceWorkers: 'block' });
+  const guestContext = await browserAs(browser, club.members.Ana!, { serviceWorkers: 'block' });
+  try {
+    const [host, guest] = await Promise.all([hostContext.newPage(), guestContext.newPage()]);
+    let guestSeek: PartyState | undefined;
+    guest.on('websocket', (socket) => {
+      if (!socket.url().endsWith('/ws')) return;
+      socket.on('framereceived', ({ payload }) => {
+        const event = JSON.parse(payload.toString()) as { type: string; bookId?: string; state?: PartyState };
+        if (event.type === 'party:state' && event.bookId === book.id && event.state?.track === 1 && event.state.position === 8) {
+          guestSeek = event.state;
+        }
+      });
+    });
+    await Promise.all([openReader(host, book.id), openReader(guest, book.id)]);
+    const [hostSheet, guestSheet] = await Promise.all([openPausedPlayer(host), openPausedPlayer(guest)]);
+    const partyPath = `/api/books/${book.id}/party`;
+    await host.route(`**${partyPath}/start`, async (route) => {
+      const body = route.request().postDataJSON();
+      await route.continue({ postData: { ...body, settings: { ...body.settings, hostOnlyControls: true } } });
+    });
+    let chapterAvailable = false;
+    await guest.route('**/tracks/1', async (route) => {
+      if (chapterAvailable) await route.continue();
+      else await route.abort('failed');
+    });
+    await hostSheet.getByRole('button', { name: 'Listen together' }).click();
+    await expect(hostSheet.getByTestId('party-bar')).toHaveAttribute('data-joined', 'true');
+    await guestSheet.getByTestId('party-join').click();
+    const warn = guest.getByRole('button', { name: 'Join anyway' });
+    const joined = guestSheet.locator('[data-testid="party-bar"][data-joined="true"]');
+    await expect(warn.or(joined).first()).toBeVisible();
+    if (await warn.isVisible()) await warn.click();
+    await expect(joined).toBeVisible();
+
+    await hostSheet.getByTestId('sheet-play').click();
+    await expect(hostSheet.getByTestId('sheet-play')).toHaveAccessibleName('Pause');
+    await hostSheet.getByRole('button', { name: 'Next chapter', exact: true }).click();
+    const guestAudio = guest.getByTestId('audio-element');
+    await expect(guestAudio).toHaveAttribute('src', /\/tracks\/1$/);
+    await expect.poll(() => guestAudio.evaluate((audio: HTMLAudioElement) => audio.error?.code ?? 0)).toBeGreaterThan(0);
+    const error = guestSheet.getByText('This track could not be played.');
+    await expect(error).toBeVisible();
+    const [seek] = await Promise.all([
+      host.waitForResponse((res) => res.url().endsWith(`${partyPath}/control`) && res.request().postDataJSON()?.position === 8),
+      hostSheet.getByTestId('sheet-scrubber').fill('8'),
+    ]);
+    expect(seek.ok()).toBe(true);
+    const snapshot = await seek.json() as PartyState;
+    expect(snapshot).toMatchObject({ playing: true, track: 1, position: 8, rate: 1 });
+    await expect.poll(() => guestSeek?.updatedAt).toBe(snapshot.updatedAt);
+    await expect.poll(() => Date.now() - snapshot.updatedAt).toBeGreaterThan(1500);
+
+    chapterAvailable = true;
+    const localPlay = guestSheet.getByTestId('sheet-play');
+    await expect(localPlay).toHaveAccessibleName('Play on this device');
+    await expect(localPlay).toBeEnabled();
+    await guestAudio.evaluate((audio: HTMLAudioElement) => {
+      audio.addEventListener('playing', () => { audio.dataset.retryStartedAt = String(audio.currentTime); }, { once: true });
+    });
+    let sharedCommands = 0;
+    guest.on('request', (req) => {
+      if (req.method() === 'POST' && req.url().endsWith(`${partyPath}/control`)) sharedCommands++;
+    });
+    const beforeTap = Date.now();
+    await localPlay.click();
+    const afterTap = Date.now();
+    await expect.poll(() => guestAudio.getAttribute('data-retry-started-at')).not.toBeNull();
+    const startedAt = Number(await guestAudio.getAttribute('data-retry-started-at'));
+    // The room clock runs during the failure, so merely using the eight-second seek would fail.
+    expect(startedAt).toBeGreaterThan(8 + (beforeTap - snapshot.updatedAt) / 1000 - 0.5);
+    expect(startedAt).toBeLessThan(8 + (afterTap - snapshot.updatedAt) / 1000 + 0.75);
+    await expect(guestAudio).toHaveJSProperty('paused', false);
+    await expect(error).toHaveCount(0);
+    await expect(localPlay).toHaveAccessibleName('Pause');
+    await expect(localPlay).toBeDisabled();
+    expect(sharedCommands).toBe(0);
   } finally {
     await Promise.all([hostContext.close(), guestContext.close(), club.owner.api.dispose(), club.members.Ana!.api.dispose()]);
   }
