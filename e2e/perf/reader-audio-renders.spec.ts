@@ -4,7 +4,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { ServerMessageSchema } from '@bookclub/shared';
 import { type Page, type TestInfo, expect, test } from '@playwright/test';
-import { type LocalFile, SYNTHETIC_DIR, aliceEpub, alicePdf, audioFolder, browserAs, makeClub, uploadBook } from '../helpers/api';
+import { type LocalFile, aliceEpub, alicePdf, browserAs, makeClub, uploadBook } from '../helpers/api';
 import { goInApp } from '../helpers/open';
 
 const exec = promisify(execFile);
