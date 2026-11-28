@@ -76,14 +76,17 @@ export class KeptQueues {
     return this.loading ?? Promise.resolve();
   }
 
-  /** Recheck an unavailable or empty store after the device becomes accessible (D241). */
+  /** Recheck the store and retry a pending write after the device becomes accessible (D241, D252). */
   reload(): Promise<void> {
     // An unlock can overlap a read started while the file was still protected.
     return this.loading ? this.loading.then(() => this.readQueues()) : this.readQueues();
   }
 
   private readQueues(): Promise<void> {
-    if (this.cleared || (this.loaded && this.list.length > 0)) return Promise.resolve();
+    if (this.cleared || (this.loaded && this.list.length > 0)) {
+      this.queueWrite();
+      return Promise.resolve();
+    }
     if (this.loading) return this.loading;
     this.loading = this.file.read().then(
       (json) => {
@@ -95,11 +98,13 @@ export class KeptQueues {
         this.list = stored.filter((q) => q.userId === newest?.userId)
           .reduce((acc, q) => acc.some((a) => a.bookId === q.bookId) ? acc : withQueue(acc, q), fresh);
         this.loaded = true;
-        if (this.dirty) void this.run(() => this.writeQueues());
         this.onChange();
       },
       () => undefined,
-    ).finally(() => { this.loading = null; });
+    ).finally(() => {
+      this.loading = null;
+      this.queueWrite();
+    });
     return this.loading;
   }
 
@@ -109,13 +114,16 @@ export class KeptQueues {
     return result;
   }
 
-  private async writeQueues(): Promise<void> {
-    await this.ready;
-    // A file that could not be read may contain bookmarks. Wait for a successful reload.
-    if (!this.dirty || (!this.loaded && !this.cleared)) return;
-    const queues = this.list;
-    await this.file.write(JSON.stringify(queues));
-    if (this.list === queues) this.dirty = false;
+  private queueWrite(): void {
+    // Reads can merge bookmarks before a write is queued, while sign-out can remove the file immediately.
+    if (!this.dirty || (!this.cleared && (!this.loaded || this.loading))) return;
+    const generation = this.generation;
+    void this.run(async () => {
+      if (generation !== this.generation || !this.dirty) return;
+      const queues = this.list;
+      await this.file.write(JSON.stringify(queues));
+      if (this.list === queues) this.dirty = false;
+    });
   }
 
   all(): readonly KeptQueue[] {
@@ -132,11 +140,14 @@ export class KeptQueues {
     const prev = this.get(queue.bookId);
     // The newest book's same queue again (its metadata comes with every track) is not news; the
     // same queue of a book listened to earlier is: that book is the newest now.
-    if (prev && sameQueue(prev, queue) && this.list[0]?.bookId === queue.bookId) return;
+    if (prev && sameQueue(prev, queue) && this.list[0]?.bookId === queue.bookId) {
+      this.queueWrite();
+      return;
+    }
     if (this.list.length > 0 && this.list[0]?.userId !== queue.userId) this.generation++;
     this.list = withQueue(this.list, queue);
     this.dirty = true;
-    void this.run(() => this.writeQueues());
+    this.queueWrite();
     this.onChange();
   }
 
@@ -164,9 +175,10 @@ export class KeptQueues {
     // Even with nothing read yet: the file may still hold the last person's.
     this.cleared = true;
     this.generation++;
+    this.dirty = false;
     const had = this.list.length > 0;
     this.list = [];
-    void this.run(() => this.file.remove());
+    void this.run(() => this.file.remove().catch(() => this.file.write('[]')));
     if (had) this.onChange();
   }
 }

@@ -548,7 +548,7 @@ together; an optional Live Activity and iOS widgets.
 | # | Requirement | Code | Test |
 |---|-------------|------|------|
 | CP21 | Now Playing saves a private bookmark. Chapters opens the saved track and offset after restart | `apps/mobile/src/carplay/carActions.ts`, `CarPlayDriver.ts`, `model.ts`, `keptQueues.ts` | mobile `carActions.test`, `carplay.test` (offline reopen and sign-out) |
-| CP22 | A queue refresh protects saved bookmarks until the file can be read and retries on audiobook activity. Native publish throws are retryable and log one warning per failure streak | `apps/mobile/src/carplay/keptQueues.ts`, `CarPlayDriver.ts` | mobile `carplay.test` (delayed and repeated reads, failed publish and recovery) |
+| CP22 | A queue refresh protects saved bookmarks until the file can be read and retries failed writes on a later queue report, reconnect or foreground event. Sign-out clears the previous file before the new account saves, including when removal can fall back to overwriting it with an empty queue. Native publish throws log one warning per failure streak and can be retried | `apps/mobile/src/carplay/keptQueues.ts`, `CarPlayDriver.ts` | mobile `carplay.test` (delayed and repeated reads, refused writes, sign-out before read and across pending write, failed removal, failed publish and recovery) |
 | CP23 | Disconnecting cancels a pending car start and restores any prior page playback | `apps/mobile/src/audio/NativeAudioEngine.ts` | mobile `NativeAudioEngine.test` (pending file lookup, with and without an active page track) |
 
 ## CarPlay stream startup (D255)
