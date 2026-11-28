@@ -1,4 +1,4 @@
-import { projectPosition } from '@bookclub/shared';
+import { type PartyControlBody, type PartyState, projectPosition } from '@bookclub/shared';
 import { type FastifyBaseLogger } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PartyManager } from '../src/realtime/party';
@@ -7,12 +7,19 @@ import { type Hub } from '../src/realtime/hub';
 describe('party transition diagnostics', () => {
   let manager: PartyManager;
   let info = vi.fn<(obj: unknown, msg: string) => void>();
+  let broadcast: PartyState[];
   beforeEach(() => {
     vi.useFakeTimers();
     info = vi.fn<(obj: unknown, msg: string) => void>();
-    manager = new PartyManager({ publish: vi.fn() } as unknown as Hub, { info } as unknown as FastifyBaseLogger);
+    broadcast = [];
+    manager = new PartyManager({
+      publish: (_clubId: string, eventForMember: () => { type: string; state?: PartyState }) => {
+        const event = eventForMember();
+        if (event.type === 'party:state' && event.state) broadcast.push(event.state);
+      },
+    } as unknown as Hub, { info } as unknown as FastifyBaseLogger);
     manager.start();
-    manager.startParty('club', 'book', 'edition', 'host', 'Private host name', '#abc');
+    manager.startParty('club', 'book', 'edition', 'host', 'Private host name', '#abc', undefined, [2000, 3000, 4000]);
     manager.join('club', 'book', 'member', 'Private member name', '#def');
   });
   afterEach(() => { manager.stop(); vi.useRealTimers(); });
@@ -97,4 +104,104 @@ describe('party transition diagnostics', () => {
     expect(manager.get('club', 'book')?.playing).toBe(true);
   });
 
+  it('advances a host-only room on the shared clock without an ended command from either member', () => {
+    manager.control('club', 'book', 'host', { action: 'settings', settings: { hostOnlyControls: true } });
+    manager.control('club', 'book', 'host', { action: 'play' });
+    const start = manager.get('club', 'book')!;
+    vi.advanceTimersByTime(2499);
+    expect(manager.get('club', 'book')).toEqual(start);
+    vi.advanceTimersByTime(1);
+    const first = manager.get('club', 'book')!;
+    expect(first).toMatchObject({
+      track: 1, position: 0, playing: true, updatedAt: start.updatedAt + 2500,
+      clockRevision: start.clockRevision! + 1, revision: start.revision! + 1,
+    });
+    expect(broadcast.at(-1)).toEqual(first);
+    vi.advanceTimersByTime(1000);
+
+    // A delayed host seek with an older clock revision or only the old file is superseded.
+    for (const condition of [{ expectedClockRevision: start.clockRevision }, {}]) {
+      expect(manager.control('club', 'book', 'host', { action: 'seek', track: 1, position: 0, fromTrack: 0, ...condition }))
+        .toEqual({ ok: true, state: first });
+    }
+    expect(projectPosition(manager.get('club', 'book')!, Date.now())).toBe(1);
+    vi.advanceTimersByTime(2500);
+    expect(manager.get('club', 'book')).toMatchObject({ track: 2, position: 0, playing: true, clockRevision: first.clockRevision! + 1 });
+  });
+
+  it('accepts the awake host’s ended seek first and refuses guest controls', () => {
+    manager.control('club', 'book', 'host', { action: 'settings', settings: { hostOnlyControls: true } });
+    manager.control('club', 'book', 'host', { action: 'play' });
+    const guestCommands: PartyControlBody[] = [
+      { action: 'play' }, { action: 'pause' }, { action: 'resume' },
+      { action: 'seek', track: 1, position: 0 }, { action: 'seek', track: 1, position: 0, fromTrack: 0 },
+      { action: 'rate', rate: 2 }, { action: 'settings', settings: { hostOnlyControls: false } },
+    ];
+    for (const body of guestCommands) {
+      expect(manager.control('club', 'book', 'member', body)).toEqual({ ok: false, reason: 'forbidden' });
+    }
+    vi.advanceTimersByTime(2000);
+    const ending = manager.get('club', 'book')!;
+    manager.control('club', 'book', 'host', { action: 'seek', track: 1, position: 0, fromTrack: 0, expectedClockRevision: ending.clockRevision });
+    const advanced = manager.get('club', 'book')!;
+    expect(advanced).toMatchObject({ track: 1, position: 0, playing: true, clockRevision: ending.clockRevision! + 1 });
+    vi.advanceTimersByTime(500);
+    expect(manager.get('club', 'book')).toEqual(advanced);
+  });
+
+  it('stops once at the final file’s duration and supersedes its delayed pause', () => {
+    manager.control('club', 'book', 'host', { action: 'settings', settings: { hostOnlyControls: true } });
+    manager.control('club', 'book', 'host', { action: 'seek', track: 2, position: 3 });
+    manager.control('club', 'book', 'host', { action: 'rate', rate: 1.5 });
+    manager.control('club', 'book', 'host', { action: 'play' });
+    const playing = manager.get('club', 'book')!;
+    vi.advanceTimersByTime(1000);
+    const ended = manager.get('club', 'book')!;
+    expect(ended).toMatchObject({
+      track: 2, position: 4, playing: false, paused: { reason: 'manual', by: null }, clockRevision: playing.clockRevision! + 1,
+    });
+    expect(broadcast.at(-1)).toEqual(ended);
+    const count = broadcast.length;
+    vi.advanceTimersByTime(5000);
+    expect(manager.control('club', 'book', 'host', { action: 'pause', expectedClockRevision: playing.clockRevision }))
+      .toEqual({ ok: true, state: ended });
+    expect(broadcast).toHaveLength(count);
+  });
+
+  it('keeps tracking continuous speech across an automatic file advance', () => {
+    manager.control('club', 'book', 'host', { action: 'settings', settings: { hostOnlyControls: true } });
+    manager.control('club', 'book', 'host', { action: 'play' });
+    vi.advanceTimersByTime(2250);
+    manager.speaking('club', 'book', 'member', true);
+    vi.advanceTimersByTime(250);
+    expect(manager.get('club', 'book')).toMatchObject({ track: 1, playing: true });
+    vi.advanceTimersByTime(500);
+    expect(manager.get('club', 'book')).toMatchObject({ track: 1, playing: false, paused: { reason: 'interruption' } });
+  });
+
+  it.each(['manual', 'interruption'] as const)('does not advance a %s pause at the boundary', (reason) => {
+    manager.control('club', 'book', 'host', { action: 'settings', settings: { hostOnlyControls: true } });
+    manager.control('club', 'book', 'host', { action: 'seek', track: 0, position: 1.5 });
+    manager.control('club', 'book', 'host', { action: 'play' });
+    if (reason === 'manual') manager.control('club', 'book', 'host', { action: 'pause' });
+    else manager.speaking('club', 'book', 'member', true);
+    vi.advanceTimersByTime(5000);
+    const state = manager.get('club', 'book')!;
+    expect(state).toMatchObject({ track: 0, playing: false, paused: { reason } });
+    vi.advanceTimersByTime(5000);
+    expect(manager.get('club', 'book')).toEqual(state);
+  });
+
+  it('leaves shared-control rooms to their clients and drops an empty host-only room', () => {
+    manager.control('club', 'book', 'host', { action: 'play' });
+    vi.advanceTimersByTime(5000);
+    expect(manager.get('club', 'book')).toMatchObject({ track: 0, playing: true });
+    manager.control('club', 'book', 'host', { action: 'settings', settings: { hostOnlyControls: true } });
+    manager.leave('club', 'book', 'member');
+    manager.leave('club', 'book', 'host');
+    const count = broadcast.length;
+    vi.advanceTimersByTime(5000);
+    expect(manager.get('club', 'book')).toBeNull();
+    expect(broadcast).toHaveLength(count);
+  });
 });

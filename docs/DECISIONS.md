@@ -7932,9 +7932,8 @@ A timed browser sleep pauses only the listener who set it. The player holds this
 through shared clock updates and keeps their membership. When the party is still playing, the
 listener’s next Play releases the hold and catches up locally. This hold belongs to the active
 account and party instance. The existing shared clock check consumes the deadline even while
-audio is paused, before a shared seek or playback start can bring that listener back. The local
-hold applies to guests and hosts whose rooms give other members control. A host-only room relies
-on its host for later advances and keeps its existing host behavior pending a clock decision.
+audio is paused, before a shared seek or playback start can bring that listener back. Host-only
+rooms can keep advancing even while their host is held (D326).
 
 **Rejected.** Pausing the element alone lets the next shared update start it again. Sending a
 shared Pause stops the other listeners. Leaving the party would change membership without a tap.
@@ -7948,3 +7947,20 @@ listener wakes to. The sleeper uses the same local hold and explicit wake as the
 
 **Rejected.** Waiting only for the local ended event can miss the boundary when a different
 player reaches it first. Stopping the shared clock would interrupt other members.
+
+## D326. Advance a host-only listening party from its shared clock
+
+The PartyManager tick can finish the current file in a playing host-only room. It uses the
+edition’s stored file duration plus half a second of grace so the awake host can still send
+its existing ended command. The first end event wins. The server advances to the next file
+at zero or stops at the final file’s duration, increments both revisions and broadcasts.
+Speech tracking continues at ordinary file changes. The existing clock revision and
+`fromTrack` checks supersede late client commands. The final server stop has no named
+pauser and also ends a local browser End of track timer when its media event is late.
+
+Manual controls still belong to the host. Guests can keep listening through a local host sleep
+and hosts can catch up with one Play (D322, D323). Paused parties wait to resume and an empty
+party ends. Rooms with shared controls keep their client-led handoff.
+
+**Rejected.** Allowing guest end commands in host-only rooms adds a guest control exception.
+Depending solely on the host’s player stalls at the boundary when the host’s audio is held.

@@ -5,6 +5,7 @@ import { requireUser } from '../auth/plugin';
 import { RateLimiter } from '../auth/ratelimit';
 import { type AppContext } from '../context';
 import { forbidden, notFound, parse, tooMany } from '../lib/errors';
+import { editionFiles } from '../repos/books';
 import { members } from '../repos/clubs';
 import { type PartyManager } from '../realtime/party';
 
@@ -56,10 +57,13 @@ export function partyRoutes(app: FastifyInstance, ctx: AppContext, parties: Part
     const user = requireUser(request);
     const bookId = parse(IdSchema, request.params.bookId);
     const body = parse(StartPartyBodySchema, request.body);
-    const { book, club } = requireEdition(ctx.db, body.editionId, user.id);
+    const { book, club, edition } = requireEdition(ctx.db, body.editionId, user.id);
     if (book.id !== bookId) throw notFound('Book not found.');
     const self = selfOf(club.id, user.id);
-    return parties.startParty(club.id, book.id, body.editionId, user.id, self.displayName, self.color, body.settings);
+    const trackDurationsMs = edition.kind === 'audio' && edition.status === 'ready'
+      ? editionFiles(ctx.db, edition.id).filter((file) => file.role === 'track').map((file) => file.duration_ms)
+      : [];
+    return parties.startParty(club.id, book.id, body.editionId, user.id, self.displayName, self.color, body.settings, trackDurationsMs);
   });
 
   app.post<{ Params: { bookId: string } }>('/api/books/:bookId/party/join', async (request): Promise<PartyState> => {
