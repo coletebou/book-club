@@ -7749,6 +7749,20 @@ presence behind an unnecessary module fetch.
 **Consequences.** On the tested production build, install transfer fell from 1,008,157 to 872,101
 bytes. Joining live voice requests one extra JavaScript asset alongside the token. The install
 ceiling is 916,000 bytes, with the roughly five-percent margin from D234.
+
+## D298. Update the library's live member displays independently of its controls
+
+**Decision.** Subscribe to the club when the route mounts. The member strip and book cards receive
+that club's immutable presence snapshot. The rest of the library follows its session, club, books
+and progress queries. Other presence consumers also read only their club's snapshot.
+
+**Rejected.** *Drop the listener's own presence*: the library shows the listener's moving marker.
+*Throttle presence at the server*: other club members still need each update at the current rate.
+
+**Consequences.** In four production playback windows, the whole library committed once per five
+seconds, down from seven. The visible marker still moved six times and one saved-progress frame
+arrived in each window.
+
 ## D299. Play the selected audiobook chapter after closing Now Playing
 
 The reader dock and Now Playing sheet share a Play action. While an audiobook chapter is

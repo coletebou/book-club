@@ -75,7 +75,12 @@ test('profile sustained audio playback on the speed sheet and library', async ({
     await goInApp(page, `/clubs/${club.id}`);
     await expect(page.getByTestId('book-card')).toHaveCount(1);
     await expect(page.getByTestId('mini-player')).toBeVisible();
-    console.log(JSON.stringify({ speedSheet, library: await measure(['LibraryPage', 'MiniPlayer']) }));
+    const ownMarker = page.locator(`[data-testid="member-marker"][data-user="${club.owner.id}"]`);
+    await expect(ownMarker).toHaveAttribute('data-live', 'true');
+    const before = await ownMarker.getAttribute('data-t');
+    const library = await measure(['LibraryPage', 'MiniPlayer']);
+    await expect(ownMarker).not.toHaveAttribute('data-t', before ?? '');
+    console.log(JSON.stringify({ speedSheet, library }));
   } finally {
     await context.close();
   }

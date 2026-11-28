@@ -198,7 +198,12 @@ describe('Realtime', () => {
     expect(rt.version()).toBeGreaterThan(before);
 
     const reading = { bookId: 'book_123', editionId: 'ed_epub_1', kind: 'epub' as const, t: 0.5, label: 'Chapter 3', at: 1 };
+    const previous = rt.presenceOf('club_123');
+    const otherClub = rt.presenceOf('another_club');
     socket.receive({ type: 'presence:update', clubId: 'club_123', entry: member('user_ben', { reading }) });
+    expect(previous.get('user_ben')?.reading).toBeNull();
+    expect(rt.presenceOf('club_123')).not.toBe(previous);
+    expect(rt.presenceOf('another_club')).toBe(otherClub);
     expect(rt.presenceOf('club_123').get('user_ben')?.reading).toEqual(reading);
     expect(rt.presenceOf('club_123').get('user_ana')?.online).toBe(true);
     expect(rt.presenceOf('another_club').size).toBe(0);
