@@ -511,3 +511,66 @@ for (const surface of ['full player', 'reader sheet'] as const) {
     }
   });
 }
+
+test('a sleeping guest can wake locally while the host-only room is paused', async ({ browser }) => {
+  const { club, book } = await clubWithAlice(['Ana'], { audio: 'tiny' });
+  const hostContext = await browserAs(browser, club.owner, { serviceWorkers: 'block' });
+  const guestContext = await browserAs(browser, club.members.Ana!, { serviceWorkers: 'block' });
+  try {
+    const [host, guest] = await Promise.all([hostContext.newPage(), guestContext.newPage()]);
+    await Promise.all([openReader(host, book.id), openReader(guest, book.id)]);
+    const [hostSheet, guestSheet] = await Promise.all([openPausedPlayer(host), openPausedPlayer(guest)]);
+    const partyPath = `/api/books/${book.id}/party`;
+    await host.route(`**${partyPath}/start`, async (route) => {
+      const body = route.request().postDataJSON();
+      await route.continue({ postData: { ...body, settings: { ...body.settings, hostOnlyControls: true } } });
+    });
+    await hostSheet.getByRole('button', { name: 'Listen together' }).click();
+    await expect(hostSheet.getByTestId('party-bar')).toHaveAttribute('data-joined', 'true');
+    await guestSheet.getByTestId('party-join').click();
+    const warn = guest.getByRole('button', { name: 'Join anyway' });
+    const joined = guestSheet.locator('[data-testid="party-bar"][data-joined="true"]');
+    await expect(warn.or(joined).first()).toBeVisible();
+    if (await warn.isVisible()) await warn.click();
+    await expect(joined).toBeVisible();
+
+
+    const guestAudio = guest.getByTestId('audio-element');
+    const sleep = guestSheet.getByRole('combobox', { name: 'Sleep timer' });
+    await sleep.evaluate((select) => {
+      select.addEventListener('change', () => {
+        const now = Date.now;
+        Date.now = () => now() - (15 * 60_000 - 1_500);
+        queueMicrotask(() => { Date.now = now; });
+      }, { capture: true, once: true });
+    });
+    await sleep.selectOption('15');
+    await expect(sleep).toHaveValue('on');
+    await expect(sleep).toHaveValue('off');
+    await expect(guestAudio).toHaveJSProperty('paused', true);
+    await guestAudio.evaluate((el) => {
+      el.dataset.playsBeforeHost = '0';
+      el.addEventListener('play', () => { el.dataset.playsBeforeHost = '1'; }, { once: true });
+    });
+    const play = guestSheet.getByTestId('sheet-play');
+    await expect(play).toHaveAccessibleName('Play');
+    let guestControls = 0;
+    guest.on('request', (request) => {
+      if (request.method() === 'POST' && request.url().endsWith(`${partyPath}/control`)) guestControls++;
+    });
+    await play.click();
+    const refusal = guestSheet.getByText('Only the host controls this party.');
+    await expect(refusal).toHaveCount(0);
+    const response = await club.owner.api.get(partyPath);
+    expect(response.ok()).toBe(true);
+    const room = (await response.json()) as PartyState;
+    expect(room).toMatchObject({ playing: false, settings: { hostOnlyControls: true } });
+    await expect(guestAudio).toHaveJSProperty('paused', true);
+    await expect(guestAudio).toHaveAttribute('data-plays-before-host', '0');
+    await hostSheet.getByTestId('sheet-play').click();
+    await expect.poll(() => guestAudio.evaluate((el: HTMLAudioElement) => !el.paused && el.currentTime > 0.15)).toBe(true);
+    expect(guestControls).toBe(0);
+  } finally {
+    await Promise.all([hostContext.close(), guestContext.close(), club.owner.api.dispose(), club.members.Ana!.api.dispose()]);
+  }
+});

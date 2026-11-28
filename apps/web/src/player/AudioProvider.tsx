@@ -1016,7 +1016,11 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       // A new End of track choice while asleep applies to the file the listener wakes to.
       partySleepTarget.current = stateRef.current.sleepAtTrackEnd ? p : null;
       patch({});
-      if (!p.playing) return shared.play();
+      // D334: A guest can wake this device while only the host can restart the room.
+      if (!p.playing) {
+        if (p.settings.hostOnlyControls && p.hostId !== selfId) return Promise.resolve();
+        return shared.play();
+      }
       syncParty(p, ctl);
       return Promise.resolve();
     };

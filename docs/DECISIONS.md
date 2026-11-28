@@ -8068,3 +8068,11 @@ controls explain the host’s authority and become available when the listener t
 Personal chapter looks and waking a device from local sleep keep their own behavior (D254, D322).
 
 **Rejected.** Leaving the shared seek controls active invites a tap that the room refuses.
+
+## D334. Let a guest wake their device while the host-only room is paused
+
+A listening guest can clear their local browser sleep hold with Play while the host-only room
+is paused. Their audiobook stays quiet until the host resumes the room, then follows normally.
+If the room is already playing, wake catches up locally as in D322.
+
+**Rejected.** Sending a room Play on local wake asks a guest to use a control that belongs to the host.
