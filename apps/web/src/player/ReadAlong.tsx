@@ -119,21 +119,34 @@ export function ReadAlongPanel({ bookId, edition, track, ms: observedMs, onSeek,
   playbackWindowRef.current = playbackWindow;
   const trackKey = `${edition.id}:${track}:${raw ? 'transcript' : 'aligned'}`;
   const [browsing, setBrowsing] = useState<{ trackKey: string; window: number; page: number | 'last' } | null>(null);
+  const lastFollowingWindow = useRef<{ trackKey: string; window: number; lines: readonly NarratedLine[] } | null>(null);
   // D314: Playback can reach a new window while the listener is reading an earlier page.
   const browsed = browsing?.trackKey === trackKey ? browsing : null;
-  const window = browsed?.window ?? playbackWindow;
-  const listKey = raw ? `${trackKey}:${window}` : trackKey;
-  const atPlaybackWindow = window === playbackWindow;
-  const nextNear = atPlaybackWindow && window < maxWindow && observedMs >= (window + 1) * SPOKEN_WORDS_WINDOW_MS - 12_000;
-  const spoken = useSpokenWords(raw && expanded ? edition.id : undefined, track, window, nextNear);
-  const spokenLines = useMemo(() => spoken.data?.lines.map(({ text, startMs, endMs }, index) => ({ index, text, startMs, endMs })) ?? [], [spoken.data]);
+  const requestedWindow = browsed?.window ?? playbackWindow;
+  const atPlaybackWindow = requestedWindow === playbackWindow;
+  const nextNear = atPlaybackWindow && requestedWindow < maxWindow && observedMs >= (requestedWindow + 1) * SPOKEN_WORDS_WINDOW_MS - 12_000;
+  const spoken = useSpokenWords(raw && expanded ? edition.id : undefined, track, requestedWindow, nextNear);
+  const requestedLines = useMemo(() => spoken.data?.lines.map(({ text, startMs, endMs }, index) => ({ index, text, startMs, endMs })) ?? [], [spoken.data]);
   const timed = useMemo(() => spoken.data ? {
     audioEditionId: spoken.data.audioEditionId,
     track: spoken.data.track,
     wordTimings: spoken.data.lines.map((line) => line.words),
   } : data, [data, spoken.data]);
+  const ms = useNarrationTime(audio, expanded && atPlaybackWindow ? timed : undefined, raw ? requestedLines : alignedSentences, observedMs, raw);
+  // D330: Keep the rendered page until speech starts in a ready adjacent window.
+  const previous = lastFollowingWindow.current;
+  const nextStart = requestedLines[0]?.startMs;
+  const ownsAudio = audio?.state.edition?.id === edition.id && audio.state.track === track;
+  const waitingForSpeech = raw && expanded && !browsed && ownsAudio && !element?.seeking && previous?.trackKey === trackKey &&
+    previous.window + 1 === requestedWindow && nextStart !== undefined && ms < nextStart;
+  const window = waitingForSpeech ? previous.window : requestedWindow;
+  const listKey = raw ? `${trackKey}:${window}` : trackKey;
+  const spokenLines = waitingForSpeech ? previous.lines : requestedLines;
   const sentences = raw ? spokenLines : alignedSentences;
-  const ms = useNarrationTime(audio, expanded && atPlaybackWindow ? timed : undefined, sentences, observedMs, raw);
+  useLayoutEffect(() => {
+    lastFollowingWindow.current = raw && expanded && !browsed && ownsAudio && spoken.data && spokenLines.length > 0
+      ? { trackKey, window, lines: spokenLines } : null;
+  }, [raw, expanded, browsed, ownsAudio, spoken.data, spokenLines, trackKey, window]);
   const narration = narrationAt(data, alignedSentences, ms);
   const lastAligned = alignedSentences.at(-1);
   const pastText = narration.state === 'after' || (!expanded && data?.finalTextTrack && lastAligned && ms >= lastAligned.endMs);
@@ -196,13 +209,16 @@ export function ReadAlongPanel({ bookId, edition, track, ms: observedMs, onSeek,
     const onSeek = () => {
       if (audio.state.edition?.id !== edition.id || audio.state.track !== track) return;
       const target = spokenWindowAt(element.currentTime * 1000, maxWindow);
+      if (target !== lastFollowingWindow.current?.window) lastFollowingWindow.current = null;
       if (target !== playbackWindowRef.current) setBrowsing(null);
     };
     element.addEventListener('seeking', onSeek);
     element.addEventListener('native-seeking', onSeek);
+    element.addEventListener('native-handoff', onSeek);
     return () => {
       element.removeEventListener('seeking', onSeek);
       element.removeEventListener('native-seeking', onSeek);
+      element.removeEventListener('native-handoff', onSeek);
     };
   }, [raw, expanded, audio, element, edition.id, track, maxWindow]);
 
@@ -219,6 +235,7 @@ export function ReadAlongPanel({ bookId, edition, track, ms: observedMs, onSeek,
   };
   const followNarrator = () => {
     scroller.current?.focus({ preventScroll: true });
+    lastFollowingWindow.current = null;
     setBrowsing(null);
   };
 

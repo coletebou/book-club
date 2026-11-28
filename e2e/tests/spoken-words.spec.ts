@@ -104,6 +104,71 @@ test('the audiobook transcript keeps its place through a narration pause', async
   }
 });
 
+test('a quiet window boundary keeps the old transcript page until the narrator resumes', async ({ browser }) => {
+  const { club, book, edition } = await audiobookWithTranscript(2);
+  const context = await browserAs(browser, club.members.Ana!, { serviceWorkers: 'block' });
+  try {
+    const page = await context.newPage();
+    await page.goto(`/books/${book.id}/listen?edition=${edition.id}`);
+    const audio = page.getByTestId('audio-element');
+    const position = () => audio.evaluate((el: HTMLAudioElement) => el.currentTime);
+    await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.duration)).toBeGreaterThan(603);
+    const seek = (seconds: number) => audio.evaluate((el: HTMLAudioElement, to) => new Promise<void>((resolve) => {
+      el.addEventListener('seeked', () => resolve(), { once: true });
+      el.currentTime = to;
+    }), seconds);
+    await seek(593);
+    const panel = page.getByRole('region', { name: 'Audiobook transcript' });
+    const words = panel.getByRole('region', { name: 'Narrated words' });
+    const prefetched = page.waitForResponse((res) => res.url().includes('spoken-words?track=0&window=2') && res.ok());
+    await panel.getByRole('button', { name: 'Show words' }).click();
+    const active = words.getByTestId('readalong-current');
+    const last = 'Hand it over here, said the dodo.';
+    const previous = words.getByRole('button', { name: last });
+    await expect(active).toBeVisible();
+    await prefetched;
+    await seek(599.5);
+    await expect(active).toHaveText(last);
+    const before = await words.locator('ol').innerText();
+    const play = page.getByTestId('play-pause');
+    await play.click();
+
+    // The previous phrase ends at 599.780 s; the next begins at 601.560 s.
+    await expect.poll(position, { intervals: [100] }).toBeGreaterThan(600.65);
+    expect(await position()).toBeLessThan(601.56);
+    await expect(previous).toBeVisible();
+    await expect(active).toHaveCount(0);
+    expect(await words.locator('ol').innerText()).toBe(before);
+    await expect.poll(() => page.evaluate(() => {
+      const seconds = document.querySelector<HTMLAudioElement>('[data-testid="audio-element"]')!.currentTime;
+      const text = document.querySelector('[data-testid="readalong-current"]')?.textContent ?? '';
+      return { text, onTime: seconds >= 601.56 && seconds < 602.31 };
+    }), { intervals: [80] }).toMatchObject({ text: expect.stringMatching(/^Then they all crowded/), onTime: true });
+    await expect(previous).toHaveCount(0);
+
+    await play.click();
+    await expect(audio).toHaveJSProperty('paused', true);
+    for (const move of ['seek', 'handoff'] as const) {
+      await seek(599.5);
+      await expect(active).toHaveText(last);
+      // Explicit navigation into the quiet interval shows the selected window immediately.
+      if (move === 'seek') await seek(600.75);
+      else await audio.evaluate((el) => {
+        // The native bridge updates its clock before this event, without a DOM seek.
+        Object.defineProperty(el, 'currentTime', { configurable: true, get: () => 600.75 });
+        el.dispatchEvent(new CustomEvent('native-handoff'));
+      });
+      await expect(words.getByRole('button', { name: /^Then they all crowded/ })).toBeVisible();
+      await expect(previous).toHaveCount(0);
+      await expect(active).toHaveCount(0);
+    }
+  } finally {
+    await context.close();
+    await club.owner.api.dispose();
+    await club.members.Ana!.api.dispose();
+  }
+});
+
 test('the incoming transcript can seek only after its own audiobook loads', async ({ browser }) => {
   const { club, book, edition, first } = await audiobookWithTranscript();
   const previous = await uploadBook(club.owner, club.id, 'audio', audioFolder(LIBRIVOX_DIR).slice(0, 1), {
