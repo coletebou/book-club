@@ -2795,6 +2795,10 @@ stored — never the intermediate `tool_use`/`tool_result` scaffolding a turn ge
 Claude on a later turn is therefore always plain alternating user/assistant text, which is valid
 under the API's rules with no dangling tool-use block to repair.
 
+Reading the saved conversation also requires current membership in its club. The response is
+private and uncached. The service worker uses the live request for this history, including on a
+device that cached a previous response to the same URL.
+
 **Rejected.** *Persisting the full raw tool loop per turn*: more storage and complexity for no
 product benefit (nobody reads Cal's intermediate search calls back later), and it would need the
 same rebuild-and-trim-and-pass-the-same-tool-ids care a long-running agent session needs, for a
