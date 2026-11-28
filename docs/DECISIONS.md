@@ -8107,3 +8107,14 @@ The sheet opens on Close when Play is unavailable. It keeps keyboard focus on th
 button when waking the device hands playback back to the room.
 
 **Rejected.** Offering shared Play or Pause to a guest invites taps the room refuses.
+
+## D336. Start local room playback after the browser requires a tap
+
+When the loaded room is playing and the browser has refused this device’s audio for want of a
+gesture, the phone offers Play on this device. It starts the local player in the tap and the
+existing room sync keeps it at the shared place. The local start clears the prompt. A local
+sleep or voice hold still governs playback, and a paused room follows its normal authority.
+The player keeps focus on the control as room authority returns. The reader uses this same
+room action while joined and keeps its page-based start prompt for solo listening.
+
+**Rejected.** A second shared Play asks for a room command even though only this browser needs a tap.

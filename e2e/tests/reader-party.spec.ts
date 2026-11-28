@@ -604,3 +604,77 @@ test('a sleeping guest can wake locally while the host-only room is paused', asy
     await Promise.all([hostContext.close(), guestContext.close(), club.owner.api.dispose(), club.members.Ana!.api.dispose()]);
   }
 });
+
+for (const surface of ['full player', 'reader sheet'] as const) {
+  test(`a guest can start this device after the browser refuses room playback in the ${surface}`, async ({ browser }) => {
+    const { club, book } = await clubWithAlice(['Ana'], { audio: 'librivox' });
+    const hostContext = await browserAs(browser, club.owner, { serviceWorkers: 'block' });
+    const guestContext = await browserAs(browser, club.members.Ana!, { serviceWorkers: 'block', audioOnlyView: surface === 'full player' });
+    try {
+      const [host, guest] = await Promise.all([hostContext.newPage(), guestContext.newPage()]);
+      await openReader(host, book.id);
+      const hostSheet = await openPausedPlayer(host);
+      if (surface === 'full player') await guest.goto(`/books/${book.id}/listen`);
+      else await openReader(guest, book.id);
+      const player = surface === 'full player' ? guest.getByTestId('listen-page') : await openPausedPlayer(guest);
+      const guestAudio = guest.getByTestId('audio-element');
+      await expect(guestAudio).toHaveAttribute('src', /\/tracks\/0$/);
+      const playTestId = surface === 'full player' ? 'play-pause' : 'sheet-play';
+      await guestAudio.evaluate((audio: HTMLAudioElement, testId) => {
+        // Reproduce the browser's gesture requirement after the two players are in place.
+        const play = audio.play.bind(audio);
+        let acceptedTap = false;
+        let playClick: MouseEvent | null = null;
+        document.addEventListener('click', (e) => {
+          if (e.isTrusted && e.target instanceof Element && e.target.closest(`[data-testid="${testId}"]`)) playClick = e;
+        }, { capture: true });
+        audio.play = () => {
+          if (playClick && playClick.eventPhase !== Event.NONE) acceptedTap = true;
+          return acceptedTap ? play() : Promise.reject(new DOMException('A gesture is required', 'NotAllowedError'));
+        };
+      }, playTestId);
+      const partyPath = `/api/books/${book.id}/party`;
+      await host.route(`**${partyPath}/start`, async (route) => {
+        const body = route.request().postDataJSON();
+        await route.continue({ postData: { ...body, settings: { ...body.settings, hostOnlyControls: true } } });
+      });
+      await hostSheet.getByRole('button', { name: 'Listen together' }).click();
+      await expect(hostSheet.getByTestId('party-bar')).toHaveAttribute('data-joined', 'true');
+      await player.getByTestId('party-join').click();
+      const warn = guest.getByRole('button', { name: 'Join anyway' });
+      const joined = player.locator('[data-testid="party-bar"][data-joined="true"]');
+      await expect(warn.or(joined).first()).toBeVisible();
+      if (await warn.isVisible()) await warn.click();
+      await expect(joined).toBeVisible();
+
+      await hostSheet.getByTestId('sheet-play').click();
+      const warning = player.getByText('Tap play to start listening.');
+      await expect(warning).toBeVisible();
+      await expect(guestAudio).toHaveJSProperty('paused', true);
+      if (surface === 'reader sheet') await expect(guest.getByTestId('along-start')).toHaveCount(0);
+      const room = await club.owner.api.get(partyPath);
+      expect(room.ok()).toBe(true);
+      expect(await room.json()).toMatchObject({ playing: true, settings: { hostOnlyControls: true } });
+
+      const localPlay = player.getByTestId(playTestId);
+      await expect(localPlay).toHaveAccessibleName('Play on this device');
+      await expect(localPlay).toBeEnabled();
+      let sharedCommands = 0;
+      guest.on('request', (req) => {
+        if (req.method() === 'POST' && req.url().endsWith(`${partyPath}/control`)) sharedCommands++;
+      });
+      await localPlay.focus();
+      await localPlay.press('Space');
+      await expect.poll(() => guestAudio.evaluate((audio: HTMLAudioElement) => !audio.paused && audio.currentTime > 0.15)).toBe(true);
+      await expect(warning).toHaveCount(0);
+      await expect(localPlay).toHaveAccessibleName('Pause');
+      await expect(localPlay).toBeDisabled();
+      await expect(localPlay).toBeFocused();
+      await localPlay.press('Space');
+      await expect(player.getByText('Only the host controls this party.', { exact: true })).toHaveCount(0);
+      expect(sharedCommands).toBe(0);
+    } finally {
+      await Promise.all([hostContext.close(), guestContext.close(), club.owner.api.dispose(), club.members.Ana!.api.dispose()]);
+    }
+  });
+}

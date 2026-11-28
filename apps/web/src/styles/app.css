@@ -1861,8 +1861,8 @@
   gap: 12px;
 }
 .transport .icon-btn:disabled,
-.footer-player .icon-btn:disabled,
-.mini-player > .icon-btn:disabled {
+.footer-player .icon-btn:is(:disabled, [aria-disabled='true']),
+.mini-player > .icon-btn[aria-disabled='true'] {
   color: var(--text-muted);
   background: transparent;
   box-shadow: none;

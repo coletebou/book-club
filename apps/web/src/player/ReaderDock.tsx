@@ -66,12 +66,14 @@ function Scrubber({ book, testId, className }: { book: BookDetail; testId: strin
  */
 export function ReaderDock({ book, prev, next, info, onPlay, onStop, onOpenPlayer }: { book: BookDetail; prev: ReactNode; next: ReactNode; info: ReactNode; onPlay: () => void; onStop: () => void; onOpenPlayer: () => void }) {
   const audio = useAudio();
-  const { canSeek, canPlayPause } = useAudioNowPlaying();
+  const { canSeek, canPlayPause, roomNeedsPlayTap } = useAudioNowPlaying();
   const playing = useAudioTransportPlaying();
   const { title, edition, state } = useHeard(book);
   const [open, setOpen] = useState(false);
+  const playLabel = roomNeedsPlayTap ? 'Play on this device' : playing ? 'Pause the audiobook' : 'Play the audiobook';
   const togglePlayback = () => {
-    if (playing) audio.pause();
+    if (roomNeedsPlayTap) void audio.playRoomHere();
+    else if (playing) audio.pause();
     // Both controls play the selected chapter during a look (D299).
     else if (state.returnTo) void audio.play();
     else onPlay();
@@ -103,9 +105,9 @@ export function ReaderDock({ book, prev, next, info, onPlay, onStop, onOpenPlaye
         <button
           type="button"
           className="icon-btn dock-play"
-          aria-label={playing ? 'Pause the audiobook' : 'Play the audiobook'}
-          onClick={togglePlayback}
-          disabled={!canPlayPause}
+          aria-label={playLabel}
+          onClick={() => { if (canPlayPause) togglePlayback(); }}
+          aria-disabled={!canPlayPause}
           data-testid="footer-play"
           data-playing={playing ? 'true' : 'false'}
         >
@@ -153,7 +155,7 @@ export function NowPlayingSheet({ book, onTogglePlayback, onClose, onStop, onOpe
   const audio = useAudio();
   const playing = useAudioTransportPlaying();
   const { state, edition, title, ms, t } = useHeard(book);
-  const { canSeek, canPlayPause } = useAudioNowPlaying();
+  const { canSeek, canPlayPause, roomNeedsPlayTap } = useAudioNowPlaying();
   const online = useBrowserOnline();
   const canCapture = useListeningCaptureAllowed();
   const party = useParty(book.id).data;
@@ -173,6 +175,7 @@ export function NowPlayingSheet({ book, onTogglePlayback, onClose, onStop, onOpe
   const here = { kind: 'audio' as const, track: state.track, ms };
   const previous = chapterStep(stops, here, -1);
   const next = chapterStep(stops, here, 1);
+  const playLabel = roomNeedsPlayTap ? 'Play on this device' : playing ? 'Pause' : 'Play';
   const goTo = (stop: { track: number; ms: number } | null) => {
     if (stop) audio.setTrack(stop.track, stop.ms / 1000);
   };
@@ -210,7 +213,7 @@ export function NowPlayingSheet({ book, onTogglePlayback, onClose, onStop, onOpe
           <button
             type="button"
             className="play-btn"
-            aria-label={playing ? 'Pause' : 'Play'}
+            aria-label={playLabel}
             aria-disabled={!canPlayPause}
             onClick={() => { if (canPlayPause) onTogglePlayback(); }}
             data-testid="sheet-play"

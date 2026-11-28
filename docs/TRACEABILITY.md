@@ -693,6 +693,7 @@ together; an optional Live Activity and iOS widgets.
 | PL80 | Shared seek controls reflect host-only authority in the phone player (D333) | `AudioProvider.tsx`, `ListenPage.tsx`, `ReaderDock.tsx`, `MiniPlayer.tsx` | `e2e/tests/reader-party.spec.ts` checks both player surfaces, words and the cross-book footer, then verifies a server-acknowledged seek after host handoff |
 | PL81 | A guest’s local browser wake waits for the paused host-only room to resume (D334) | `AudioProvider.tsx` | `e2e/tests/reader-party.spec.ts` wakes a sleeping guest while the room is paused, then verifies actual guest playback after the host resumes |
 | PL82 | Phone Play and Pause reflect room authority and preserve local sleep wake (D335) | `AudioProvider.tsx`, `PlayPauseButton.tsx`, `ReaderDock.tsx`, `MiniPlayer.tsx` | `e2e/tests/reader-party.spec.ts` checks guest transport on both player surfaces and the footers, local wake, and a server-acknowledged Play after host handoff |
+| PL83 | A browser can start local room playback in a tap after a gesture refusal (D336) | `AudioProvider.tsx`, `PlayPauseButton.tsx`, `ReaderDock.tsx`, `MiniPlayer.tsx`, `useReaderAudio.ts` | `e2e/tests/reader-party.spec.ts` refuses autoplay for a host-only guest, then verifies in-tap playback, retained keyboard focus and the absence of a shared control request |
 
 ## Multi-track time skips (D292)
 
