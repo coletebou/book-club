@@ -286,7 +286,7 @@ describe('PageCounter', () => {
     const firstLayout = new Promise<void>((resolve) => { didLayOut = resolve; });
     vi.spyOn(performance, 'now').mockImplementation(() => now);
     const load = vi.spyOn(SectionFrame.prototype, 'load').mockResolvedValue(document);
-    vi.spyOn(SectionFrame.prototype, 'layout')
+    const layout = vi.spyOn(SectionFrame.prototype, 'layout')
       .mockImplementationOnce(async () => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         now = 100;
@@ -301,7 +301,8 @@ describe('PageCounter', () => {
       await firstLayout;
       // Drain the layout's promise callbacks while the fallback timer is still paused.
       await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(load).toHaveBeenCalledTimes(1);
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(layout).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(0);
       expect(load).toHaveBeenCalledTimes(book.sections.length);
       await expect(counting).resolves.toMatchObject({ sectionPages: [2, 2, 2, 2, 2] });

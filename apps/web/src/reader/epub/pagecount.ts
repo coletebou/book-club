@@ -173,7 +173,7 @@ const SLICE_MS = 40;
  * new signature always starts from nothing: counts are never appended to an earlier layout's.
  */
 export class PageCounter {
-  private frame: SectionFrame | null = null;
+  private frames: SectionFrame[] = [];
   private generation = 0;
 
   constructor(
@@ -201,56 +201,59 @@ export class PageCounter {
     const signature = layoutSignature(geometry, settings);
     const key = `${this.publication.editionId}|${signature}`;
     const hit = await cached(key);
+    if (generation !== this.generation) return null;
+    this.releaseFrames();
     if (hit && hit.sectionPages.length === this.publication.sections.length && hit.storyStart) {
-      // An earlier measurement (of another layout) still running is of no use now.
-      this.frame?.destroy();
-      this.frame = null;
       return { signature, sectionPages: hit.sectionPages, tocPages: hit.tocPages, storyStart: hit.storyStart };
     }
-    this.frame?.destroy();
-    const frame = new SectionFrame(this.host, false);
-    this.frame = frame;
-    const done = () => {
-      frame.destroy();
-      if (this.frame === frame) this.frame = null;
-    };
     const sectionPages: number[] = new Array<number>(this.publication.sections.length).fill(0);
     const tocPages: number[] = new Array<number>(this.publication.toc.length).fill(0);
     const sections = this.publication.sections;
     const start = sectionOf(this.publication, this.publication.story.start);
     const storyStart = { section: start.section, page: 0 };
-    let sliceStart = performance.now();
-    for (let i = 0; i < sections.length; i++) {
-      if (performance.now() - sliceStart > SLICE_MS) {
-        await yieldForReader();
-        sliceStart = performance.now();
+    const frames = sections.slice(0, 2).map(() => new SectionFrame(this.host, false));
+    this.frames = frames;
+    const load = (frame: SectionFrame, section: number) =>
+      frame.load(this.urlOf(section), 'Pagination', sections[section]!.textLength).then(() => true, () => false);
+    try {
+      const loads = frames.map(load);
+      let sliceStart = performance.now();
+      for (let i = 0; i < sections.length; i++) {
+        if (generation !== this.generation) return null;
+        const slot = i % frames.length;
+        const loaded = await loads[slot]!;
+        if (!loaded || generation !== this.generation) return null;
+        const frame = frames[slot]!;
+        sectionPages[i] = await frame.layout(geometry, settings);
+        if (generation !== this.generation) return null;
+        this.publication.toc.forEach((entry, t) => {
+          if (entry.section === i) tocPages[t] = frame.pageOfOffset(entry.offset);
+        });
+        if (i === start.section) storyStart.page = frame.pageOfOffset(start.offset);
+        onProgress?.(i + 1, sections.length);
+        if (i + 1 < sections.length && performance.now() - sliceStart > SLICE_MS) {
+          await yieldForReader();
+          sliceStart = performance.now();
+        }
+        if (generation !== this.generation) return null;
+        const next = i + frames.length;
+        if (next < sections.length) loads[slot] = load(frame, next);
       }
-      if (generation !== this.generation) return null;
-      try {
-        await frame.load(this.urlOf(i), 'Pagination', sections[i]!.textLength);
-      } catch {
-        // Superseded, or a section that will not load (offline, not saved): that makes every
-        // total wrong, so show no numbers rather than wrong ones, and keep nothing.
-        done();
-        return null;
-      }
-      if (generation !== this.generation) return null;
-      sectionPages[i] = await frame.layout(geometry, settings);
-      this.publication.toc.forEach((entry, t) => {
-        if (entry.section === i) tocPages[t] = frame.pageOfOffset(entry.offset);
-      });
-      if (i === start.section) storyStart.page = frame.pageOfOffset(start.offset);
-      onProgress?.(i + 1, sections.length);
+    } finally {
+      this.releaseFrames(frames);
     }
-    done();
     if (generation !== this.generation) return null;
     await store({ key, sectionPages, tocPages, storyStart, createdAt: Date.now() });
     return { signature, sectionPages, tocPages, storyStart };
   }
 
+  private releaseFrames(frames = this.frames): void {
+    for (const frame of frames) frame.destroy();
+    if (this.frames === frames) this.frames = [];
+  }
+
   cancel(): void {
     this.generation++;
-    this.frame?.destroy();
-    this.frame = null;
+    this.releaseFrames();
   }
 }
