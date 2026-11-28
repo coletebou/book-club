@@ -1,11 +1,53 @@
 import { type Page, expect, test } from '@playwright/test';
-import { apiAs, browserAs, clubWithAlice } from '../helpers/api';
+import { apiAs, browserAs, clubWithAlice, putProgress } from '../helpers/api';
 import { openBookSettings } from '../helpers/open';
 
 const runtimeFiles = [
   expect.stringMatching(/^\/assets\/pdfjs-[^/]+\/build\/pdf\.min\.mjs$/),
   expect.stringMatching(/^\/assets\/pdfjs-[^/]+\/build\/pdf\.worker\.min\.mjs$/),
 ];
+
+test('the cold PDF starts its worker during the file download and opens at the saved page', async ({ browser, baseURL }) => {
+  const { club, book } = await clubWithAlice([], { pdf: true });
+  const pdf = book.editions.find((edition) => edition.kind === 'pdf')!;
+  const place = { kind: 'pdf' as const, page: 12, y: 0 };
+  await putProgress(club.owner, book.id, pdf.id, place, [{ from: { ...place, page: 11 }, to: place }]);
+  const context = await browserAs(browser, club.owner, { baseURL, serviceWorkers: 'block' });
+  try {
+    const page = await context.newPage();
+    const filePath = new URL(pdf.fileUrl!, baseURL).pathname;
+    let fileRequested = false;
+    let workerRequested = false;
+    let releaseFile!: () => void;
+    const heldFile = new Promise<void>((resolve) => { releaseFile = resolve; });
+    page.on('request', (request) => {
+      if (/^\/assets\/pdfjs-[^/]+\/build\/pdf\.worker\.min\.mjs$/.test(new URL(request.url()).pathname)) {
+        workerRequested = true;
+      }
+    });
+    await page.route((url) => url.pathname === filePath, async (route) => {
+      fileRequested = true;
+      await heldFile;
+      await route.continue();
+    });
+    try {
+      await page.goto(`/books/${book.id}/read?edition=${pdf.id}`, { waitUntil: 'domcontentloaded' });
+      await expect.poll(() => fileRequested).toBe(true);
+      await expect.poll(() => workerRequested, { message: 'the worker starts before the held PDF response' }).toBe(true);
+    } finally {
+      releaseFile();
+    }
+
+    const reader = page.getByTestId('reader');
+    await expect(reader).toHaveAttribute('data-page-index', '12');
+    await expect(reader.locator('.pdf-text span').first()).toBeAttached({ timeout: 30_000 });
+    await page.getByTestId('next-page').click();
+    await expect(reader).toHaveAttribute('data-page-index', '13');
+  } finally {
+    await context.close();
+    await club.owner.api.dispose();
+  }
+});
 
 const cachedPdfRuntime = (page: Page) => page.evaluate(async () => {
   const names = await caches.keys();

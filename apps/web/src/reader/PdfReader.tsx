@@ -1,5 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { preloadModule } from 'react-dom';
 import { Link } from 'react-router';
 import {
   type BookProgress,
@@ -31,6 +32,7 @@ import { openedBehind, opensWords, readRangesOf, useOpenedBehind } from '../lib/
 import { usePlacesOnPage } from '../lib/places';
 import { useNoteOpener } from '../lib/note-opener';
 import { openPdf, pdfjs } from '../lib/pdf';
+import { PDFJS_WORKER_URL } from '../lib/pdf-runtime';
 import { keys, mergeComment, removeComment, useChatUnread } from '../lib/queries';
 import { useSheetComments } from '../lib/threads';
 import { useBookPresence } from '../lib/realtime';
@@ -224,7 +226,10 @@ export default function PdfReader({ book, edition, start, startSource, startAt =
     let cancelled = false;
     void (async () => {
       try {
-        const res = await fetch(edition.fileUrl!, { credentials: 'same-origin' });
+        const file = fetch(edition.fileUrl!, { credentials: 'same-origin' });
+        // D318. The worker can download while the PDF body arrives.
+        preloadModule(PDFJS_WORKER_URL);
+        const res = await file;
         if (!res.ok) throw new Error(`The PDF could not be loaded (${res.status}).`);
         // Keep what was just downloaded for offline reading, rather than fetching it again. The
         // copy is taken before the body is read below (a read body cannot be copied any more).

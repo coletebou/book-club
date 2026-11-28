@@ -818,3 +818,9 @@ together; an optional Live Activity and iOS widgets.
 | ID | Requirement | Code | Verification |
 |---|---|---|---|
 | PERF27 | Unrelated playback and live markers for another book avoid full EPUB and PDF reader renders | `apps/web/src/reader/ReaderAudioScope.tsx`, `apps/web/src/reader/{EpubReader,PdfReader,useReaderAudio,useReadingReport}`, `apps/web/src/lib/realtime.ts` | `e2e/perf/reader-audio-renders.spec.ts` in `.github/workflows/performance.yml`, `e2e/tests/readalong.spec.ts`, and `e2e/tests/dock-listening.spec.ts` |
+
+## Cold PDF worker (D318)
+
+| ID | Requirement | Code | Verification |
+|---|---|---|---|
+| PERF28 | On a cold PDF open, fetch the versioned worker during the file download and draw the saved page | `apps/web/src/reader/PdfReader.tsx`, `apps/web/src/lib/pdf-runtime.ts` | `e2e/perf/offline-pdf-install.spec.ts` holds the file while observing the worker request, then opens and turns the saved page. It also checks saving a PDF without opening it and upgrade cache warmup. |
