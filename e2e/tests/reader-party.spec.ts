@@ -1,6 +1,6 @@
 import { type Page, expect, test } from '@playwright/test';
 import type { PartyState } from '@bookclub/shared';
-import { browserAs, clubWithAlice } from '../helpers/api';
+import { ALICE_TINY_DIR, LIBRIVOX_DIR, audioFolder, browserAs, clubWithAlice, uploadBook } from '../helpers/api';
 
 async function openReader(page: Page, bookId: string) {
   await page.goto(`/books/${bookId}/read`);
@@ -154,6 +154,101 @@ for (const sharedState of ['playing', 'paused'] as const) {
         const roomTime = room.position + ((Date.now() - room.updatedAt) / 1000) * room.rate;
         return { ...guestNow, roomTime, advanced: guestNow.seconds > sleptAt + 1, trackingRoom: Math.abs(roomTime - guestNow.seconds) < 1.5 };
       }).toMatchObject({ paused: false, advanced: true, trackingRoom: true });
+      expect(sharedCommands).toBe(0);
+    } finally {
+      await Promise.all([hostContext.close(), guestContext.close(), club.owner.api.dispose(), club.members.Ana!.api.dispose()]);
+    }
+  });
+}
+
+for (const sleeper of ['guest', 'host'] as const) {
+  test(`track-end sleep lets the room advance with the ${sleeper} asleep`, async ({ browser }) => {
+    const { club, book: printed } = await clubWithAlice(['Ana']);
+    const files = [audioFolder(ALICE_TINY_DIR)[0]!, audioFolder(LIBRIVOX_DIR)[1]!];
+    const book = await uploadBook(club.owner, club.id, 'audio', files, { title: printed.title, author: printed.author, bookId: printed.id });
+    const hostContext = await browserAs(browser, club.owner, { serviceWorkers: 'block' });
+    const guestContext = await browserAs(browser, club.members.Ana!, { serviceWorkers: 'block' });
+    try {
+      const [host, guest] = await Promise.all([hostContext.newPage(), guestContext.newPage()]);
+      await Promise.all([openReader(host, book.id), openReader(guest, book.id)]);
+      const [hostSheet, guestSheet] = await Promise.all([openPausedPlayer(host), openPausedPlayer(guest)]);
+      if (sleeper === 'guest') {
+        // An awake host keeps the existing authority to advance a host-only room.
+        await host.route(`**/api/books/${book.id}/party/start`, async (route) => {
+          const body = route.request().postDataJSON();
+          await route.continue({ postData: { ...body, settings: { ...body.settings, hostOnlyControls: true } } });
+        });
+      }
+      await hostSheet.getByRole('button', { name: 'Listen together' }).click();
+      await expect(hostSheet.getByTestId('party-bar')).toHaveAttribute('data-joined', 'true');
+      if (sleeper === 'guest') {
+        const response = await club.owner.api.get(`/api/books/${book.id}/party`);
+        expect(((await response.json()) as PartyState).settings.hostOnlyControls).toBe(true);
+      }
+      await guestSheet.getByTestId('party-join').click();
+      const warn = guest.getByRole('button', { name: 'Join anyway' });
+      const joined = guestSheet.locator('[data-testid="party-bar"][data-joined="true"]');
+      await expect(warn.or(joined).first()).toBeVisible();
+      if (await warn.isVisible()) await warn.click();
+      await expect(joined).toBeVisible();
+      await expect(hostSheet.getByTestId('party-bar')).toContainText('with Ana');
+      const hostPlay = hostSheet.getByTestId('sheet-play');
+      await expect(hostPlay).toHaveAccessibleName('Play');
+      const sleeperPage = sleeper === 'host' ? host : guest;
+      const sleeperSheet = sleeper === 'host' ? hostSheet : guestSheet;
+      const awakePage = sleeper === 'host' ? guest : host;
+      const sleepingAudio = sleeperPage.getByTestId('audio-element');
+      const awakeAudio = awakePage.getByTestId('audio-element');
+      await expect(sleepingAudio).toHaveAttribute('src', new RegExp('/tracks/0$'));
+      const sleep = sleeperSheet.getByRole('combobox', { name: 'Sleep timer' });
+      await sleep.selectOption('track');
+      await expect(sleep).toHaveValue('track');
+      if (sleeper === 'guest') {
+        await expect(sleepingAudio).toHaveJSProperty('paused', true);
+        // WebKit can queue ended after a paused seek (D289). Keep this ordering in both engines.
+        await sleepingAudio.evaluate((el) => {
+          el.dispatchEvent(new Event('seeking'));
+          el.dispatchEvent(new Event('ended'));
+        });
+        await expect(sleep).toHaveValue('track');
+      }
+
+      await hostPlay.click();
+      await expect(awakeAudio).toHaveAttribute('src', new RegExp('/tracks/1$'), { timeout: 20_000 });
+      await expect.poll(() => awakeAudio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeGreaterThan(1.2);
+      await expect(sleep).toHaveValue('off');
+      await expect(sleepingAudio).toHaveJSProperty('paused', true);
+      await expect(sleepingAudio).toHaveAttribute('src', new RegExp('/tracks/0$'));
+      await expect(sleeperSheet.getByText('Only the host controls this party.')).toHaveCount(0);
+
+      if (sleeper === 'guest') {
+        await sleep.selectOption('track');
+        const [seek] = await Promise.all([
+          host.waitForResponse((response) => response.url().endsWith(`/api/books/${book.id}/party/control`) &&
+            response.request().postDataJSON()?.action === 'seek'),
+          hostSheet.getByTestId('sheet-scrubber').fill('12'),
+        ]);
+        expect(seek.ok()).toBe(true);
+        expect(await seek.json()).toMatchObject({ track: 1, position: 12, playing: true });
+        // Observe the existing one-second shared sync while the sleeper is still held.
+        await sleeperPage.waitForTimeout(1_100);
+        await expect(sleep).toHaveValue('track');
+        await expect(sleepingAudio).toHaveJSProperty('paused', true);
+      }
+
+      let sharedCommands = 0;
+      sleeperPage.on('request', (request) => {
+        if (request.method() === 'POST' && request.url().endsWith(`/api/books/${book.id}/party/control`)) {
+          const body = request.postDataJSON();
+          if (body.fromTrack === undefined) sharedCommands++;
+        }
+      });
+      const wake = sleeperSheet.getByTestId('sheet-play');
+      await expect(wake).toHaveAccessibleName('Play');
+      await wake.click();
+      await expect(sleepingAudio).toHaveAttribute('src', new RegExp('/tracks/[1-9][0-9]*$'));
+      await expect(sleepingAudio).toHaveJSProperty('paused', false);
+      if (sleeper === 'guest') await expect(sleep).toHaveValue('track');
       expect(sharedCommands).toBe(0);
     } finally {
       await Promise.all([hostContext.close(), guestContext.close(), club.owner.api.dispose(), club.members.Ana!.api.dispose()]);

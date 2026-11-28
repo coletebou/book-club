@@ -164,6 +164,10 @@ const AudioSpeedContext = createContext<number>(DEFAULT_RATE);
 // Button intent is not audibility: a playing party may be locally held or still buffering.
 const AudioTransportPlayingContext = createContext(false);
 
+function canHoldPartySleep(party: PartyState, userId: string | undefined): boolean {
+  return !party.settings.hostOnlyControls || party.hostId !== userId;
+}
+
 /** Commands of one kind replace each other while queued; different kinds never do. */
 type ControlKind = 'playback' | 'seek' | 'rate' | 'settings';
 const controlKind = (body: PartyControlBody): ControlKind =>
@@ -208,10 +212,11 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   const syncRef = useRef(new PartyAudioSync());
   const holds = useRef(0);
   const sleepingParty = useRef<{ party: PartyState; userId: string | undefined } | null>(null);
+  const partySleepTrack = useRef<number | null>(null);
   const isPartySleeping = useCallback(() => {
     const asleep = sleepingParty.current;
     const current = partyRef.current;
-    return !!asleep && !!current && asleep.userId === selfId && asleep.party.bookId === current.bookId &&
+    return !!asleep && !!current && canHoldPartySleep(current, selfId) && asleep.userId === selfId && asleep.party.bookId === current.bookId &&
       asleep.party.editionId === current.editionId && asleep.party.partyId === current.partyId;
   }, [selfId]);
   const locallyHeld = useCallback(() => holds.current > 0 || isPartySleeping(), [isPartySleeping]);
@@ -267,23 +272,35 @@ export function AudioProvider({ children }: { children: ReactNode }) {
 
   const patch = useCallback((p: Partial<AudioState>) => setState((s) => ({ ...s, ...p })), []);
 
+  const holdAfterPartySleep = useCallback((party: PartyState) => {
+    // D322 and D323: Keep the shared clock running and hold this browser until deliberate Play.
+    sleepingParty.current = { party, userId: selfId };
+    partySleepTrack.current = null;
+    autoplayNext.current = false;
+    const sleep = { sleepUntil: null, sleepAtTrackEnd: false };
+    stateRef.current = { ...stateRef.current, ...sleep };
+    patch({ ...sleep, playing: false, buffering: false });
+    audioRef.current?.pause();
+  }, [selfId, patch]);
+
   const expirePartySleep = useCallback(() => {
     const party = partyRef.current;
-    const s = stateRef.current;
-    if (native || !party || s.sleepUntil === null || Date.now() < s.sleepUntil) return;
-    // D322: Keep the shared clock running and hold this browser until deliberate Play.
-    sleepingParty.current = { party, userId: selfId };
-    autoplayNext.current = false;
-    stateRef.current = { ...s, sleepUntil: null };
-    patch({ sleepUntil: null });
-    audioRef.current?.pause();
-  }, [native, selfId, patch]);
+    const deadline = stateRef.current.sleepUntil;
+    if (!native && party && canHoldPartySleep(party, selfId) && deadline !== null && Date.now() >= deadline) holdAfterPartySleep(party);
+  }, [native, selfId, holdAfterPartySleep]);
 
   const syncParty = useCallback((party: PartyState, audio: LocalAudioController) => {
     // A paused element gives no timeupdates. Check its deadline before any shared seek or Play.
     expirePartySleep();
+    const s = stateRef.current;
+    const canSleep = canHoldPartySleep(party, selfId);
+    if (!canSleep) sleepingParty.current = null;
+    // The host can reach the next file before this browser emits its own ended event (D323).
+    if (!native && canSleep && s.sleepAtTrackEnd && !isPartySleeping() && party.track > (partySleepTrack.current ?? s.track)) {
+      holdAfterPartySleep(party);
+    }
     syncRef.current.apply(party, audio, (event) => diagnosticsRef.current?.record(event), statusAt.current);
-  }, [expirePartySleep]);
+  }, [expirePartySleep, holdAfterPartySleep, native, selfId, isPartySleeping]);
 
   const currentLocator = useCallback((): AudioLocator | null => {
     const a = audioRef.current;
@@ -495,13 +512,14 @@ export function AudioProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (expired) {
-        if (partyRef.current) {
+        const p = partyRef.current;
+        if (p && canHoldPartySleep(p, selfId)) {
           expirePartySleep();
           return;
         }
         // The final browser update leaves the deadline for `ended` to consume (D289).
-        if (!seekStartedPaused && (a.ended || a.currentTime >= a.duration)) return;
-        resumeAfterHold.current = null;
+        if (!p && !seekStartedPaused && (a.ended || a.currentTime >= a.duration)) return;
+        if (!p) resumeAfterHold.current = null;
         a.pause();
         patch({ sleepUntil: null });
       }
@@ -533,12 +551,13 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     const onEnded = () => {
       const p = partyRef.current;
       // WebKit can emit `ended` after a paused seek. The user only moved the position (D289).
-      if (!native && !p && seekStartedPaused) return;
+      if (!native && seekStartedPaused && !p?.playing) return;
       const s = stateRef.current;
       const saved = report({ restart: null });
       const last = !!s.edition && s.track + 1 >= s.edition.tracks.length;
       const ended = { track: s.track, at: Date.now() };
-      const atSharedEnd = p?.playing && p.track === s.track && projectPosition(p, Date.now()) >= s.duration - DRIFT_SEEK_THRESHOLD_S;
+      const atSharedEnd = p?.playing && (!p.settings.hostOnlyControls || p.hostId === selfId) &&
+        p.track === s.track && projectPosition(p, Date.now()) >= s.duration - DRIFT_SEEK_THRESHOLD_S;
       const endCondition = p?.clockRevision !== undefined ? { expectedClockRevision: p.clockRevision } : {};
       // The book's last track: send it first, so the server can say whether that finished it.
       if (last) void saved.then(() => flushOutbox()).then(() => patch({ ended }));
@@ -547,11 +566,16 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       const shellSleep = nativeSleepState(a);
       const currentSleep = shellSleep?.sleepAtTrackEnd === undefined || acceptsSleepReport(shellSleep.sleepCommandId);
       if ((shellSleep?.sleepAtTrackEnd ?? s.sleepAtTrackEnd) || timedSleepAtEnd) {
-        // Stop here, with the next chapter ready: Play goes on, never replays the one just heard.
-        if (timedSleepAtEnd) resumeAfterHold.current = null;
-        patch({ playing: false, ...(currentSleep && { sleepUntil: null, sleepAtTrackEnd: false }) });
-        if (s.edition && s.track + 1 < s.edition.tracks.length) loadTrack(s.track + 1, 0, false);
-        return;
+        if (!native && p && canHoldPartySleep(p, selfId)) {
+          // Keep the existing shared advance when the sleeper reaches the boundary first (D323).
+          if ((partySleepTrack.current ?? s.track) === s.track) holdAfterPartySleep(p);
+        } else {
+          // Stop here, with the next chapter ready: Play goes on, never replays the one just heard.
+          if (timedSleepAtEnd) resumeAfterHold.current = null;
+          patch({ playing: false, ...(currentSleep && { sleepUntil: null, sleepAtTrackEnd: false }) });
+          if (s.edition && s.track + 1 < s.edition.tracks.length) loadTrack(s.track + 1, 0, false);
+          return;
+        }
       }
       if (currentSleep && shellSleep?.sleepAtTrackEnd === false && s.sleepAtTrackEnd) {
         patch({ sleepAtTrackEnd: false, sleepUntil: shellSleep.sleepUntil ?? null });
@@ -638,7 +662,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       a.removeEventListener('error', onError);
       a.removeEventListener('ratechange', onRate);
     };
-  }, [patch, report, announce, loadTrack, currentLocator, prefetch, native, selfId, locallyHeld, expirePartySleep]);
+  }, [patch, report, announce, loadTrack, currentLocator, prefetch, native, selfId, locallyHeld, expirePartySleep, holdAfterPartySleep]);
 
   // Progress when the app goes to the background or closes.
   useEffect(() => {
@@ -708,6 +732,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
         }
         if (s.edition) void report({ restart: null });
         sleepingParty.current = null;
+        partySleepTrack.current = null;
         beforeLook.current = null;
         if (options.play && a()?.paused) clearExpiredBrowserSleep();
         const emptyNativeSource = native && !s.edition && !a()?.src;
@@ -872,12 +897,14 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       },
       setSleep(mode) {
         const sleepUntil = typeof mode === 'number' ? Date.now() + mode * 60_000 : null;
+        partySleepTrack.current = !native && mode === 'track' ? partyRef.current?.track ?? null : null;
         sendSleep(sleepUntil, mode === 'track');
         patch({ sleepUntil, sleepAtTrackEnd: mode === 'track' });
       },
       stop() {
         void report({ restart: null });
         sleepingParty.current = null;
+        partySleepTrack.current = null;
         const el = a();
         el?.pause();
         if (el) {
@@ -989,6 +1016,8 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       const p = partyRef.current;
       if (!p || !isPartySleeping()) return null;
       sleepingParty.current = null;
+      // A new End of track choice while asleep applies to the file the listener wakes to.
+      partySleepTrack.current = stateRef.current.sleepAtTrackEnd ? p.track : null;
       patch({});
       if (!p.playing) return shared.play();
       syncParty(p, ctl);
@@ -1013,6 +1042,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   const partyInstanceId = joinedParty?.partyId;
   useEffect(() => {
     if (!isPartySleeping()) sleepingParty.current = null;
+    partySleepTrack.current = !native && stateRef.current.sleepAtTrackEnd ? partyRef.current?.track ?? null : null;
     if (!partyBookId || !partyEditionId || !selfId) return;
     const generation = ++partyGeneration.current;
     const queue = queuedControls.current;

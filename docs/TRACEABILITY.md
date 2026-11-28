@@ -682,6 +682,7 @@ together; an optional Live Activity and iOS widgets.
 | PL51 | A timed sleep deadline at a solo browser chapter boundary leaves the next chapter ready and paused. A paused seek to the boundary clears an expired timer in place. | `apps/web/src/player/AudioProvider.tsx` | `e2e/tests/audio.spec.ts` plays or seeks to a real chapter boundary in Chromium and iPhone WebKit |
 | PL52 | A deliberate solo browser Play resumes at the paused position after an elapsed timed sleep deadline, while automatic interruption release leaves playback paused | `apps/web/src/player/AudioProvider.tsx` | `e2e/tests/audio.spec.ts` and `e2e/tests/dock-listening.spec.ts` advance the page clock while paused and check manual and automatic resume in both engines |
 | PL70 | A timed browser sleep stays quiet through shared listening updates, and Play lets that member catch up locally (D322) | `apps/web/src/player/AudioProvider.tsx` | `e2e/tests/reader-party.spec.ts` holds the guest through a host seek and through a room-wide resume after paused expiry, then checks one-tap local catch-up |
+| PL71 | End-of-track sleep keeps a guest or shared-control host quiet at a file boundary (D323) | `apps/web/src/player/AudioProvider.tsx` | `e2e/tests/reader-party.spec.ts` advances a real two-member party while the guest or host sleeps, checks a paused seek and a rearmed timer, and wakes the sleeper with one local Play |
 
 ## Multi-track time skips (D292)
 

@@ -7928,7 +7928,19 @@ A timed browser sleep pauses only the listener who set it. The player holds this
 through shared clock updates and keeps their membership. When the party is still playing, the
 listener’s next Play releases the hold and catches up locally. This hold belongs to the active
 account and party instance. The existing shared clock check consumes the deadline even while
-audio is paused, before a shared seek or playback start can bring that listener back.
+audio is paused, before a shared seek or playback start can bring that listener back. The local
+hold applies to guests and hosts whose rooms give other members control. A host-only room relies
+on its host for later advances and keeps its existing host behavior pending a clock decision.
 
 **Rejected.** Pausing the element alone lets the next shared update start it again. Sending a
 shared Pause stops the other listeners. Leaving the party would change membership without a tap.
+
+## D323. Keep end-of-track sleep local during shared listening
+
+A browser covered by D322 can arm End of track for the active party file. It stays on that file
+when it ends locally or when the shared clock reaches a later file. The existing shared advance
+still runs for members who remain awake. A new timer set while asleep applies to the file the
+listener wakes to. The sleeper uses the same local hold and explicit wake as the timed setting.
+
+**Rejected.** Waiting only for the local ended event can miss the boundary when a different
+player reaches it first. Stopping the shared clock would interrupt other members.
