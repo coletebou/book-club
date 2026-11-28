@@ -7952,6 +7952,9 @@ A tap carries the file index and marker offset and must match the currently kept
 the saved place within the selected chapter, or seeks to the beginning of the selected chapter.
 Up Next highlights the marker that is playing and refreshes when the marker or playing state
 changes. The head unit's existing list cap still reserves the final chapter (D267).
+While CarPlay owns playback, the same markers drive the standard Now Playing title (D221).
+The engine starts with the selected chapter and updates the existing player's metadata when its
+confirmed position crosses a marker or a remote seek lands in a different chapter.
 
 **Rejected.** A file-only list made the chapters inside one M4B unreachable. Deriving offsets from
 track names would guess at audio the player has no marker for. A marker's display index could point
