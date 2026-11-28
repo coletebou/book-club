@@ -797,3 +797,9 @@ together; an optional Live Activity and iOS widgets.
 | ID | Requirement | Code | Verification |
 |---|---|---|---|
 | PERF24 | Repeated pagination updates with the same displayed percentage avoid a reader render | `apps/web/src/reader/EpubReader.tsx` | `e2e/perf/long-book.spec.ts` records reader commits while the displayed count progresses and verifies page turns and exact counting |
+
+## EPUB section load overlap (D307)
+
+| ID | Requirement | Code | Verification |
+|---|---|---|---|
+| PERF25 | Overlap at most two hidden section loads while keeping exact counts, page-turn responsiveness and cancellation | `apps/web/src/reader/epub/pagecount.ts`, `frame.ts` | `pagecount.test.ts`, `e2e/perf/long-book.spec.ts`, `e2e/tests/reader-pages.spec.ts` and `offline.spec.ts` |

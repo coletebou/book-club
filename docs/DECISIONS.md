@@ -7972,3 +7972,22 @@ track names would guess at audio the player has no marker for. A marker's displa
 at a different chapter after a queue refresh.
 
 **Ships via.** The web app and iOS JavaScript update. Older shells can still play the file rows.
+
+
+
+
+## D307. Overlap two hidden section loads during EPUB pagination
+
+**Decision.** Use at most two hidden section frames to count a long book. One document can load
+while the other is measured. Keep exact counts in spine order and yield before refilling after
+a long slice (D50, D269). Force the hidden document’s styles to apply before checking font
+readiness (D122). The two-frame WebKit trial without that flush produced a different total.
+
+**Rejected.** Loading an entire spine ahead of the counter duplicates the reader’s existing
+file cache and can contend with page turns. Counting two sections without settling the fonts
+changed the resulting page numbers.
+
+**Consequences.** Both frames use the existing sandbox, load the same private section URLs and
+are released on an error, cancellation or a newer layout. Only a complete exact count is cached. On the
+synthetic 368-section EPUB, Linux WebKit’s time to exact numbers fell from 77.7 to 61.0 s
+in two matched pairs, with identical section, contents and story-start counts.
