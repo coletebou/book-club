@@ -212,8 +212,10 @@ export function calRoutes(app: FastifyInstance, ctx: AppContext): void {
     const user = requireUser(request);
     const conversation = requireConversation(request, user.id);
     const body = request.body as Record<string, unknown>;
+    const shared = 'shared' in body ? parse(ShareSchema, body).shared : undefined;
+    if (shared === true) requireMember(ctx.db, conversation.club_id, user.id);
     if ('title' in body) renameConversation(ctx.db, conversation.id, parse(RenameSchema, body).title);
-    if ('shared' in body) setConversationShared(ctx.db, conversation.id, parse(ShareSchema, body).shared);
+    if (shared !== undefined) setConversationShared(ctx.db, conversation.id, shared);
     return { ok: true };
   });
 

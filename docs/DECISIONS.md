@@ -2799,6 +2799,9 @@ Reading the saved conversation also requires current membership in its club. The
 private and uncached. The service worker uses the live request for this history, including on a
 device that cached a previous response to the same URL.
 
+Marking a conversation as shared requires current membership in its club. Its owner can still
+rename, unshare or delete it after leaving.
+
 **Rejected.** *Persisting the full raw tool loop per turn*: more storage and complexity for no
 product benefit (nobody reads Cal's intermediate search calls back later), and it would need the
 same rebuild-and-trim-and-pass-the-same-tool-ids care a long-running agent session needs, for a
