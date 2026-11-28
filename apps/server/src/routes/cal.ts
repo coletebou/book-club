@@ -200,9 +200,11 @@ export function calRoutes(app: FastifyInstance, ctx: AppContext): void {
     return conversation;
   };
 
-  app.get<{ Params: { id: string } }>('/api/cal/conversations/:id', async (request) => {
+  app.get<{ Params: { id: string } }>('/api/cal/conversations/:id', async (request, reply) => {
     const user = requireUser(request);
     const conversation = requireConversation(request, user.id);
+    requireMember(ctx.db, conversation.club_id, user.id);
+    reply.header('cache-control', 'private, no-store');
     return { id: conversation.id, title: conversation.title, bookId: conversation.book_id, shared: conversation.shared_to_club === 1, messages: messagesForConversation(ctx.db, conversation.id).map(messageView) };
   });
 
