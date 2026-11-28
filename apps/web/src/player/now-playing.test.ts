@@ -90,6 +90,13 @@ describe('the previous and next chapter (D190)', () => {
     expect(chapterStep([], { track: 0, ms: 0 }, 1)).toBeNull();
     expect(chapterStep([], { track: 0, ms: 0 }, -1)).toBeNull();
   });
+
+  it('can return from a second chapter within the first three seconds of the file', () => {
+    const stops = [{ track: 0, ms: 0 }, { track: 0, ms: 2_000 }];
+    expect(atBookStart(stops, { track: 0, ms: 1_999 })).toBe(true);
+    expect(atBookStart(stops, { track: 0, ms: 2_000 })).toBe(false);
+    expect(chapterStep(stops, { track: 0, ms: 2_000 }, -1)).toEqual({ track: 0, ms: 0 });
+  });
 });
 
 describe('the lock screen’s scrubber', () => {

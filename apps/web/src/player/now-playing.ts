@@ -81,8 +81,10 @@ export function chapterStep(stops: readonly Stop[], here: Stop, direction: 1 | -
 
 /** Whether a place is at the very start of the audiobook, where "previous" has nowhere to go. */
 export function atBookStart(stops: readonly Stop[], here: Stop): boolean {
-  const first = stops[0] ?? { track: 0, ms: 0 };
-  return here.track < first.track || (here.track === first.track && here.ms <= first.ms + RESTART_CHAPTER_MS);
+  const [first = { track: 0, ms: 0 }, second] = stops;
+  // A short opening can reach chapter two before the first chapter’s restart threshold (D190).
+  return (!second || before(here, second)) &&
+    (here.track < first.track || (here.track === first.track && here.ms <= first.ms + RESTART_CHAPTER_MS));
 }
 
 /**
