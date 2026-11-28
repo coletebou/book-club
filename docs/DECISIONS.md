@@ -8096,3 +8096,14 @@ is paused. Their audiobook stays quiet until the host resumes the room, then fol
 If the room is already playing, wake catches up locally as in D322.
 
 **Rejected.** Sending a room Play on local wake asks a guest to use a control that belongs to the host.
+
+## D335. Show the host-only room’s Play and Pause as read-only on the phone
+
+For the loaded shared edition, the full player, reader dock, sheet and mini-player reflect who
+can play or pause the room. A guest’s button shows the room’s playback state and is read-only.
+Play is available when the guest’s local sleep hold is active (D322, D334). Room control becomes
+available as soon as the guest takes over as host. Solo playback keeps its own controls.
+The sheet opens on Close when Play is unavailable. It keeps keyboard focus on the playback
+button when waking the device hands playback back to the room.
+
+**Rejected.** Offering shared Play or Pause to a guest invites taps the room refuses.

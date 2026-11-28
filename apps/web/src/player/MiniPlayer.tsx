@@ -16,7 +16,7 @@ function MiniElapsedTime() {
  * reading along (never over the text, never changing the page's layout).
  */
 export const MiniPlayer = memo(function MiniPlayer({ footer = false, onPlay }: { footer?: boolean; onPlay?: () => void }) {
-  const { book, edition, track, chapter, error, canSeek } = useAudioNowPlaying();
+  const { book, edition, track, chapter, error, canSeek, canPlayPause } = useAudioNowPlaying();
   const audio = useAudio();
   const transportPlaying = useAudioTransportPlaying();
   const location = useLocation();
@@ -52,6 +52,7 @@ export const MiniPlayer = memo(function MiniPlayer({ footer = false, onPlay }: {
           aria-label={transportPlaying ? 'Pause the audiobook' : 'Play the audiobook'}
           // Play in a reader starts where you are reading, unless the narrator is already here (D186).
           onClick={() => (transportPlaying || !onPlay ? audio.toggle() : onPlay())}
+          disabled={!canPlayPause}
           data-testid="footer-play"
         >
           <Icon name={transportPlaying ? 'pause' : 'play'} size={20} />
@@ -75,7 +76,7 @@ export const MiniPlayer = memo(function MiniPlayer({ footer = false, onPlay }: {
           {error ? <span className="small" role="alert">{error}</span> : null}
         </span>
       </Link>
-      <button type="button" className="icon-btn" aria-label={transportPlaying ? 'Pause' : 'Play'} onClick={() => audio.toggle()}>
+      <button type="button" className="icon-btn" aria-label={transportPlaying ? 'Pause' : 'Play'} onClick={() => audio.toggle()} disabled={!canPlayPause}>
         <Icon name={transportPlaying ? 'pause' : 'play'} />
       </button>
       <button type="button" className="icon-btn" aria-label="Stop and close the player" onClick={() => audio.stop()}>

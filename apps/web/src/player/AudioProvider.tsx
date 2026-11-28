@@ -156,8 +156,8 @@ const PREFETCH_RETRY_MS = 5000;
 
 const AudioContext = createContext<AudioController | null>(null);
 const AudioStateContext = createContext<AudioState>(INITIAL);
-const AudioNowPlayingContext = createContext<Pick<AudioState, 'book' | 'edition' | 'track' | 'error'> & { readonly chapter: number | null; readonly canSeek: boolean }>({
-  book: INITIAL.book, edition: INITIAL.edition, track: INITIAL.track, error: INITIAL.error, chapter: null, canSeek: true,
+const AudioNowPlayingContext = createContext<Pick<AudioState, 'book' | 'edition' | 'track' | 'error'> & { readonly chapter: number | null; readonly canSeek: boolean; readonly canPlayPause: boolean }>({
+  book: INITIAL.book, edition: INITIAL.edition, track: INITIAL.track, error: INITIAL.error, chapter: null, canSeek: true, canPlayPause: true,
 });
 const AudioElapsedSecondsContext = createContext(0);
 const AudioSpeedContext = createContext<number>(DEFAULT_RATE);
@@ -1141,7 +1141,10 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   const chapter = edition ? chapterNamedAt(edition, track, position * 1000) : null;
   // D333: The seek controls follow the loaded edition's room permissions.
   const canSeek = !joinedParty || !joinedParty.settings.hostOnlyControls || joinedParty.hostId === selfId;
-  const nowPlaying = useMemo(() => ({ book, edition, track, chapter, error, canSeek }), [book, edition, track, chapter, error, canSeek]);
+  const sleeping = isPartySleeping();
+  // D335: Play still wakes this device when its local sleep timer has expired.
+  const canPlayPause = canSeek || sleeping;
+  const nowPlaying = useMemo(() => ({ book, edition, track, chapter, error, canSeek, canPlayPause }), [book, edition, track, chapter, error, canSeek, canPlayPause]);
 
   // Media Session: the lock screen, Control Center, headphones, a watch or a car (D64, D190).
   useMediaSession(controller, state, audioRef, chapter);
@@ -1151,7 +1154,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
 
   return (
     <AudioContext.Provider value={controller}>
-      <AudioTransportPlayingContext.Provider value={joinedParty ? !isPartySleeping() && (intendedPlaying() ?? joinedParty.playing) : state.playing}>
+      <AudioTransportPlayingContext.Provider value={joinedParty ? !sleeping && (intendedPlaying() ?? joinedParty.playing) : state.playing}>
         <AudioSpeedContext.Provider value={joinedParty?.rate ?? state.speed}>
           <AudioNowPlayingContext.Provider value={nowPlaying}>
             <AudioElapsedSecondsContext.Provider value={Math.max(0, Math.floor(position))}>

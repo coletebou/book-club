@@ -414,7 +414,7 @@ test('a host-only room for another audio edition leaves local speed editable', a
 });
 
 for (const surface of ['full player', 'reader sheet'] as const) {
-  test(`${surface} follows host-only seek permissions when the host changes`, async ({ browser }) => {
+  test(`${surface} follows host-only transport permissions when the host changes`, async ({ browser }) => {
     const { club, book } = await clubWithAlice(['Ana'], { audio: 'tiny' });
     const hostContext = await browserAs(browser, club.owner, { serviceWorkers: 'block' });
     const guestContext = await browserAs(browser, club.members.Ana!, { serviceWorkers: 'block', audioOnlyView: surface === 'full player' });
@@ -451,6 +451,15 @@ for (const surface of ['full player', 'reader sheet'] as const) {
       if (await warn.isVisible()) await warn.click();
       await expect(joined).toBeVisible();
 
+      if (surface === 'reader sheet') {
+        const close = player.getByRole('button', { name: 'Close', exact: true });
+        await close.click();
+        await guest.getByTestId('dock-expand').click();
+        await expect(close).toBeFocused();
+      }
+      const play = player.getByTestId(surface === 'full player' ? 'play-pause' : 'sheet-play');
+      await expect(play).toHaveAccessibleName('Play');
+      await expect.soft(play, `${surface} room Play is unavailable to the guest`).toBeDisabled({ timeout: 1500 });
       const next = player.getByRole('button', { name: 'Next chapter', exact: true });
       const previous = player.getByRole('button', { name: 'Previous chapter', exact: true });
       const scrubber = player.getByTestId(surface === 'full player' ? 'scrubber' : 'sheet-scrubber');
@@ -458,16 +467,18 @@ for (const surface of ['full player', 'reader sheet'] as const) {
         next, player.getByRole('button', { name: 'Back 15 seconds', exact: true }),
         player.getByRole('button', { name: 'Forward 30 seconds', exact: true }), scrubber,
       ];
-      const hint = player.getByText('Only the host can move playback for the room.');
+      const hint = player.getByText('Only the host controls playback for the room.');
       await expect(hint).toBeVisible();
       for (const control of seekControls) await expect(control).toBeDisabled();
       await expect(next).toHaveCSS('cursor', 'default');
+      await expect(play).toHaveCSS('cursor', 'default');
       await expect(scrubber).toHaveCSS('cursor', 'default');
       const words = player.getByRole('region', { name: 'Audiobook transcript' });
       const sentence = words.getByRole('button', { name: 'Sample words.', exact: true });
       await words.getByRole('button', { name: 'Show words' }).click();
       await expect(sentence).toBeDisabled();
       if (surface === 'reader sheet') {
+        await expect.soft(guest.getByTestId('footer-play'), 'reader dock Play is unavailable to the guest').toBeDisabled({ timeout: 1500 });
         for (const id of ['dock-scrubber', 'footer-skip-back', 'footer-skip-forward']) {
           await expect(guest.getByTestId(id)).toBeDisabled();
         }
@@ -479,9 +490,14 @@ for (const surface of ['full player', 'reader sheet'] as const) {
       if (surface === 'reader sheet') {
         const other = await uploadBook(club.owner, club.id, 'epub', [aliceEpub()], { title: 'Another book', author: 'Lewis Carroll' });
         await goInApp(guest, `/books/${other.id}/read`);
-        const fallback = guest.getByRole('group', { name: 'Now playing', exact: true }).getByTestId('footer-skip-back');
-        await expect(fallback).toBeDisabled();
-        await expect(fallback).toHaveCSS('cursor', 'default');
+        const fallback = guest.getByRole('group', { name: 'Now playing', exact: true });
+        await expect(fallback.getByTestId('footer-skip-back')).toBeDisabled();
+        await expect(fallback.getByTestId('footer-skip-back')).toHaveCSS('cursor', 'default');
+        await expect.soft(fallback.getByTestId('footer-play'), 'cross-book footer Play is unavailable to the guest').toBeDisabled({ timeout: 1500 });
+        await goInApp(guest, `/clubs/${club.id}`);
+        const miniPlay = guest.getByRole('region', { name: 'Now playing', exact: true }).getByRole('button', { name: 'Play', exact: true });
+        await expect.soft(miniPlay, 'browse mini-player Play is unavailable to the guest').toBeDisabled({ timeout: 1500 });
+        await goInApp(guest, `/books/${other.id}/read`);
       }
       expect((await club.owner.api.post(`${partyPath}/leave`, { data: {} })).ok()).toBe(true);
       if (surface === 'reader sheet') {
@@ -501,6 +517,13 @@ for (const surface of ['full player', 'reader sheet'] as const) {
       expect(seek.ok()).toBe(true);
       expect(await seek.json()).toMatchObject({ track: 2, hostId: club.members.Ana!.id });
       await expect(audio).toHaveAttribute('src', /\/tracks\/2$/);
+      await expect(play).toBeEnabled();
+      const [start] = await Promise.all([
+        guest.waitForResponse((res) => res.url().endsWith(`${partyPath}/control`) && res.request().postDataJSON()?.action === 'play'),
+        play.click(),
+      ]);
+      expect(start.ok()).toBe(true);
+      expect(await start.json()).toMatchObject({ playing: true, hostId: club.members.Ana!.id });
       if (surface === 'reader sheet') {
         await player.getByRole('button', { name: 'Close', exact: true }).click();
         await expect(guest.getByTestId('dock-scrubber')).toBeEnabled();
@@ -554,11 +577,16 @@ test('a sleeping guest can wake locally while the host-only room is paused', asy
     });
     const play = guestSheet.getByTestId('sheet-play');
     await expect(play).toHaveAccessibleName('Play');
+    await expect(play).toBeEnabled();
     let guestControls = 0;
     guest.on('request', (request) => {
       if (request.method() === 'POST' && request.url().endsWith(`${partyPath}/control`)) guestControls++;
     });
-    await play.click();
+    await play.focus();
+    await play.press('Space');
+    await expect.soft(play, 'room Play is unavailable after the local hold clears').toBeDisabled({ timeout: 1500 });
+    await expect(play).toBeFocused();
+    await play.press('Space');
     const refusal = guestSheet.getByText('Only the host controls this party.');
     await expect(refusal).toHaveCount(0);
     const response = await club.owner.api.get(partyPath);
@@ -569,6 +597,8 @@ test('a sleeping guest can wake locally while the host-only room is paused', asy
     await expect(guestAudio).toHaveAttribute('data-plays-before-host', '0');
     await hostSheet.getByTestId('sheet-play').click();
     await expect.poll(() => guestAudio.evaluate((el: HTMLAudioElement) => !el.paused && el.currentTime > 0.15)).toBe(true);
+    await expect(play).toHaveAccessibleName('Pause');
+    await expect.soft(play, 'room Pause is unavailable while the guest follows playback').toBeDisabled({ timeout: 1500 });
     expect(guestControls).toBe(0);
   } finally {
     await Promise.all([hostContext.close(), guestContext.close(), club.owner.api.dispose(), club.members.Ana!.api.dispose()]);
