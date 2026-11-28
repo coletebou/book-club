@@ -7903,3 +7903,14 @@ preview in view.
 
 **Rejected.** Looking up the next audio file misses chapters inside a single recording. Adding
 another button repeats a control the player already has.
+
+## D322. Keep a browser quiet after timed sleep during shared listening
+
+A timed browser sleep pauses only the listener who set it. The player holds this member’s audio
+through shared clock updates and keeps their membership. When the party is still playing, the
+listener’s next Play releases the hold and catches up locally. This hold belongs to the active
+account and party instance. The existing shared clock check consumes the deadline even while
+audio is paused, before a shared seek or playback start can bring that listener back.
+
+**Rejected.** Pausing the element alone lets the next shared update start it again. Sending a
+shared Pause stops the other listeners. Leaving the party would change membership without a tap.

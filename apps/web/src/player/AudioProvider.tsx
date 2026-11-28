@@ -203,6 +203,14 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   const controlTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const syncRef = useRef(new PartyAudioSync());
   const holds = useRef(0);
+  const sleepingParty = useRef<{ party: PartyState; userId: string | undefined } | null>(null);
+  const isPartySleeping = useCallback(() => {
+    const asleep = sleepingParty.current;
+    const current = partyRef.current;
+    return !!asleep && !!current && asleep.userId === selfId && asleep.party.bookId === current.bookId &&
+      asleep.party.editionId === current.editionId && asleep.party.partyId === current.partyId;
+  }, [selfId]);
+  const locallyHeld = useCallback(() => holds.current > 0 || isPartySleeping(), [isPartySleeping]);
   /** Set when a hold paused a playing solo player: the edition to resume once every hold ends. */
   const resumeAfterHold = useRef<string | null>(null);
   const pendingSeek = useRef<number | null>(null);
@@ -254,6 +262,24 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const patch = useCallback((p: Partial<AudioState>) => setState((s) => ({ ...s, ...p })), []);
+
+  const expirePartySleep = useCallback(() => {
+    const party = partyRef.current;
+    const s = stateRef.current;
+    if (native || !party || s.sleepUntil === null || Date.now() < s.sleepUntil) return;
+    // D322: Keep the shared clock running and hold this browser until deliberate Play.
+    sleepingParty.current = { party, userId: selfId };
+    autoplayNext.current = false;
+    stateRef.current = { ...s, sleepUntil: null };
+    patch({ sleepUntil: null });
+    audioRef.current?.pause();
+  }, [native, selfId, patch]);
+
+  const syncParty = useCallback((party: PartyState, audio: LocalAudioController) => {
+    // A paused element gives no timeupdates. Check its deadline before any shared seek or Play.
+    expirePartySleep();
+    syncRef.current.apply(party, audio, (event) => diagnosticsRef.current?.record(event), statusAt.current);
+  }, [expirePartySleep]);
 
   const currentLocator = useCallback((): AudioLocator | null => {
     const a = audioRef.current;
@@ -369,7 +395,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     // The place is this track's from now on, before React renders it: a play started in this same
     // tap (D194) counts what is heard from here, not from the track before.
     stateRef.current = { ...stateRef.current, track: index, position: seconds };
-    autoplayNext.current = autoplay && holds.current === 0;
+    autoplayNext.current = autoplay && !locallyHeld();
     if (!a.src.endsWith(track.url) || (!native && a.error)) {
       setAudioSource(a, track.url, autoplayNext.current, handoffQueue);
       a.load();
@@ -383,7 +409,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       if (autoplayNext.current) startNow(a);
     }
     patch({ track: index, position: seconds, duration: track.durationMs / 1000, error: null });
-  }, [native, patch, startNow]);
+  }, [native, patch, startNow, locallyHeld]);
 
   // Element events.
   useEffect(() => {
@@ -465,9 +491,13 @@ export function AudioProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (expired) {
+        if (partyRef.current) {
+          expirePartySleep();
+          return;
+        }
         // The final browser update leaves the deadline for `ended` to consume (D289).
-        if (!partyRef.current && !seekStartedPaused && (a.ended || a.currentTime >= a.duration)) return;
-        if (!partyRef.current) resumeAfterHold.current = null;
+        if (!seekStartedPaused && (a.ended || a.currentTime >= a.duration)) return;
+        resumeAfterHold.current = null;
         a.pause();
         patch({ sleepUntil: null });
       }
@@ -475,7 +505,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     const onPlay = () => {
       seekStartedPaused = false;
       // A native Play already in flight (or hardware play) must not defeat a local hold.
-      if (holds.current > 0) {
+      if (locallyHeld()) {
         autoplayNext.current = false;
         a.pause();
         patch({ playing: false, buffering: false });
@@ -545,7 +575,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     const onWaiting = () => patch({ buffering: true });
     const trackError = 'This track could not be played.';
     const onPlaying = () => {
-      if (holds.current > 0 && !a.paused) onPlay();
+      if (locallyHeld() && !a.paused) onPlay();
       else {
         const playing = !a.paused;
         const error = playing && stateRef.current.error === trackError ? null : stateRef.current.error;
@@ -604,7 +634,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       a.removeEventListener('error', onError);
       a.removeEventListener('ratechange', onRate);
     };
-  }, [patch, report, announce, loadTrack, currentLocator, prefetch, native, selfId]);
+  }, [patch, report, announce, loadTrack, currentLocator, prefetch, native, selfId, locallyHeld, expirePartySleep]);
 
   // Progress when the app goes to the background or closes.
   useEffect(() => {
@@ -673,6 +703,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
           return;
         }
         if (s.edition) void report({ restart: null });
+        sleepingParty.current = null;
         beforeLook.current = null;
         if (options.play && a()?.paused) clearExpiredBrowserSleep();
         const emptyNativeSource = native && !s.edition && !a()?.src;
@@ -725,7 +756,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       },
       async play() {
         const el = a();
-        if (!el || holds.current > 0) return;
+        if (!el || locallyHeld()) return;
         if (el.paused) clearExpiredBrowserSleep(); // An explicit Play starts again after sleep (D291).
         // An uncached chapter can fail while offline. Reload at the selected place within
         // the same Play tap so the browser still allows playback (D285).
@@ -810,7 +841,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
         patch({ rate: playable, speed });
       },
       get held() {
-        return holds.current > 0;
+        return locallyHeld();
       },
       hold(options = {}) {
         const el = a();
@@ -831,7 +862,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
           resumeAfterHold.current = null;
           const p = partyRef.current;
           // In a party the shared clock decides: seek to where everyone is now, playing or not.
-          if (p) syncRef.current.apply(p, ctl, (event) => diagnosticsRef.current?.record(event), statusAt.current);
+          if (p) syncParty(p, ctl);
           else if (resume && resume === stateRef.current.edition?.id && !clearExpiredBrowserSleep()) void ctl.play();
         };
       },
@@ -842,6 +873,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       },
       stop() {
         void report({ restart: null });
+        sleepingParty.current = null;
         const el = a();
         el?.pause();
         if (el) {
@@ -948,14 +980,35 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     };
     partyCommandRef.current = sendShared;
     const shared = partyTransport(ctl, () => partyRef.current, sendShared, intendedPlaying);
-    return { ...ctl, ...shared, get state() { return stateRef.current; }, get element() { return audioRef.current; }, get held() { return holds.current > 0; }, get inParty() { return !!partyRef.current; }, local: ctl };
-  }, [patch, report, loadTrack, currentLocator, qc, selfId, intendedPlaying, savePausedPlace, native]);
+    const wakeFromSleep = () => {
+      expirePartySleep();
+      const p = partyRef.current;
+      if (!p || !isPartySleeping()) return null;
+      sleepingParty.current = null;
+      patch({});
+      if (!p.playing) return shared.play();
+      syncParty(p, ctl);
+      return Promise.resolve();
+    };
+    return {
+      ...ctl, ...shared,
+      async play() { await (wakeFromSleep() ?? shared.play()); },
+      pause() { if (!isPartySleeping()) shared.pause(); },
+      toggle() { if (!wakeFromSleep()) shared.toggle(); },
+      get state() { return stateRef.current; },
+      get element() { return audioRef.current; },
+      get held() { return locallyHeld(); },
+      get inParty() { return !!partyRef.current; },
+      local: ctl,
+    };
+  }, [patch, report, loadTrack, currentLocator, qc, selfId, intendedPlaying, savePausedPlace, native, locallyHeld, isPartySleeping, expirePartySleep, syncParty]);
 
   // Diagnostics exist only during this participation, with no durable device id or offline outbox.
   const partyBookId = joinedParty?.bookId;
   const partyEditionId = joinedParty?.editionId;
   const partyInstanceId = joinedParty?.partyId;
   useEffect(() => {
+    if (!isPartySleeping()) sleepingParty.current = null;
     if (!partyBookId || !partyEditionId || !selfId) return;
     const generation = ++partyGeneration.current;
     const queue = queuedControls.current;
@@ -987,7 +1040,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       // The party's speed was the party's: back to your own for this book (D195).
       controller.local.setRate(chosenRate.current, { temporary: true });
     };
-  }, [partyBookId, partyEditionId, partyInstanceId, selfId, native, controller]);
+  }, [partyBookId, partyEditionId, partyInstanceId, selfId, native, controller, isPartySleeping]);
 
   // The iOS app's playback errors while no party is (D219); a party's own log has them otherwise.
   const reportingBookId = state.book?.id;
@@ -1018,8 +1071,8 @@ export function AudioProvider({ children }: { children: ReactNode }) {
 
   const syncNow = useCallback(() => {
     const p = partyRef.current;
-    if (p) syncRef.current.apply(p, controller.local, (event) => diagnosticsRef.current?.record(event), statusAt.current);
-  }, [controller]);
+    if (p) syncParty(p, controller.local);
+  }, [controller, syncParty]);
   useEffect(() => {
     if (!partyBookId) return;
     syncNow(); // Shared controls apply as soon as state arrives, not up to a second later.
@@ -1056,7 +1109,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
 
   return (
     <AudioContext.Provider value={controller}>
-      <AudioTransportPlayingContext.Provider value={joinedParty ? (intendedPlaying() ?? joinedParty.playing) : state.playing}>
+      <AudioTransportPlayingContext.Provider value={joinedParty ? !isPartySleeping() && (intendedPlaying() ?? joinedParty.playing) : state.playing}>
         <AudioSpeedContext.Provider value={state.speed}>
           <AudioStateContext.Provider value={state}>{children}</AudioStateContext.Provider>
         </AudioSpeedContext.Provider>
