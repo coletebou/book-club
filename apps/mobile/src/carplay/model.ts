@@ -11,13 +11,20 @@ import { type AudioPlace } from '../audio/BackgroundProgress';
  * - A book plays in the car once its audiobook has been opened on this phone: its tracks (URLs and
  *   the titles the player's own list shows) are kept on the device from the page's queue
  *   (`keptQueues.ts`). Nothing is fetched to find a book's tracks.
- * - Chapter titles are the track titles the page already gives the lock screen and its own list;
- *   no notes, chat or other members' places ever reach the car.
+ * - Chapter titles and offsets come from the page's player (D324). The car lists embedded markers
+ *   when supplied and uses track titles for other books. Notes, chat and other members' places stay
+ *   outside this model.
  * - Now Playing's own buttons, an action sheet and the voice screen (D232) are part of the model
  *   too: native draws whichever it is given and sends each tap back, so what a button is and does
  *   is decided here, and ships over the air. The car's screen still never shows a book's words, a
  *   note or a message (Apple's CarPlay rules for an audio app, and D221's own).
  */
+
+export interface CarChapter {
+  readonly track: number;
+  readonly ms: number;
+  readonly title: string;
+}
 
 /** One book's audiobook as the page last gave it to native (its queue), kept on the device. */
 export interface KeptQueue {
@@ -28,6 +35,7 @@ export interface KeptQueue {
   readonly author: string;
   readonly artworkUrl: string | null;
   readonly tracks: readonly { readonly url: string; readonly title: string }[];
+  readonly chapters?: readonly CarChapter[];
   readonly bookmark?: { readonly trackUrl: string; readonly ms: number };
   /** When the page last sent it (ms since the epoch): the newest few are kept. */
   readonly at: number;
@@ -38,6 +46,7 @@ export interface CarNowPlaying {
   readonly bookId: string;
   readonly track: number;
   readonly playing: boolean;
+  readonly positionMs?: number;
 }
 
 export interface CarRow {
@@ -115,11 +124,39 @@ export function bookmarkPlace(queue: KeptQueue): AudioPlace | null {
   return track < 0 ? null : { kind: 'audio', track, ms: mark.ms };
 }
 
+/** A bad optional chapter list falls back to the file rows without discarding the playable queue. */
+export function parseCarChapters(value: unknown, trackCount: number): readonly CarChapter[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const chapters: CarChapter[] = [];
+  for (const item of value) {
+    const track: unknown = item?.track;
+    const ms: unknown = item?.ms;
+    const title: unknown = item?.title;
+    if (typeof track !== 'number' || !Number.isInteger(track) || track < 0 || track >= trackCount
+      || typeof ms !== 'number' || !Number.isSafeInteger(ms) || ms < 0 || typeof title !== 'string' || !title.trim()) return undefined;
+    const previous = chapters[chapters.length - 1];
+    if (previous && (track < previous.track || (track === previous.track && ms <= previous.ms))) return undefined;
+    chapters.push({ track, ms, title });
+  }
+  return chapters;
+}
+
+export function chapterAtPlace(queue: KeptQueue, track: number, ms: number): CarChapter | undefined {
+  const chapters = queue.chapters;
+  if (!chapters) return undefined;
+  for (let i = chapters.length - 1; i >= 0; i--) {
+    const chapter = chapters[i]!;
+    if (chapter.track < track) break;
+    if (chapter.track === track && chapter.ms <= ms) return chapter;
+  }
+  return undefined;
+}
+
 export type CarCommand =
   | { readonly kind: 'continue' }
   | { readonly kind: 'book'; readonly bookId: string }
   | { readonly kind: 'bookmark'; readonly bookId: string }
-  | { readonly kind: 'chapter'; readonly bookId: string; readonly track: number }
+  | { readonly kind: 'chapter'; readonly bookId: string; readonly track: number; readonly ms?: number }
   /** One of Now Playing's buttons, or a sheet's choice (D232): the id the model gave it. */
   | { readonly kind: 'control'; readonly id: string }
   /** The voice screen (D232): shown, ended by its bar button, gone by the car's own doing, or not on this iOS. */
@@ -137,6 +174,10 @@ export function parseCarCommand(id: unknown): CarCommand | null {
   if (bookmark) return { kind: 'bookmark', bookId: bookmark[1]! };
   const chapter = /^chapter:([A-Za-z0-9_-]{1,64}):(\d{1,5})$/.exec(id);
   if (chapter) return { kind: 'chapter', bookId: chapter[1]!, track: Number(chapter[2]) };
+  const marker = /^chapter-at:([A-Za-z0-9_-]{1,64}):(\d{1,5}):(\d{1,16})$/.exec(id);
+  if (marker && Number.isSafeInteger(Number(marker[3]))) {
+    return { kind: 'chapter', bookId: marker[1]!, track: Number(marker[2]), ms: Number(marker[3]) };
+  }
   const control = /^control:([A-Za-z0-9_.:-]{1,64})$/.exec(id);
   if (control) return { kind: 'control', id: control[1]! };
   const voice = /^voice:(shown|cancel|closed|unavailable)$/.exec(id);
@@ -175,13 +216,14 @@ export function carPlayModel(input: {
   const newest = [...queues.values()].sort((a, b) => b.at - a.at)[0] ?? null;
   const continueBook = np ? queues.get(np.bookId)! : newest;
   const snap = (id: string) => books.find((b) => b.bookId === id);
+  const currentChapter = np && continueBook ? chapterAtPlace(continueBook, np.track, np.positionMs ?? 0) : undefined;
 
   const continueRow: CarRow | null = continueBook
     ? {
         // Use the displayed book's command even if the active book changes before the tap (D221).
         id: bookId(continueBook.bookId),
         title: snap(continueBook.bookId)?.title ?? continueBook.title,
-        detail: (np && np.bookId === continueBook.bookId ? continueBook.tracks[np.track]?.title : undefined) ?? snap(continueBook.bookId)?.label ?? null,
+        detail: currentChapter?.title ?? (np ? continueBook.tracks[np.track]?.title : undefined) ?? snap(continueBook.bookId)?.label ?? null,
         coverBookId: continueBook.bookId,
         playing: !!np && np.playing && np.bookId === continueBook.bookId,
       }
@@ -202,15 +244,18 @@ export function carPlayModel(input: {
 
   const chaptersFor = (queue: KeptQueue | null | undefined): CarPlayModel['chapters'] => {
     if (!queue) return null;
-    const rows = queue.tracks.map((t, i): CarRow => ({
-      id: chapterId(queue.bookId, i),
-      title: t.title,
+    const markers = queue.chapters?.length ? queue.chapters : undefined;
+    const entries = markers ?? queue.tracks.map((t, track) => ({ track, ms: 0, title: t.title }));
+    const rows = entries.map(({ track, ms, title }): CarRow => ({
+      id: markers ? `chapter-at:${queue.bookId}:${track}:${ms}` : chapterId(queue.bookId, track),
+      title,
       detail: null,
       coverBookId: null,
-      playing: !!np && np.playing && np.bookId === queue.bookId && np.track === i,
+      playing: !!np && np.playing && np.bookId === queue.bookId && np.track === track && (!markers || currentChapter?.ms === ms),
     }));
     const mark = bookmarkPlace(queue);
-    if (mark) rows.unshift({ id: `bookmark:${queue.bookId}`, title: 'Bookmark', detail: queue.tracks[mark.track]!.title, coverBookId: null, playing: false });
+    if (mark) rows.unshift({ id: `bookmark:${queue.bookId}`, title: 'Bookmark',
+      detail: chapterAtPlace(queue, mark.track, mark.ms)?.title ?? queue.tracks[mark.track]!.title, coverBookId: null, playing: false });
     return { bookId: queue.bookId, title: snap(queue.bookId)?.title ?? queue.title, rows };
   };
 

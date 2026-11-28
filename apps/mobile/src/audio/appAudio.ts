@@ -6,6 +6,7 @@ import { CarPlayDriver, type ServerPlace } from '../carplay/CarPlayDriver';
 import { carControl, carControlsForCal } from '../carplay/carActions';
 import { CarCal, requestCarCal, requestCarCalAvailability } from '../carplay/CarCal';
 import { KeptQueues } from '../carplay/keptQueues';
+import { parseCarChapters } from '../carplay/model';
 import { reactionFile } from '../carplay/reactionFile';
 import { ReactionOutbox } from '../carplay/reactionOutbox';
 import { playSpokenFile, sweepSpokenFiles } from '../carplay/spokenFile';
@@ -63,7 +64,8 @@ export const engine: NativeAudioEngine = new NativeAudioEngine((json) => page?.(
   },
   onPagePlayback: () => car?.cancelPending(),
   // Each audiobook opened on the phone, for the car to play later (D221).
-  onQueue: (queue, metadata) =>
+  onQueue: (queue, metadata) => {
+    const chapters = parseCarChapters(queue.chapters, queue.tracks.length);
     queues.keep({
       bookId: queue.bookId,
       editionId: queue.editionId,
@@ -72,8 +74,10 @@ export const engine: NativeAudioEngine = new NativeAudioEngine((json) => page?.(
       author: metadata?.artist ?? '',
       artworkUrl: metadata?.artworkUrl ?? null,
       tracks: queue.tracks.map((t) => ({ url: t.url, title: t.title })),
+      ...(chapters && { chapters }),
       at: Date.now(),
-    }),
+    });
+  },
 });
 
 /** Your own place in a book, as the server has it: null when never started, undefined when it could not be asked. */

@@ -1,5 +1,5 @@
 import { type AudioPlace, type ProgressTarget } from '../audio/BackgroundProgress';
-import { type KeptQueue, bookmarkPlace } from './model';
+import { type CarChapter, type KeptQueue, bookmarkPlace, parseCarChapters } from './model';
 
 export type BookmarkTarget = ProgressTarget & { readonly locator: AudioPlace; readonly trackUrl: string };
 
@@ -35,7 +35,11 @@ export function parseKeptQueues(json: string | null): KeptQueue[] {
   } catch {
     return [];
   }
-  return Array.isArray(value) ? value.filter(isKeptQueue).slice(0, KEPT_QUEUES_MAX) : [];
+  if (!Array.isArray(value)) return [];
+  return value.filter(isKeptQueue).slice(0, KEPT_QUEUES_MAX).map(({ chapters, ...queue }) => {
+    const markers = parseCarChapters(chapters, queue.tracks.length);
+    return markers ? { ...queue, chapters: markers } : queue;
+  });
 }
 
 function isKeptQueue(v: unknown): v is KeptQueue {
@@ -169,5 +173,11 @@ export class KeptQueues {
 
 function sameQueue(a: KeptQueue, b: KeptQueue): boolean {
   return a.editionId === b.editionId && a.userId === b.userId && a.title === b.title && a.author === b.author && a.artworkUrl === b.artworkUrl
-    && a.tracks.length === b.tracks.length && a.tracks.every((t, i) => t.url === b.tracks[i]!.url && t.title === b.tracks[i]!.title);
+    && a.tracks.length === b.tracks.length && a.tracks.every((t, i) => t.url === b.tracks[i]!.url && t.title === b.tracks[i]!.title)
+    && sameChapters(a.chapters, b.chapters);
+}
+
+function sameChapters(a: readonly CarChapter[] = [], b: readonly CarChapter[] = []): boolean {
+  return a.length === b.length && a.every((chapter, i) =>
+    chapter.track === b[i]!.track && chapter.ms === b[i]!.ms && chapter.title === b[i]!.title);
 }
