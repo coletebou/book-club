@@ -304,7 +304,8 @@ export class CarPlayDriver {
     this.chaptersOf = queue.bookId;
     const started = await this.deps.engine.playFromCar(
       // The car's queue always goes on to the next track, independently of a party on the phone.
-      { bookId: queue.bookId, editionId: queue.editionId, userId: queue.userId, advance: true, tracks: queue.tracks },
+      { bookId: queue.bookId, editionId: queue.editionId, userId: queue.userId, advance: true, tracks: queue.tracks,
+        ...(queue.chapters && { chapters: queue.chapters }) },
       { title: queue.tracks[track]?.title ?? queue.title, artist: queue.author, albumTitle: queue.title, artworkUrl: queue.artworkUrl ?? undefined },
       track,
       ms,
