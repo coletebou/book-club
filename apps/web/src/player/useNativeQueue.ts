@@ -1,10 +1,14 @@
 import { type RefObject, useEffect } from 'react';
 import type { BookDetail, Edition } from '@bookclub/shared';
 import { type NativeQueue, sendNativeQueue } from './native-bridge';
-import { trackLabel } from './tracks';
+import { listEntries, trackLabel } from './tracks';
 import type { AudioState } from './AudioProvider';
 
 export function nativeQueue(book: BookDetail, edition: Edition, userId: string | undefined, inParty: boolean, sleepAtTrackEnd: boolean): NativeQueue {
+  // CarPlay follows the player's embedded markers. File-only editions use their track rows (D324).
+  const chapters = edition.units.length > edition.tracks.length
+    ? listEntries(edition, book.chapters).map(({ track, ms, title }) => ({ track, ms: Math.round(ms), title }))
+    : undefined;
   return {
     bookId: book.id,
     editionId: edition.id,
@@ -15,6 +19,7 @@ export function nativeQueue(book: BookDetail, edition: Edition, userId: string |
     acceptsHandoff: true,
     acceptsSelectedRate: true,
     tracks: edition.tracks.map((tr) => ({ url: new URL(tr.url, location.href).href, title: trackLabel(edition, book.chapters, tr.index) ?? book.title })),
+    ...(chapters && { chapters }),
   };
 }
 
