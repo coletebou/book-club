@@ -8019,3 +8019,24 @@ party ends. Rooms with shared controls keep their client-led handoff.
 
 **Rejected.** Allowing guest end commands in host-only rooms adds a guest control exception.
 Depending solely on the host’s player stalls at the boundary when the host’s audio is held.
+
+## D328. Keep a raw transcript on the same page between phrases
+
+A raw audiobook transcript uses the current phrase’s start and end times for its active marker.
+Between phrases in one transcript window, or after its final phrase, it clears the marker
+while keeping the page and last phrase’s dimensions. The existing narration clock wakes at
+the phrase end. The next phrase resumes highlighting when its time begins. The five-minute
+window rollover still follows D250. Aligned print follows the last sentence started (D184).
+
+**Rejected.** Marking the last raw phrase during a narration gap makes past words look current.
+Using the active marker to choose the page would jump to the first page as soon as it clears.
+
+## D330. Follow speech through a quiet transcript window boundary
+
+When the narrator reaches the next five-minute window during playback, retain the previous
+page until the first phrase begins if the adjacent window is ready. Reuse the existing narration
+clock to change pages at speech onset. An explicit seek, browse or shell handoff shows the
+selected window right away. A loading or failed window still shows its own status and retry (D250).
+
+**Rejected.** Replacing the page at the counter boundary can make the words turn ahead of the
+narrator. Fetching the previous transcript again would add work when the page was already visible.
