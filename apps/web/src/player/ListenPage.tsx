@@ -41,7 +41,7 @@ import { audioLocatorOf, chapterAt, chapterNamedAt, chaptersInTrack, trackName, 
 import { ListeningChapterList, UpcomingChapter } from './ListeningChapterList';
 import { PassingReactions, isStandaloneReaction } from './PassingReactions';
 import { startPosition, tOf, translatePlace } from '../reader/position';
-import { useAudio, useAudioState } from './AudioProvider';
+import { useAudio, useAudioNowPlaying, useAudioState } from './AudioProvider';
 import { followAlongChanged } from './follow-along';
 import { ListeningNote, ListeningReactions } from './ListeningActions';
 import { ReadAlongPanel } from './ReadAlong';
@@ -81,6 +81,7 @@ export default function ListenPage() {
   // same button, same badge, same ChatSheet — never dropped, just moved where there is room.
   const narrowPlayer = useNarrow(NARROW_PLAYER_PX);
   const audio = useAudio();
+  const { canSeek } = useAudioNowPlaying();
   const state = useAudioState();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -340,6 +341,7 @@ export default function ListenPage() {
   }
   const b = book.data;
   const loaded = state.edition?.id === edition.id;
+  const canSeekHere = loaded && canSeek;
   const track = edition.tracks[loaded ? state.track : 0];
   const here: AudioLocator = { kind: 'audio', track: loaded ? state.track : 0, ms: Math.round((loaded ? state.position : 0) * 1000) };
   const t = tOf(edition, here);
@@ -473,7 +475,7 @@ export default function ListenPage() {
             value={Math.floor(loaded ? state.position : 0)}
             // Until this audiobook is in the player, a scrub has nothing of its own to move: it would
             // be undone by the place the player opens at, or move another book's audio still playing.
-            disabled={!loaded}
+            disabled={!canSeekHere}
             onChange={(e) => audio.seek(Number(e.target.value))}
             aria-label="Position in this track"
             aria-valuetext={`${formatDuration(here.ms)} of ${formatDuration(duration * 1000)}`}
@@ -502,15 +504,15 @@ export default function ListenPage() {
         <div className="transport" role="group" aria-label="Playback">
           {/* Until this audiobook is in the player, none of these has anything of its own to move
               (as the scrubber above): they would move another book's audio still in the player. */}
-          <button type="button" className="icon-btn" aria-label="Previous chapter" onClick={() => goTo(prevStop)} disabled={!loaded || !prevStop || atBookStart(stops, here)} data-testid="prev-track">
+          <button type="button" className="icon-btn" aria-label="Previous chapter" onClick={() => goTo(prevStop)} disabled={!canSeekHere || !prevStop || atBookStart(stops, here)} data-testid="prev-track">
             <Icon name="prev" />
           </button>
-          <button type="button" className="icon-btn transport-skip" aria-label={`Back ${SKIP_BACK_SECONDS} seconds`} onClick={() => audio.seekBy(-SKIP_BACK_SECONDS)} disabled={!loaded} data-testid="skip-back">
+          <button type="button" className="icon-btn transport-skip" aria-label={`Back ${SKIP_BACK_SECONDS} seconds`} onClick={() => audio.seekBy(-SKIP_BACK_SECONDS)} disabled={!canSeekHere} data-testid="skip-back">
             <Icon name="back15" />
             <span className="skip-num">{SKIP_BACK_SECONDS}</span>
           </button>
           <PlayPauseButton loaded={loaded} />
-          <button type="button" className="icon-btn transport-skip" aria-label={`Forward ${SKIP_FORWARD_SECONDS} seconds`} onClick={() => audio.seekBy(SKIP_FORWARD_SECONDS)} disabled={!loaded} data-testid="skip-forward">
+          <button type="button" className="icon-btn transport-skip" aria-label={`Forward ${SKIP_FORWARD_SECONDS} seconds`} onClick={() => audio.seekBy(SKIP_FORWARD_SECONDS)} disabled={!canSeekHere} data-testid="skip-forward">
             <Icon name="fwd30" />
             <span className="skip-num">{SKIP_FORWARD_SECONDS}</span>
           </button>
@@ -520,12 +522,13 @@ export default function ListenPage() {
             aria-label="Next chapter"
             aria-describedby={upcomingTitle ? upcomingId : undefined}
             onClick={() => goTo(nextStop)}
-            disabled={!loaded || !nextStop}
+            disabled={!canSeekHere || !nextStop}
             data-testid="next-track"
           >
             <Icon name="next" />
           </button>
         </div>
+        {loaded && !canSeek ? <p className="small muted">Only the host can move playback for the room.</p> : null}
         <UpcomingChapter id={upcomingId} title={upcomingTitle} />
 
         <div className="listen-tools">
@@ -581,7 +584,7 @@ export default function ListenPage() {
           track={here.track}
           ms={here.ms}
           // D317: The words can load before this book owns the shared audio element.
-          onSeek={loaded ? audio.seek : undefined}
+          onSeek={canSeekHere ? audio.seek : undefined}
           onOpenBook={loaded && text ? showText : undefined}
         />
 
