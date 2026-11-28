@@ -7837,6 +7837,20 @@ cold Home. Deferring the entire bar would put the club’s live progress behind 
 gzip bytes across the same five scripts. Six paired runs kept the first title tap within one
 millisecond of the prior median. Tests exercise the compact summary and the interactive version.
 
+## D305. Store the displayed EPUB pagination percentage
+
+**Decision.** Keep the reader's in-progress pagination state as the rounded percentage it
+displays. The counter still measures every section and stores its completed exact result (D50,
+D269). The existing status text and accessibility announcement follow the same percentage.
+
+**Rejected.** Storing a new progress object for every section caused the whole reader to commit
+on updates that showed the same percentage. Reducing the actual measurements would lose exact
+page numbers.
+
+**Consequences.** Long books still display progress, exact page numbers, and the same cached
+reopen. For the synthetic 368-section book, commits with an unchanged label fell from 271 to
+five in Chromium and from 277 to 15 in Linux WebKit.
+
 ## D306. Show audiobook playback failures while browsing
 
 The floating mini-player announces the active player's error alongside the book and chapter.

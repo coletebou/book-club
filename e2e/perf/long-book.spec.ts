@@ -16,6 +16,13 @@ const BOOK = process.env.WAR_AND_PEACE ?? path.resolve(import.meta.dirname, '../
 const synthetic = process.env.BOOKCLUB_SYNTHETIC_EPUB === '1';
 
 async function openAndTime(page: Page, url: string) {
+  await page.addInitScript(() => {
+    if (Reflect.has(window, '__perfPageCountCommit')) return;
+    const labels: string[] = [];
+    Reflect.set(window, '__perfPageCountLabels', labels);
+    Reflect.set(window, '__perfPageCountCommit', (label: string) => labels.push(label));
+  });
+
   const started = Date.now();
   await page.goto(url);
   const reader = page.getByTestId('reader');
@@ -33,7 +40,16 @@ async function openAndTime(page: Page, url: string) {
   await expect(page.getByTestId('page-number')).toHaveAttribute('data-ready', 'true', { timeout: 600_000 });
   const numbers = Date.now() - started;
   const label = await page.getByTestId('page-number').textContent();
-  return { firstPage, pageTurn, numbers, label };
+  const countUpdates = await page.evaluate(() => {
+    const labels = Reflect.get(window, '__perfPageCountLabels') as string[] | undefined;
+    if (!labels?.length) return null;
+    return {
+      commits: labels.length,
+      displayedValues: new Set(labels).size,
+      repeated: labels.filter((value, index) => value === labels[index - 1]).length,
+    };
+  });
+  return { firstPage, pageTurn, numbers, label, countUpdates };
 }
 
 test(`${synthetic ? 'A synthetic long EPUB' : 'War and Peace'} opens at a saved place`, async ({ browser }, info) => {
@@ -62,6 +78,10 @@ test(`${synthetic ? 'A synthetic long EPUB' : 'War and Peace'} opens at a saved 
   const url = `/books/${book.id}/read?edition=${epub.id}`;
   const first = await openAndTime(page, url);
   expect(Number(await page.getByTestId('reader').getAttribute('data-section'))).toBe(target);
+  if (process.env.BOOKCLUB_EPUB_COUNT_COMMITS === '1') {
+    expect(first.countUpdates, 'an instrumented build must report EPUB reader commits').not.toBeNull();
+    expect(first.countUpdates?.repeated).toBeLessThanOrEqual(25);
+  }
   const second = await openAndTime(page, url);
   // On a phone's network (Chromium can emulate one): 150 ms round trips, 9 Mbit/s down, on a
   // device that has not counted this book's pages yet (a fresh context).

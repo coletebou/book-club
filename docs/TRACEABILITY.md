@@ -783,3 +783,9 @@ together; an optional Live Activity and iOS widgets.
 | ID | Requirement | Code | Verification |
 |---|---|---|---|
 | PERF19 | Live presence updates member places without re-rendering the whole library route | `apps/web/src/pages/LibraryPage.tsx`, `apps/web/src/lib/realtime.ts` | `e2e/perf/audio-renders.spec.ts` measures commits and checks the listener's moving marker. `realtime.test.ts` checks immutable snapshots and `e2e/tests/presence.spec.ts` checks live and saved places. |
+
+## EPUB pagination progress rendering (D305)
+
+| ID | Requirement | Code | Verification |
+|---|---|---|---|
+| PERF24 | Repeated pagination updates with the same displayed percentage avoid a reader render | `apps/web/src/reader/EpubReader.tsx` | `e2e/perf/long-book.spec.ts` records reader commits while the displayed count progresses and verifies page turns and exact counting |
