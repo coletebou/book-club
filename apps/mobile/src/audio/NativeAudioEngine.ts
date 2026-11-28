@@ -4,6 +4,7 @@ import {
   LoadSequencer, MEDIA_TICKET_HEADER, PARTIAL_SUFFIX, SNIFF_BYTES, bytesFromBase64, findOfflineCopy, id3TagLength, isCacheableDownload, nativeRate, offlineBaseName,
   offlineFileName, reportableErrorCode, reportableErrorDomain, sniffAfterId3, sniffAudioExtension, type NativeAudioDiagnostic,
 } from '@bookclub/shared';
+import { chapterAtPlace, parseCarChapters, type CarChapter } from '../carplay/model';
 import { BackgroundProgress, type AudioPlace, type BackgroundProgressDeps, type KeptPlace } from './BackgroundProgress';
 import { type MediaTickets } from './mediaTicket';
 
@@ -165,8 +166,8 @@ export interface Queue {
   /** This page can receive acknowledgements of explicit speed selections. */
   readonly acceptsSelectedRate?: boolean;
   readonly tracks: readonly { readonly url: string; readonly title: string }[];
-  /** Optional WebView chapter metadata, validated when the car queue is kept. */
-  readonly chapters?: unknown;
+  /** Embedded chapter metadata (D324), from a validated page message or kept car queue. */
+  readonly chapters?: readonly CarChapter[];
 }
 
 /** The lock screen's skips, as the player's own buttons (SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS). */
@@ -304,9 +305,12 @@ export class NativeAudioEngine {
     return this.car;
   }
 
-  /** A row for the book already playing can reopen Now Playing without loading a new track. */
-  isPlayingCarBook(queue: Pick<Queue, 'bookId' | 'editionId' | 'userId' | 'tracks'>): boolean {
-    return this.playingCarPlace(queue) !== null;
+  /** A row for the book or chapter already playing can reopen Now Playing without a new load. */
+  isPlayingCarBook(queue: Pick<Queue, 'bookId' | 'editionId' | 'userId' | 'tracks' | 'chapters'>, chapter?: { track: number; ms?: number }): boolean {
+    const here = this.playingCarPlace(queue);
+    if (!here || !chapter) return here !== null;
+    return here.locator.track === chapter.track
+      && (chapter.ms === undefined || chapterAtPlace(queue, chapter.track, here.locator.ms)?.ms === chapter.ms);
   }
 
   private playingCarPlace(queue: Pick<Queue, 'bookId' | 'editionId' | 'userId' | 'tracks'>): LiveAudioPlace | null {
@@ -357,7 +361,7 @@ export class NativeAudioEngine {
     this.car = true;
     this.queue = queue;
     this.progress?.setTarget({ bookId: queue.bookId, editionId: queue.editionId, userId: queue.userId ?? null });
-    this.metadata = { ...metadata, title: t.title };
+    this.metadata = { ...metadata, title: chapterAtPlace(queue, track, ms)?.title ?? t.title };
     let resolve!: (started: boolean) => void;
     const ready = new Promise<boolean>((done) => { resolve = done; });
     const start = { position: Math.max(0, ms) / 1000, resolve, timer: null };
@@ -673,16 +677,27 @@ export class NativeAudioEngine {
     }
   }
 
-  /** Tell the Live Activity what is playing now. */
+  /** Update the native chapter title and tell the widgets and CarPlay what is playing. */
   private tellNowPlaying(): void {
-    if (!this.onNowPlaying) return;
     const status = this.lastStatus;
     const index = this.trackIndex();
     if (!this.player || !this.queue || index < 0 || !status) {
-      this.onNowPlaying(null);
+      this.onNowPlaying?.(null);
       return;
     }
-    this.onNowPlaying({
+    // In the car there may be no page to report a chapter boundary or a remote seek (D324).
+    if (this.car && this.queue.chapters && this.metadata && status.isLoaded && !status.error
+      && Number.isFinite(status.currentTime) && this.holdingFor === null && this.pendingSeek === null
+      && (!this.carSpeech || this.carSpeech.restoring)) {
+      const title = chapterAtPlace(this.queue, index, Math.round(status.currentTime * 1000))?.title
+        ?? this.queue.tracks[index]!.title;
+      if (title !== this.metadata.title) {
+        this.metadata = { ...this.metadata, title };
+        // Updating the active player keeps its cover. Expo's metadata refresh resets the artwork cache.
+        this.player.setActiveForLockScreen(true, this.metadata, LOCK_SCREEN_OPTIONS);
+      }
+    }
+    this.onNowPlaying?.({
       bookId: this.queue.bookId,
       title: this.metadata?.albumTitle ?? '',
       author: this.metadata?.artist ?? '',
@@ -703,7 +718,7 @@ export class NativeAudioEngine {
 
   /** A command from the web bridge (`NativeAudioCommand` in native-bridge.ts), as JSON. */
   handle(json: string): void {
-    let cmd: { type: string; url?: string; willPlay?: boolean; handoffQueue?: unknown; time?: number; rate?: number; speed?: number; title?: string; artist?: string; album?: string; artwork?: string[]; queue?: Queue | null; at?: number | null; trackEnd?: boolean; sleepCommandId?: string };
+    let cmd: { type: string; url?: string; willPlay?: boolean; handoffQueue?: unknown; time?: number; rate?: number; speed?: number; title?: string; artist?: string; album?: string; artwork?: string[]; queue?: unknown; at?: number | null; trackEnd?: boolean; sleepCommandId?: string };
     try {
       cmd = JSON.parse(json);
     } catch {
@@ -716,7 +731,7 @@ export class NativeAudioEngine {
       // this one back: with a track of its own (the person choosing on the phone), or a play, pause,
       // seek or speed on the car's own book. Anything else is not for this player.
       if (cmd.type === 'queue') {
-        this.pageQueue = isQueue(cmd.queue) ? cmd.queue : null;
+        this.pageQueue = readQueue(cmd.queue);
         return;
       }
       if (cmd.type === 'sleep') {
@@ -729,8 +744,8 @@ export class NativeAudioEngine {
         return;
       }
       if (cmd.type === 'load') {
-        const page = cmd.handoffQueue;
-        if (cmd.willPlay !== true && isQueue(page) && page.acceptsHandoff === true
+        const page = cmd.willPlay === true ? null : readQueue(cmd.handoffQueue);
+        if (page?.acceptsHandoff === true
           && page.tracks.some((track) => track.url === cmd.url)) {
           const opening = this.playingCarPlace(page);
           if (opening) {
@@ -806,7 +821,7 @@ export class NativeAudioEngine {
         if (this.queue && this.trackIndex() >= 0) this.onQueue?.(this.queue, this.metadata);
         return;
       case 'queue': {
-        const queue = isQueue(cmd.queue) ? cmd.queue : null;
+        const queue = readQueue(cmd.queue);
         if (this.carSpeech && (queue?.bookId !== this.queue?.bookId || queue?.editionId !== this.queue?.editionId
           || (queue?.userId ?? null) !== (this.queue?.userId ?? null))) this.unload();
         this.queue = queue;
@@ -1130,7 +1145,7 @@ export class NativeAudioEngine {
     // track-end choice without changing whether a party may advance.
     const advance = modernQueue ? !inParty && !trackEnd : queue?.advance;
     const next = advance && index >= 0 ? queue?.tracks[index + 1] : undefined;
-    if (next) {
+    if (queue && next) {
       // Take the load token before notifying the page. A later selection or sign-out cancels it (D221).
       const token = this.loadSequencer.begin();
       this.send(JSON.stringify({ type: 'advanced', url: next.url }));
@@ -1138,7 +1153,10 @@ export class NativeAudioEngine {
       void Promise.resolve().then(() => {
         if (!this.loadSequencer.isCurrent(token)) return;
         this.chapterAdvance = { url: next.url, failed: false };
-        if (this.metadata) this.metadata = { ...this.metadata, title: next.title };
+        if (this.metadata) {
+          const title = this.car ? chapterAtPlace(queue, index + 1, 0)?.title ?? next.title : next.title;
+          this.metadata = { ...this.metadata, title };
+        }
         return this.load(next.url, 'advance', 0, false, false, token);
       }).catch(() => this.reportAdvanceFailure(token, next.url));
     }
@@ -1307,9 +1325,12 @@ function playSpokenClip(player: AudioPlayer, uri: string, signal: AbortSignal, p
   });
 }
 
-function isQueue(value: unknown): value is Queue {
-  if (!value || typeof value !== 'object') return false;
+function readQueue(value: unknown): Queue | null {
+  if (!value || typeof value !== 'object') return null;
   const q = value as Partial<Queue>;
-  return typeof q.bookId === 'string' && typeof q.editionId === 'string' && typeof q.advance === 'boolean'
-    && Array.isArray(q.tracks) && q.tracks.every((t) => !!t && typeof t.url === 'string' && typeof t.title === 'string');
+  if (typeof q.bookId !== 'string' || typeof q.editionId !== 'string' || typeof q.advance !== 'boolean'
+    || !Array.isArray(q.tracks) || !q.tracks.every((t) => !!t && typeof t.url === 'string' && typeof t.title === 'string')) return null;
+  const { chapters, ...queue } = q as Queue;
+  const markers = parseCarChapters(chapters, queue.tracks.length);
+  return markers ? { ...queue, chapters: markers } : queue;
 }

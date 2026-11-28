@@ -141,7 +141,7 @@ export function parseCarChapters(value: unknown, trackCount: number): readonly C
   return chapters;
 }
 
-export function chapterAtPlace(queue: KeptQueue, track: number, ms: number): CarChapter | undefined {
+export function chapterAtPlace(queue: Pick<KeptQueue, 'chapters'>, track: number, ms: number): CarChapter | undefined {
   const chapters = queue.chapters;
   if (!chapters) return undefined;
   for (let i = chapters.length - 1; i >= 0; i--) {

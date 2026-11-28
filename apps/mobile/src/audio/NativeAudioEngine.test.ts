@@ -577,11 +577,12 @@ describe('streaming with a media ticket (D219, mocked Expo modules)', () => {
     }
   });
 
-  it('opens Now Playing from Continue without replacing ongoing car playback', async () => {
+  it.each([false, true])('reopens Now Playing from Continue and the active chapter without replacing playback (embedded: %s)', async (embedded) => {
     mocks.list.mockResolvedValue([]);
     const tk = tickets();
     engine = new NativeAudioEngine(() => {}, { tickets: tk });
-    const queue = { bookId: 'book01', editionId: 'ed_00001', userId: 'user-a', title: 'Earthsea', author: 'Ursula', artworkUrl: null, at: 1, tracks: [{ url: T, title: 'Chapter' }] };
+    const queue = { bookId: 'book01', editionId: 'ed_00001', userId: 'user-a', title: 'Earthsea', author: 'Ursula', artworkUrl: null, at: 1, tracks: [{ url: T, title: 'Chapter' }],
+      ...(embedded && { chapters: [{ track: 0, ms: 0, title: 'The Start' }, { track: 0, ms: 45_000, title: 'The Turning' }] }) };
     const snapshot = { generatedAt: 1, current: { bookId: 'book01', clubId: 'club01', clubName: 'Book Club', title: 'Earthsea', author: 'Ursula', coverUrl: 'https://books.test/cover', t: 0, percent: 0, label: 'Chapter', format: 'audio', finished: false, at: 1, stop: null }, others: [] };
     const serverPlace = vi.fn(async () => null);
     const driver = new CarPlayDriver({
@@ -614,14 +615,36 @@ describe('streaming with a media ticket (D219, mocked Expo modules)', () => {
     expect(mocks.player.seekTo).not.toHaveBeenCalled();
     expect(mocks.player.currentTime).toBe(37.5);
 
+    driver.dismiss();
+    const sameChapter = driver.command(embedded ? 'chapter-at:book01:0:0' : 'chapter:book01:0');
+    await settle();
+    expect(mocks.create).toHaveBeenCalledOnce();
+    await sameChapter;
+    expect(driver.model().nav?.to).toBe('nowPlaying');
+    expect(mocks.player.seekTo).not.toHaveBeenCalled();
+    expect(mocks.player.currentTime).toBe(37.5);
+
     mocks.player.playing = false;
     listen(status({ playing: false, currentTime: 37.5 }));
     const resumed = driver.command(driver.model().continue?.id);
     await settle();
     expect(serverPlace).toHaveBeenCalledTimes(2);
     const next = mocks.player.addListener.mock.calls.at(-1)![1] as (s: AudioStatus) => void;
-    next(status({ playing: true }));
+    mocks.player.playing = true;
+    mocks.player.currentTime = 1;
+    next(status({ playing: true, currentTime: 1 }));
     await resumed;
+
+    if (embedded) {
+      const otherChapter = driver.command('chapter-at:book01:0:45000');
+      await settle();
+      expect(mocks.create).toHaveBeenCalledTimes(3);
+      expect(mocks.player.seekTo).toHaveBeenLastCalledWith(45, 0, 0);
+      const latest = mocks.player.addListener.mock.calls.at(-1)![1] as (s: AudioStatus) => void;
+      latest(status({ playing: true, currentTime: 45 }));
+      await otherChapter;
+      expect(driver.model().nav?.to).toBe('nowPlaying');
+    }
   });
 
   it('a stream that fails is tried once more with a fresh ticket, where it was, before the page hears of it', async () => {
@@ -719,6 +742,46 @@ describe('CarPlay drives the player (D221)', () => {
     listener()(status({ playing: true, currentTime: 19 }));
     expect(engine.livePlace()).toMatchObject({ bookId: 'b1', playing: true });
     expect(engine.isPlayingCarBook(carQueue)).toBe(false);
+  });
+
+  it('shows the chapter at the car start position and retitles the same player across embedded markers', async () => {
+    const queue = { ...carQueue, chapters: [
+      { track: 0, ms: 0, title: 'The Start' },
+      { track: 0, ms: 4_000, title: 'The Middle' },
+      { track: 0, ms: 8_000, title: 'The End' },
+    ] };
+    const started = engine.playFromCar(queue, meta, 0, 5_500);
+    await tick(); await tick();
+    listener()(status({ playing: true, currentTime: 5.5 }));
+    expect(await started).toBe(true);
+    expect(mocks.player.setActiveForLockScreen).toHaveBeenLastCalledWith(true, { ...meta, title: 'The Middle' }, LOCK_SCREEN_OPTIONS);
+    listener()(status({ playing: true, currentTime: 7.9 }));
+    listener()(status({ playing: true, currentTime: 8.1 }));
+    listener()(status({ playing: true, currentTime: 9.2 }));
+    listener()(status({ playing: false, currentTime: 1.2 })); // A skip back can happen while paused.
+    expect(mocks.player.setActiveForLockScreen.mock.calls).toEqual([
+      [true, { ...meta, title: 'The Middle' }, LOCK_SCREEN_OPTIONS],
+      [true, { ...meta, title: 'The End' }, LOCK_SCREEN_OPTIONS],
+      [true, { ...meta, title: 'The Start' }, LOCK_SCREEN_OPTIONS],
+    ]);
+    expect(mocks.player.updateLockScreenMetadata).not.toHaveBeenCalled(); // Expo clears artwork through this API.
+    expect(mocks.create).toHaveBeenCalledOnce();
+  });
+
+  it('gives the next car file its opening marker title when claiming Now Playing', async () => {
+    const queue = { ...carQueue, chapters: [
+      { track: 1, ms: 0, title: 'The Journey' },
+      { track: 1, ms: 12_000, title: 'The River' },
+    ] };
+    const started = engine.playFromCar(queue, meta, 0, 0);
+    await tick(); await tick();
+    listener()(status({ playing: true, currentTime: 1 }));
+    expect(await started).toBe(true);
+    expect(mocks.player.setActiveForLockScreen).toHaveBeenLastCalledWith(true, meta, LOCK_SCREEN_OPTIONS);
+    listener()(status({ didJustFinish: true, currentTime: 100 }));
+    await tick(); await tick();
+    expect(mocks.create).toHaveBeenCalledTimes(2);
+    expect(mocks.player.setActiveForLockScreen).toHaveBeenLastCalledWith(true, { ...meta, title: 'The Journey' }, LOCK_SCREEN_OPTIONS);
   });
 
   async function startAtSpeechPlace(fromCar: boolean, place = 42.5) {
