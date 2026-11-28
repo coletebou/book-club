@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { FakeSttProvider, FakeTtsProvider } from '../src/cal/voice/fake';
+import { pauseFakeCalReply } from './cal-test-support';
 import { type Client, type TestApp, allowCal, closeApp, joinClub, makeTestApp, setupOwner } from './helpers';
 
 interface VoiceEvent {
@@ -99,6 +100,65 @@ describe('Cal voice turns', () => {
     }
     const detail = await owner.json<{ messages: { role: string }[] }>(owner.get(`/api/cal/conversations/${id}`), 200);
     expect(detail.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'assistant']);
+  });
+
+  it('keeps typed and spoken questions in reply order within one conversation', async () => {
+    const { socket, id } = await open(owner);
+    const messages = `/api/cal/conversations/${id}/messages`;
+    const { started, release } = pauseFakeCalReply();
+    const disconnect = new AbortController();
+    const first = fetch(app.baseUrl + messages, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: owner.cookieHeader, origin: app.baseUrl },
+      body: JSON.stringify({ text: 'When should we meet?' }),
+      signal: disconnect.signal,
+    }).then((response) => response.text()).catch((error: unknown) => error);
+    try {
+      await started;
+      disconnect.abort();
+      expect(await first).toMatchObject({ name: 'AbortError' });
+      const refused = nextEvents(socket, (e) => e.type === 'error' || e.type === 'turnDone');
+      sendTurn(socket, { handsFree: false });
+      expect(await refused).toEqual([{ type: 'error', message: 'Cal is still answering in this chat. Try again shortly.' }]);
+    } finally {
+      disconnect.abort();
+      release();
+    }
+    const historyRoles = async () => {
+      const detail = await owner.json<{ messages: { role: string }[] }>(owner.get(`/api/cal/conversations/${id}`), 200);
+      return detail.messages.map((message) => message.role);
+    };
+    await expect.poll(historyRoles).toEqual(['user', 'assistant']);
+
+    const { transcribing, complete } = pauseTranscription('Where should we meet?');
+    const second = nextEvents(socket, (e) => e.type === 'turnDone');
+    sendTurn(socket, { handsFree: false });
+    try {
+      await transcribing;
+      expect((await owner.post(messages, { text: 'Is the meeting still on?' })).statusCode).toBe(409);
+    } finally {
+      complete();
+      await second;
+    }
+
+    expect(await historyRoles()).toEqual(['user', 'assistant', 'user', 'assistant']);
+  });
+
+  it('reports a pending reply in an empty conversation as an unsaved chat', async () => {
+    const { socket, id } = await open(owner);
+    const { transcribing, complete } = pauseTranscription('When should we meet?');
+    const first = nextEvents(socket, (event) => event.type === 'turnDone');
+    sendTurn(socket, { handsFree: false });
+    try {
+      await transcribing;
+      const refused = await owner.post(`/api/cal/conversations/${id}/messages`, { text: 'Where should we meet?' });
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json()).toMatchObject({ error: { code: 'cal_empty_reply_pending' } });
+      expect(await owner.json(owner.get(`/api/clubs/${club.id}/cal/conversations`), 200)).toEqual([]);
+    } finally {
+      complete();
+      expect((await first).at(-1)).toEqual({ type: 'turnDone', outcome: 'answered' });
+    }
   });
 
   it.each([true, false])('finishes the eighth answer and refuses a ninth on a hands-free socket (later hands-free flags: %s)', async (handsFree) => {

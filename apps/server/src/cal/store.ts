@@ -324,6 +324,10 @@ export function messagesForConversation(db: Db, conversationId: string): CalMess
   return db.all<CalMessageRow>('SELECT * FROM cal_messages WHERE conversation_id = ? ORDER BY created_at', [conversationId]);
 }
 
+export function conversationHasMessages(db: Db, conversationId: string): boolean {
+  return db.get('SELECT 1 FROM cal_messages WHERE conversation_id = ? LIMIT 1', [conversationId]) !== undefined;
+}
+
 export function messageContent(row: CalMessageRow): CalContentPart[] {
   return fromJson<CalContentPart[]>(row.content_json, []);
 }

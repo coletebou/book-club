@@ -6,15 +6,20 @@ import { DictationButton } from '../components/DictationButton';
 import { Icon } from '../components/Icon';
 import { Modal } from '../components/Modal';
 import { useToast } from '../components/Toasts';
+import { getPageUser, getPageUserGeneration } from '../lib/api';
 import { appendDictation, stopCaptureOnCarPlay, stopCaptureWhenHidden } from '../lib/media-capture';
 import { keepBottomVisibleOnResize } from '../lib/scroll-viewport';
 import { useAudioState } from '../player/AudioProvider';
 import { listeningCaptureAllowed } from '../player/native-bridge';
 import { usePauseAudiobookWhile } from '../player/pauseWhile';
-import { type CalContentPart, type CalConversationSummary, type CalMessage, calApi, streamCalMessage } from '../lib/cal-api';
+import { type CalContentPart, type CalConversationSummary, type CalMessage, calApi } from '../lib/cal-api';
 import { draftStorageKey, readStoredDraft, writeStoredDraft } from '../lib/composer-drafts';
+import { streamCalMessage } from './text-reply';
 import { type CalVoiceMode, type ReplyVoice, useCalVoice } from './useCalVoice';
 import './cal.css';
+
+const restoredCalDrafts = new EventTarget();
+const pendingCalSubmissions = new Map<string, symbol>();
 
 interface CalPanelProps {
   readonly clubId: string;
@@ -145,6 +150,7 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
   const [status, setStatus] = useState<{ enabled: boolean } | null>(null);
   const [threads, setThreads] = useState<CalConversationSummary[] | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
+  const [draftConversationId, setDraftConversationId] = useState<string | null>(null);
   const [threadSelection, setThreadSelection] = useState<'pending' | 'selecting' | 'ready'>('pending');
   const [view, setView] = useState<'chat' | 'threads'>('chat');
   const [messages, setMessages] = useState<CalMessage[]>([]);
@@ -157,27 +163,40 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
   // spoken turn is canceled or microphone permission is denied after the thread is created.
   const current = threads?.find((thread) => thread.id === conversationId) ?? null;
   const listedThread = current?.id ?? null;
-  const draftKey = listedThread ? draftStorageKey('cal-thread', userId, clubId, listedThread) : newDraftKey;
-  const draftScope = listedThread ? (draftKey ?? JSON.stringify([clubId, bookId, listedThread])) : newDraftScope;
+  const draftThread = listedThread ?? (draftConversationId === conversationId ? draftConversationId : null);
+  const draftKey = draftThread ? draftStorageKey('cal-thread', userId, clubId, draftThread) : newDraftKey;
+  const draftScope = draftThread ? (draftKey ?? JSON.stringify([clubId, bookId, draftThread])) : newDraftScope;
   const [draft, setDraftText] = useState(() => readStoredDraft(draftKey));
-  const activeDraft = useRef({ scope: draftScope, text: draft });
+  const activeDraft = useRef({ scope: draftScope, key: draftKey, text: draft });
   useLayoutEffect(() => {
     if (activeDraft.current.scope === draftScope) return;
     let text = readStoredDraft(draftKey);
-    if (listedThread && creating.current && activeDraft.current.scope === newDraftScope && activeDraft.current.text) {
+    if (draftThread && creating.current && activeDraft.current.scope === newDraftScope && activeDraft.current.text) {
       text = activeDraft.current.text;
       writeStoredDraft(draftKey, text);
       if (readStoredDraft(newDraftKey) === text) writeStoredDraft(newDraftKey, '');
     }
-    activeDraft.current = { scope: draftScope, text };
+    activeDraft.current = { scope: draftScope, key: draftKey, text };
     setDraftText(text);
-  }, [draftKey, draftScope, listedThread, newDraftKey, newDraftScope]);
-  const setDraft = (text: string) => {
-    if (activeDraft.current.scope !== draftScope) return;
-    activeDraft.current.text = text;
-    writeStoredDraft(draftKey, text);
+  }, [draftKey, draftScope, draftThread, newDraftKey, newDraftScope]);
+  const setDraft = (text: string, scope = draftScope) => {
+    const active = activeDraft.current;
+    if (active.scope !== scope) return;
+    active.text = text;
+    writeStoredDraft(active.key, text);
     setDraftText(text);
   };
+  useEffect(() => {
+    const restore = (event: Event) => {
+      const { key, text } = (event as CustomEvent<{ key: string; text: string }>).detail;
+      const active = activeDraft.current;
+      if (active.key !== key || active.text) return;
+      active.text = text;
+      setDraftText(text);
+    };
+    restoredCalDrafts.addEventListener('restore', restore);
+    return () => restoredCalDrafts.removeEventListener('restore', restore);
+  }, []);
   const [dictating, setDictating] = useState(false);
   const [startingVoice, setStartingVoice] = useState(false);
   const voiceStart = useRef<symbol | null>(null);
@@ -192,7 +211,10 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
   const inputRef = useRef<HTMLTextAreaElement>(null);
   /** The thread whose history is being shown or fetched: a slow fetch for one tapped earlier never overwrites the one tapped since. */
   const shownThread = useRef<string | null>(null);
-  useLayoutEffect(() => () => { creating.current = null; }, [clubId, userId, bookId]);
+  useLayoutEffect(() => () => {
+    creating.current = null;
+    shownThread.current = null;
+  }, [clubId, userId, bookId]);
   /** The thread the last voice turn was spoken in: its transcript and error belong to that thread only. */
   const [voiceThread, setVoiceThread] = useState<string | null>(null);
   const launchedVoice = useRef(false);
@@ -332,11 +354,15 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
   const send = async () => {
     const text = draft.trim();
     if (!text || busy || loadingThread) return;
+    const accountGeneration = getPageUserGeneration();
+    const submission = Symbol();
+    if (conversationId) pendingCalSubmissions.set(conversationId, submission);
     setDraft('');
     setSending(true);
     const previousTurn = voiceHistory.current;
     if (previousTurn && previousTurn.threadId === shownThread.current) await previousTurn.pending;
-    setMessages((m) => [...m, { id: `pending-${Date.now()}`, role: 'user', content: [{ type: 'text', text }], wholeSeries, createdAt: new Date().toISOString() }]);
+    const pendingId = `pending-${Date.now()}`;
+    setMessages((m) => [...m, { id: pendingId, role: 'user', content: [{ type: 'text', text }], wholeSeries, createdAt: new Date().toISOString() }]);
     streamingText.current = '';
     setStreamed('');
     let threadId: string;
@@ -347,6 +373,7 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
       setSending(false);
       return;
     }
+    if (!conversationId) pendingCalSubmissions.set(threadId, submission);
     await streamCalMessage(threadId, text, {
       onDelta: (delta) => {
         streamingText.current += delta;
@@ -356,15 +383,55 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
         setMessages((m) => [...m, message]);
         setStreamed('');
         setSending(false);
+        // Recover any earlier answer saved while this panel was disconnected or closed.
+        void calApi.conversation(threadId).then((detail) => {
+          if (shownThread.current !== threadId) return;
+          // A browser can have an older history. Keep the answer it just received.
+          if (!Array.isArray(detail?.messages)) return;
+          const savedIndex = detail.messages.findIndex((saved) => saved?.id === message.id);
+          if (savedIndex < 0) return;
+          setMessages((current) => {
+            const displayedIndex = current.findIndex((displayed) => displayed.id === message.id);
+            if (displayedIndex < 0) return current;
+            return [...detail.messages.slice(0, savedIndex + 1), ...current.slice(displayedIndex + 1)];
+          });
+        }, () => undefined);
         // Its new title (a first question) and its place at the top of the list.
         void refreshThreads();
       },
-      onError: (message) => {
+      onError: (message, code) => {
+        const rejectedFollowUp = code === 'cal_reply_pending' || code === 'cal_empty_reply_pending';
+        const sameSession = getPageUser() === userId && getPageUserGeneration() === accountGeneration;
+        if (rejectedFollowUp && sameSession && pendingCalSubmissions.get(threadId) === submission) {
+          setMessages((m) => m.filter((item) => item.id !== pendingId));
+          const active = activeDraft.current;
+          const threadKey = draftStorageKey('cal-thread', userId, clubId, threadId);
+          if (shownThread.current === threadId) {
+            // A thread with saved messages keeps this draft even if its list entry is still loading.
+            const target = code === 'cal_reply_pending' ? threadKey : active.key;
+            if (!active.text && !readStoredDraft(active.key) && !readStoredDraft(target)) {
+              if (target && target !== active.key) {
+                active.text = draft;
+                writeStoredDraft(target, draft);
+                setDraftConversationId(threadId);
+              } else setDraft(draft, active.scope);
+            }
+          } else {
+            // The panel can close before the refusal reaches it. Keep the question for reopening.
+            const target = code === 'cal_reply_pending' ? threadKey : draftKey;
+            if (target && !readStoredDraft(target)) {
+              writeStoredDraft(target, draft);
+              restoredCalDrafts.dispatchEvent(new CustomEvent('restore', { detail: { key: target, text: draft } }));
+            }
+          }
+        }
         showError(message);
         setStreamed('');
         setSending(false);
         void refreshThreads();
       },
+    }).finally(() => {
+      if (pendingCalSubmissions.get(threadId) === submission) pendingCalSubmissions.delete(threadId);
     });
   };
 

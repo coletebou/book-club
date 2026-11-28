@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CalConversationDetail, CalConversationSummary, CalMessage } from '../lib/cal-api';
+import type { StreamHandlers } from './text-reply';
 
 /**
  * Cal's panel with threads (D183): it opens on the latest thread (about the book it was opened
@@ -29,8 +30,8 @@ vi.mock('../lib/cal-api', () => ({
     deleteConversation: api.deleteConversation,
     shelf: vi.fn(() => Promise.resolve([])),
   },
-  streamCalMessage: api.stream,
 }));
+vi.mock('./text-reply', () => ({ streamCalMessage: api.stream }));
 vi.mock('../player/pauseWhile', () => ({ usePauseAudiobookWhile: () => undefined }));
 
 /** A stand-in for push-to-talk (jsdom has no microphone): a turn's state is set by each test. */
@@ -79,6 +80,12 @@ async function settle() {
   });
 }
 
+async function sendQuestion(text: string) {
+  fireEvent.change(screen.getByTestId('cal-input'), { target: { value: text } });
+  fireEvent.click(screen.getByTestId('cal-send'));
+  await settle();
+}
+
 beforeEach(() => {
   api.status.mockResolvedValue({ enabled: true, webSearch: false });
   api.settings.mockResolvedValue({ wholeSeries: false });
@@ -110,6 +117,68 @@ function reportCarPlay(connected: boolean) {
 }
 
 describe('Cal panel threads (D183)', () => {
+  it('recovers confirmed answers across threads and keeps the latest reply through a stale history read', async () => {
+    const interrupt = () => api.stream.mockImplementationOnce(async (_id: string, _text: string, handlers: StreamHandlers) => {
+      handlers.onError?.('The connection to Cal was interrupted.');
+    });
+    const open = async (title: string) => {
+      fireEvent.click(screen.getByTestId('cal-threads-open'));
+      fireEvent.click(within(screen.getByTestId('cal-threads')).getByText(title));
+      await settle();
+    };
+
+    renderPanel();
+    await settle();
+    interrupt();
+    await sendQuestion('A question about the rabbit');
+    await open(cat.title);
+    interrupt();
+    await sendQuestion('A question about the cat');
+    await open(rabbit.title);
+
+    const earlier = details.c_rabbit!;
+    api.conversation.mockResolvedValueOnce(earlier);
+    await sendQuestion('Does he have a watch?');
+    expect(screen.getByText('Answer to Does he have a watch?')).toBeTruthy();
+
+    api.conversation.mockResolvedValueOnce({ ...earlier, messages: [
+      ...earlier.messages,
+      message('rabbit-recovered', 'assistant', 'Recovered earlier answer'),
+      message('reply-Does he have a watch?', 'assistant', 'Answer to Does he have a watch?'),
+      message('reply-What time is it?', 'assistant', 'Answer to What time is it?'),
+    ] });
+    await sendQuestion('What time is it?');
+    expect(screen.getByText('Recovered earlier answer')).toBeTruthy();
+    expect(screen.getByText('Answer to Does he have a watch?')).toBeTruthy();
+    expect(screen.getByText('Answer to What time is it?')).toBeTruthy();
+  });
+
+  it.each([false, true])('restores a confirmed history prefix while keeping the later turn (answered: %s)', async (answered) => {
+    renderPanel();
+    await settle();
+    const earlier = details.c_rabbit!;
+    let resolveHistory!: (detail: CalConversationDetail) => void;
+    api.conversation.mockReturnValueOnce(new Promise<CalConversationDetail>((resolve) => { resolveHistory = resolve; }));
+    await sendQuestion('Confirmed question');
+    if (answered) api.conversation.mockResolvedValueOnce(earlier);
+    else api.stream.mockImplementationOnce(async (_id: string, _text: string, handlers: StreamHandlers) => {
+      handlers.onError?.('The later reply stopped.');
+    });
+    await sendQuestion('Another question');
+    await act(async () => {
+      resolveHistory({ ...earlier, messages: [
+        ...earlier.messages,
+        message('previous-answer', 'assistant', 'Recovered answer'),
+        message('saved-question', 'user', 'Confirmed question'),
+        message('reply-Confirmed question', 'assistant', 'Answer to Confirmed question'),
+      ] });
+    });
+    expect(screen.getByText('Recovered answer')).toBeTruthy();
+    expect(screen.getByText('Another question')).toBeTruthy();
+    expect(screen.getByText(answered ? 'Answer to Another question' : 'The later reply stopped.')).toBeTruthy();
+    expect(screen.getAllByText('Confirmed question')).toHaveLength(1);
+  });
+
   it('keeps the spoken reply and the typed follow-up when spoken history arrives slowly', async () => {
     renderPanel();
     await settle();
