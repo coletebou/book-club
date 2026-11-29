@@ -62,6 +62,8 @@ function Probe() {
     <output data-testid="local-track">{state.track}</output>
     <button onClick={() => audio.setRate(1.5)}>Rate</button>
     <button onClick={() => void audio.play()}>Request Play</button>
+    <button onClick={() => void audio.playRoomHere()}>Request local room Play</button>
+    <button onClick={() => audio.setSleep(15)}>Arm sleep timer</button>
     <button onClick={() => audio.pause()}>Pause</button>
     <button onClick={() => audio.seek(20)}>Seek 20</button>
     <button onClick={() => audio.seek(40)}>Seek 40</button>
@@ -72,17 +74,61 @@ function Probe() {
 
 let qc: QueryClient;
 let commands: { type: string }[];
-function mount(current: PartyState | null = party, minis = false) {
+function mount(current: PartyState | null = party, minis = false, mode: 'native' | 'browser' = 'native') {
   qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   qc.setQueryData(keys.session, { user: { id: 'self' } });
   qc.setQueryData(keys.party('book'), current);
   commands = [];
-  window.BookClubNative = { postMessage: (json) => { commands.push(JSON.parse(json) as { type: string }); } };
+  if (mode === 'native') window.BookClubNative = { postMessage: (json) => { commands.push(JSON.parse(json) as { type: string }); } };
   vi.spyOn(api, 'party').mockResolvedValue(current);
   vi.spyOn(api, 'partyDiagnostics').mockResolvedValue(undefined);
   vi.spyOn(api, 'setBookPlayback').mockImplementation(async (_bookId, body) => body);
   render(<MemoryRouter><QueryClientProvider client={qc}><AudioProvider><Probe />{minis && <><MiniPlayer /><MiniPlayer footer /></>}</AudioProvider></QueryClientProvider></MemoryRouter>);
   fireEvent.click(screen.getByText('Load'));
+}
+
+async function mountBrowserRoom(hostOnlyControls: boolean, failure: 'gesture' | 'file' = 'gesture') {
+  const actions = new Map<MediaSessionAction, MediaSessionActionHandler>();
+  Object.defineProperty(navigator, 'mediaSession', {
+    configurable: true,
+    value: {
+      setActionHandler(action: MediaSessionAction, handler: MediaSessionActionHandler | null) {
+        if (handler) actions.set(action, handler);
+        else actions.delete(action);
+      },
+    },
+  });
+  let fileError: Pick<MediaError, 'code' | 'message'> | null = null;
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+  const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => { fileError = null; });
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play')
+    .mockRejectedValue(Object.assign(new Error('A gesture is required'), { name: 'NotAllowedError' }));
+  const room: PartyState = {
+    ...party,
+    hostId: 'other',
+    members: [...party.members, { userId: 'other', displayName: 'Host', color: '#def', joinedAt: 0 }],
+    playing: true,
+    position: 20,
+    updatedAt: Date.now(),
+    settings: { ...party.settings, hostOnlyControls },
+  };
+  const control = vi.spyOn(api, 'partyControl').mockResolvedValue(room);
+  mount({ ...room, playing: false }, false, 'browser');
+  const media = screen.getByTestId<HTMLAudioElement>('audio-element');
+  Object.defineProperties(media, {
+    readyState: { configurable: true, value: 2 },
+    error: { configurable: true, get: () => fileError },
+  });
+  if (failure === 'file') {
+    fileError = { code: 2, message: 'Network error' };
+    fireEvent.error(media);
+  }
+  act(() => qc.setQueryData(keys.party('book'), room));
+  await screen.findByRole('button', { name: 'Play on this device' });
+  load.mockClear();
+  play.mockClear();
+  play.mockResolvedValue(undefined);
+  return { actions, control, load, play, room };
 }
 
 function status(paused = true) {
@@ -250,6 +296,88 @@ it('names the next chapter in the mini player and footer before the whole-second
 });
 
 describe('AudioProvider party transport integration', () => {
+  it.each(['gesture', 'file'] as const)('Media Session Play recovers a host-only guest after a %s failure', async (failure) => {
+    const { actions, control, load, play } = await mountBrowserRoom(true, failure);
+    const handler = actions.get('play');
+    expect(handler).toBeTypeOf('function');
+    await act(async () => {
+      handler!({ action: 'play' });
+      expect(play).toHaveBeenCalledOnce();
+    });
+    expect(load).toHaveBeenCalledTimes(failure === 'file' ? 1 : 0);
+    expect(control).not.toHaveBeenCalled();
+    expect(screen.getByTestId('error').textContent).not.toContain('Only the host');
+  });
+
+  it('recovers a blocked guest locally even when the room allows shared control', async () => {
+    const { actions, control, play } = await mountBrowserRoom(false);
+    const handler = actions.get('play');
+    expect(handler).toBeTypeOf('function');
+    await act(async () => {
+      handler!({ action: 'play' });
+      expect(play).toHaveBeenCalledOnce();
+    });
+    expect(control).not.toHaveBeenCalled();
+  });
+
+  it('keeps Media Session Play shared for a paused room that allows guest control', async () => {
+    const { actions, control, play, room } = await mountBrowserRoom(false);
+    act(() => qc.setQueryData(keys.party('book'), { ...room, playing: false }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Play on this device' })).toBeNull());
+    const handler = actions.get('play');
+    expect(handler).toBeTypeOf('function');
+    await act(async () => handler!({ action: 'play' }));
+    expect(control).toHaveBeenCalledExactlyOnceWith('book', { action: 'play' });
+    expect(play).toHaveBeenCalledOnce();
+    expect(control).toHaveBeenCalledBefore(play);
+  });
+
+  it.each([
+    { failure: 'gesture', readyState: 2 },
+    { failure: 'gesture', readyState: 0 },
+    { failure: 'file', readyState: 2 },
+  ] as const)('wakes a guest after a $failure failure at readyState $readyState in one Media Session Play when sleep has just expired', async ({ failure, readyState }) => {
+    const { actions, control, load, play } = await mountBrowserRoom(true, failure);
+    const media = screen.getByTestId<HTMLAudioElement>('audio-element');
+    Object.defineProperty(media, 'readyState', { configurable: true, value: readyState });
+    fireEvent.click(screen.getByRole('button', { name: 'Arm sleep timer' }));
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 15 * 60_000 + 1_000);
+    const handler = actions.get('play');
+    expect(handler).toBeTypeOf('function');
+    await act(async () => {
+      handler!({ action: 'play' });
+      expect(play).toHaveBeenCalledOnce();
+    });
+    expect(load).toHaveBeenCalledTimes(failure === 'file' ? 1 : 0);
+    expect(control).not.toHaveBeenCalled();
+  });
+
+  it('only starts local room audio in the playing room and outside a local interruption', async () => {
+    const { actions, control, play, room } = await mountBrowserRoom(true);
+    const localPlay = screen.getByRole('button', { name: 'Request local room Play' });
+    const voiceNote = screen.getByRole('button', { name: 'Voice note' });
+    fireEvent.click(voiceNote);
+    expect(screen.queryByRole('button', { name: 'Play on this device' })).toBeNull();
+    fireEvent.click(localPlay);
+    const handler = actions.get('play');
+    expect(handler).toBeTypeOf('function');
+    await act(async () => handler!({ action: 'play' }));
+    expect(play).not.toHaveBeenCalled();
+    fireEvent.click(voiceNote);
+    await screen.findByRole('button', { name: 'Play on this device' });
+    play.mockClear();
+    act(() => qc.setQueryData(keys.party('book'), { ...room, playing: false }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Play on this device' })).toBeNull());
+    fireEvent.click(localPlay);
+    expect(play).not.toHaveBeenCalled();
+    act(() => qc.setQueryData(keys.party('book'), room));
+    await screen.findByRole('button', { name: 'Play on this device' });
+    play.mockClear();
+    fireEvent.click(localPlay);
+    expect(play).toHaveBeenCalledOnce();
+    expect(control).not.toHaveBeenCalled();
+  });
+
   it('the main toggle controls everyone and applies the response without waiting a sync interval', async () => {
     mount();
     status();
