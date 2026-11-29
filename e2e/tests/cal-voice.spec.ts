@@ -1,6 +1,56 @@
 import { devices, expect, test } from '@playwright/test';
-import { allowCal, browserAs, clubWithAlice } from '../helpers/api';
+import { allowCal, browserAs, clubWithAlice, makeClub } from '../helpers/api';
 import { useWebKitMicrophoneStandIn } from '../helpers/microphone';
+
+test('Cal shows saved answers in the open chat after a push-to-talk follow-up', async ({ browser, browserName }) => {
+  const club = await makeClub();
+  await allowCal(club.owner);
+  const context = await browserAs(browser, club.owner, {
+    ...(browserName === 'webkit' ? devices['iPhone 15'] : { permissions: ['microphone'] }),
+    serviceWorkers: 'block',
+  });
+  try {
+    const page = await context.newPage();
+    // This case checks reply history after a complete upload. A fixture supplies the same
+    // recording in both engines. The hands-free case below drives Chromium's real recorder.
+    await useWebKitMicrophoneStandIn(page);
+    let threadUrl: URL | undefined;
+    await page.route('**/api/cal/conversations/*/messages', async (route) => {
+      threadUrl = new URL(route.request().url());
+      threadUrl.pathname = threadUrl.pathname.replace(/\/messages$/, '');
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      expect(await response.text()).toContain('event: done');
+      await route.fulfill({ status: 200, contentType: 'text/event-stream', body: 'event: delta\ndata: {"text":"Only the first part."}\n\n' });
+    }, { times: 1 });
+    await page.goto(`/clubs/${club.id}`);
+    await page.getByTestId('cal-launcher').click();
+    const question = 'When is our first meeting?';
+    await page.getByTestId('cal-input').fill(question);
+    await page.getByTestId('cal-send').click();
+    await expect(page.getByRole('dialog', { name: 'Ask Cal' })).toContainText('The connection to Cal was interrupted.');
+
+    const socket = page.waitForEvent('websocket', { predicate: (event) => event.url().includes('/ws/cal/voice') });
+    await page.getByRole('button', { name: 'Talk to Cal', exact: true }).click();
+    const answered = (await socket).waitForEvent('framereceived', {
+      predicate: ({ payload }) => typeof payload === 'string' && (JSON.parse(payload) as { outcome?: string }).outcome === 'answered',
+    });
+    await page.getByRole('button', { name: 'Stop talking to Cal' }).click();
+    const frame = await answered;
+    const { replyId } = JSON.parse(frame.payload.toString()) as { replyId: string };
+
+    expect(threadUrl).toBeDefined();
+    const saved = await context.request.get(threadUrl!.href);
+    expect(saved.status()).toBe(200);
+    const history = await saved.json() as { messages: Array<{ id: string; role: string }> };
+    expect(history.messages.map((message) => message.role)).toEqual(['user', 'assistant', 'user', 'assistant']);
+    expect(replyId).toBe(history.messages.at(-1)!.id);
+    await expect(page.getByTestId('cal-message-user')).toHaveText([question, 'Tell me about chapter one.']);
+    await expect(page.getByTestId('cal-message-assistant').filter({ hasText: 'Let me check the shelf.' })).toHaveCount(2);
+  } finally {
+    await context.close();
+  }
+});
 
 test('Ask Cal from the player and reader dock takes hands-free turns and releases the microphone', async ({ browser, browserName }, testInfo) => {
   const { club, book } = await clubWithAlice([], { audio: 'tiny' });

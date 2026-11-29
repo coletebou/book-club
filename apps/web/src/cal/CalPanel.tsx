@@ -229,9 +229,13 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
   const voice = useCalVoice(clubId, conversationId, undefined, {
     replyRate,
     ...(beforeVoiceTurn ? { beforeTurn: () => beforeVoiceTurn(threadBookId) } : {}),
-    onTurnDone: (id) => {
+    onTurnDone: (id, replyId) => {
+      const accountGeneration = getPageUserGeneration();
       const pending = calApi.conversation(id).then((detail) => {
-        if (shownThread.current === id && voiceHistory.current?.pending === pending) setMessages(detail.messages);
+        if (shownThread.current !== id || voiceHistory.current?.pending !== pending || getPageUserGeneration() !== accountGeneration) return;
+        // D341: only replace open history with a snapshot that contains the completed reply.
+        if (!Array.isArray(detail?.messages) || (replyId && !detail.messages.some((message) => message?.id === replyId && message.role === 'assistant'))) return;
+        setMessages(detail.messages);
       }, () => undefined);
       voiceHistory.current = { threadId: id, pending };
       void pending.then(() => {

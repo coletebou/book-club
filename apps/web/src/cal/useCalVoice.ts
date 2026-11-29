@@ -28,7 +28,7 @@ export type CalVoiceMode = 'push-to-talk' | 'hands-free';
 export interface CalVoiceOptions {
   /** Save any pending book progress before the server uses it to fence the answer. */
   readonly beforeTurn?: () => Promise<void>;
-  readonly onTurnDone?: (conversationId: string) => void;
+  readonly onTurnDone?: (conversationId: string, replyId?: string) => void;
 
   /**
    * The rate a reply in this voice plays at: a narrator's voice at the listener's own speed for
@@ -356,7 +356,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           if (!interrupting.current) audioQueue.current.push(new Uint8Array(event.data as ArrayBuffer));
           return;
         }
-        const msg = JSON.parse(event.data) as { type: string; text?: string; message?: string; voice?: ReplyVoice; mimeType?: string; outcome?: string; limitReached?: boolean };
+        const msg = JSON.parse(event.data) as { type: string; text?: string; message?: string; voice?: ReplyVoice; mimeType?: string; outcome?: string; replyId?: string; limitReached?: boolean };
         if (msg.type === 'transcript') {
           setTranscript(msg.text ?? null);
           if (!continuous && !(msg.text ?? '').trim()) setBusy(false);
@@ -368,13 +368,15 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           setSpeakingBoth(true);
         } else if (msg.type === 'speakingEnd') {
           setSpeakingBoth(false);
-          if (!continuous) setBusy(false);
           if (!interrupting.current) playQueued((played) => {
             replyFailed = !played;
             reopen();
           });
         } else if (msg.type === 'turnDone') {
-          if (continuous && msg.outcome === 'answered') optionsRef.current.onTurnDone?.(threadId);
+          if (msg.outcome === 'answered' && (continuous || !interrupting.current)) {
+            if (typeof msg.replyId === 'string' && msg.replyId) optionsRef.current.onTurnDone?.(threadId, msg.replyId);
+            else if (continuous) optionsRef.current.onTurnDone?.(threadId);
+          }
           // A reply can finish in flight just before the server acknowledges an interruption.
           if (interrupting.current && msg.outcome !== 'aborted') return;
           interrupting.current = false;

@@ -496,9 +496,10 @@ describe('Cal voice replies', () => {
     expect(ws.close).toHaveBeenCalledOnce();
   });
 
-  it('is busy (D183) from the start of a turn, through the wait after release, until the reply has been sent', async () => {
+  it('is busy through the recording and audio end until the saved reply is confirmed (D183, D341)', async () => {
     stubVoiceDevices();
-    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    const onTurnDone = vi.fn();
+    const { result } = renderHook(() => useCalVoice('club', 'conversation', undefined, { onTurnDone }));
     expect(result.current.busy).toBe(false);
     await act(async () => { await result.current.start('thread_new'); });
     const ws = FakeSocket.last!;
@@ -514,7 +515,23 @@ describe('Cal voice replies', () => {
     });
     expect(result.current.busy).toBe(true);
     act(() => ws.onmessage?.({ data: JSON.stringify({ type: 'speakingEnd' }) }));
+    expect(result.current.busy).toBe(true);
+    expect(onTurnDone).not.toHaveBeenCalled();
+    act(() => ws.onmessage?.({ data: JSON.stringify({ type: 'turnDone', outcome: 'answered', replyId: 'saved-voice-answer' }) }));
+    expect(onTurnDone).toHaveBeenCalledExactlyOnceWith('thread_new', 'saved-voice-answer');
     expect(result.current.busy).toBe(false);
+  });
+
+  it('does not refresh push-to-talk history after the member interrupted the reply', async () => {
+    stubVoiceDevices();
+    const onTurnDone = vi.fn();
+    const { result } = renderHook(() => useCalVoice('club', 'conversation', undefined, { onTurnDone }));
+    await act(async () => { await result.current.start(); });
+    const ws = FakeSocket.last!;
+    act(() => result.current.bargeIn());
+    expect(result.current.busy).toBe(false);
+    act(() => ws.onmessage?.({ data: JSON.stringify({ type: 'turnDone', outcome: 'answered', replyId: 'saved-voice-answer' }) }));
+    expect(onTurnDone).not.toHaveBeenCalled();
   });
 
   it('starts in the thread it is given, and a turn that heard nothing or failed is over', async () => {
