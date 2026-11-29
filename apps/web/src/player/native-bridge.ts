@@ -73,6 +73,7 @@ interface NativeStatus extends NativeSleepState {
   readonly playbackRate: number;
   readonly readyState: number;
   readonly errorMessage?: string;
+  readonly restorePending?: true;
   /** When native saw the player in this state (ms since the epoch; D196). Absent from older builds. */
   readonly at?: number;
 }
@@ -148,6 +149,7 @@ const sources = new WeakMap<HTMLAudioElement, 'native-local' | 'native-network'>
 type NativeElementState = {
   rateAnchor?: { at: number; seconds: number };
   sleep?: NativeSleepState;
+  restorePending?: boolean;
   setSource(url: string, willPlay: boolean, handoffQueue?: NativeQueue): void;
   setRate(rate: number, speed?: number): void;
 };
@@ -179,6 +181,10 @@ export function sendNativeSleep(el: HTMLAudioElement, at: number | null, trackEn
 
 export function nativeSleepState(el: HTMLAudioElement): NativeSleepState | undefined {
   return natives.get(el)?.sleep;
+}
+
+export function nativeRestorePending(el: HTMLAudioElement): boolean {
+  return natives.get(el)?.restorePending === true;
 }
 
 /** Ask a native player for the place it kept on the device (D196): a `native-kept` event answers. */
@@ -433,6 +439,7 @@ export function createNativeAudioElement(mediaSession?: NativeMediaSession): HTM
     if (msg.type === 'advanced') {
       // Native already plays it: the element's source is that track's now, with nothing to load.
       sources.delete(el as unknown as HTMLAudioElement);
+      delete display.restorePending;
       srcValue = new URL(msg.url, location.href).href;
       // A seek the page was waiting on went with the finished track's player: native never answers it.
       seekTarget = null;
@@ -469,6 +476,7 @@ export function createNativeAudioElement(mediaSession?: NativeMediaSession): HTM
     ended = msg.ended;
     playbackRate = msg.playbackRate;
     readyState = msg.readyState;
+    display.restorePending = msg.restorePending === true;
     if (msg.event === 'timeupdate' || msg.event === 'ended') {
       display.sleep = { sleepUntil: msg.sleepUntil, sleepAtTrackEnd: msg.sleepAtTrackEnd, sleepCommandId: msg.sleepCommandId };
     }
@@ -488,6 +496,7 @@ export function createNativeAudioElement(mediaSession?: NativeMediaSession): HTM
     readyState = 0;
     delete display.rateAnchor;
     delete display.sleep;
+    delete display.restorePending;
     seeking = false;
     awaitingHandoffMetadata = false;
     paused = true;
@@ -567,6 +576,7 @@ export function createNativeAudioElement(mediaSession?: NativeMediaSession): HTM
       // only needed to reload the current source, which native does not need telling twice.
     },
     play(): Promise<void> {
+      delete display.restorePending;
       post({ type: 'play' });
       return Promise.resolve();
     },
@@ -586,6 +596,7 @@ export function createNativeAudioElement(mediaSession?: NativeMediaSession): HTM
       paused = true;
       ended = false;
       readyState = 0;
+      delete display.restorePending;
       post({ type: 'unload' });
     },
     addEventListener: target.addEventListener.bind(target),

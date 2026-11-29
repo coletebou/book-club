@@ -30,7 +30,7 @@ import { tOf } from '../reader/position';
 // Voice coordination is optional. A failed chunk load must leave the shared player mounted (D256).
 const PartyVoiceSync = lazy(() => import('./PartyVoiceSync').catch(() => ({ default: () => null })));
 import { chapterAt, chapterNamedAt } from './tracks';
-import { type NativeHandoffPlayback, type NativeKept, type NativeQueue, type NativeSelectedRate, askNativeKept, createNativeAudioElement, installNativeMediaSessionShim, isNativeApp, maxPlayableRate, nativeAudioSource, nativeSleepState, observedAt, sendNativeSleep, setAudioRate, setAudioSource } from './native-bridge';
+import { type NativeHandoffPlayback, type NativeKept, type NativeQueue, type NativeSelectedRate, askNativeKept, createNativeAudioElement, installNativeMediaSessionShim, isNativeApp, maxPlayableRate, nativeAudioSource, nativeRestorePending, nativeSleepState, observedAt, sendNativeSleep, setAudioRate, setAudioSource } from './native-bridge';
 import { chooseBookRate } from './speed-memory';
 import { useMediaSession } from './useMediaSession';
 import { nativeQueue, useNativeQueue } from './useNativeQueue';
@@ -828,7 +828,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
         const el = a();
         if (!el) return;
         void report({ restart: null });
-        if (el.readyState < 1) {
+        if (el.readyState < 1 && !nativeRestorePending(el)) {
           // The track is still loading: seek as soon as its metadata arrives.
           pendingSeek.current = Math.max(0, seconds);
           patch({ position: pendingSeek.current });
