@@ -1,5 +1,5 @@
 import { type Page, expect, test } from '@playwright/test';
-import type { ChatMessageView } from '@bookclub/shared';
+import type { ChatHistory, ChatMessageView } from '@bookclub/shared';
 import { browserAs, clubWithAlice, makeClub } from '../helpers/api';
 
 /** One chat bubble, by the text it holds. */
@@ -48,6 +48,44 @@ test('the sender can see an accepted message before chat’s live connection is 
     await expect(sent).toHaveAttribute('data-message-id', message.id);
   } finally {
     releaseHistory();
+    await context.close();
+  }
+});
+
+test('chat recovers a dropped send response without saving a second message', async ({ browser }) => {
+  const club = await makeClub([]);
+  const context = await browserAs(browser, club.owner, { serviceWorkers: 'block' });
+  try {
+    const page = await context.newPage();
+    const chatUrl = `/api/clubs/${club.id}/chat`;
+    const attempts: Array<{ clientId: string; status: number; id: string }> = [];
+    await page.routeWebSocket('**/ws', () => {});
+    await page.route((url) => url.pathname === chatUrl && !url.search, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      const response = await route.fetch();
+      const { clientId } = route.request().postDataJSON() as { clientId: string };
+      const { id } = await response.json() as ChatMessageView;
+      attempts.push({ clientId, status: response.status(), id });
+      if (attempts.length === 1) return route.abort();
+      await route.fulfill({ response });
+    });
+    await page.goto(`/clubs/${club.id}/chat`);
+    await expect(page.getByText('No messages yet. Say hello.')).toBeVisible();
+    const input = page.getByTestId('chat-input');
+    const text = 'Only one copy of this chapter question.';
+    await input.fill(text);
+    await page.getByTestId('chat-send').click();
+
+    await expect.poll(() => attempts.map((attempt) => attempt.status)).toEqual([201, 200]);
+    expect(attempts[0]!.clientId).toBeTruthy();
+    expect(attempts[1]).toEqual({ ...attempts[0]!, status: 200 });
+    await expect(input).toHaveValue('');
+    await expect(bubble(page, text)).toHaveAttribute('data-message-id', attempts[0]!.id);
+    const stored = await club.owner.api.get(`${chatUrl}?channel=general`);
+    expect(stored.status()).toBe(200);
+    const history = await stored.json() as ChatHistory;
+    expect(history.messages.map((message) => message.id)).toEqual([attempts[0]!.id]);
+  } finally {
     await context.close();
   }
 });

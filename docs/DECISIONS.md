@@ -8120,3 +8120,15 @@ both fell from 25 to zero over five seconds with 19 real clocks. The instrumente
 checks received audiobook presence during the timed sample, page turns, pause and a live marker
 from another reader in the same book. The Chromium check runs in the Web performance workflow
 against a separate instrumented build. Existing read-along and retry behavior passes in both engines.
+
+## D329. Chat confirms a send after a dropped response
+
+**Decision.** Chat tries one transport failure again after the short retry delay while the
+browser is online and the original account session still owns the page. It repeats the same
+body, client ID and expected user. The server's existing deduplication returns the saved message
+if the first request reached it. Channel and thread confirmation still use the gated history
+refresh in D288. A server refusal keeps its HTTP status if its body drops. A refusal or a
+second transport failure returns to the composer.
+
+**Rejected.** Generating a fresh client ID for an automatic retry can store the same message
+twice. Retrying after the page session ends can send a draft the member already left behind.
