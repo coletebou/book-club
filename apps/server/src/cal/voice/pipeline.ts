@@ -80,9 +80,11 @@ function spoken(voice: TtsVoice): SpokenVoice {
   return voice.kind === 'narrator' ? { kind: 'narrator', narrator: voice.narrator, source: voice.source, rate: voice.settings.rate } : { kind: 'cal' };
 }
 
-export type VoiceTurnOutcome = 'silent' | 'stopped' | 'answered';
+type VoiceTurnResult =
+  | { readonly outcome: 'silent' | 'stopped' }
+  | { readonly outcome: 'answered'; readonly replyId: string };
 
-export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnOutcome> {
+export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResult> {
   const verifyActive = () => {
     input.signal.throwIfAborted();
     input.verifyAccess?.();
@@ -94,9 +96,9 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnOutc
   // Account for a completed transcription even when the listener interrupted the turn.
   verifyActive();
   // Continuous mode reserves the single spoken word "stop" as a command (D273).
-  if (input.handsFree && /^stop[.!?]*$/i.test(transcript.trim())) return 'stopped';
+  if (input.handsFree && /^stop[.!?]*$/i.test(transcript.trim())) return { outcome: 'stopped' };
   input.onTranscript?.(transcript);
-  if (transcript.trim().length === 0) return 'silent';
+  if (transcript.trim().length === 0) return { outcome: 'silent' };
   input.signal.throwIfAborted();
 
   const conversation = conversationById(input.ctx.db, input.conversationId);
@@ -121,10 +123,10 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnOutc
     },
   );
   verifyActive();
-  insertMessage(input.ctx.db, { conversationId: input.conversationId, role: 'assistant', content: result.content, wholeSeries: input.wholeSeries, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
+  const reply = insertMessage(input.ctx.db, { conversationId: input.conversationId, role: 'assistant', content: result.content, wholeSeries: input.wholeSeries, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
 
   await speakCalReply(input, conversation?.book_id ?? null, textForSpeech(result.content));
-  return 'answered';
+  return { outcome: 'answered', replyId: reply.id };
 }
 
 /** Spoken replies share narrator selection, caching and cost accounting across transports. */

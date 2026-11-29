@@ -7,6 +7,7 @@ import { type Client, type TestApp, allowCal, closeApp, joinClub, makeTestApp, s
 interface VoiceEvent {
   readonly type: string;
   readonly outcome?: string;
+  readonly replyId?: string;
   readonly text?: string;
 }
 
@@ -90,16 +91,19 @@ describe('Cal voice turns', () => {
     expect(await silent).toEqual([{ type: 'turnDone', outcome: 'silent' }]);
     expect(app.ctx.db.all('SELECT id FROM cal_cost_log')).toHaveLength(0);
 
+    const replyIds: (string | undefined)[] = [];
     for (let i = 0; i < 2; i += 1) {
       const turn = nextEvents(socket, (e) => e.type === 'turnDone');
       sendTurn(socket);
       const events = await turn;
       expect(events[0]).toEqual({ type: 'transcript', text: 'Tell me about chapter one.' });
       expect(events.find((e) => e.type === 'audio')).toBeDefined();
-      expect(events.slice(-2)).toEqual([{ type: 'speakingEnd' }, { type: 'turnDone', outcome: 'answered' }]);
+      replyIds.push(events.at(-1)?.replyId);
+      expect(events.slice(-2)).toEqual([{ type: 'speakingEnd' }, { type: 'turnDone', outcome: 'answered', replyId: expect.any(String) }]);
     }
-    const detail = await owner.json<{ messages: { role: string }[] }>(owner.get(`/api/cal/conversations/${id}`), 200);
+    const detail = await owner.json<{ messages: { id: string; role: string }[] }>(owner.get(`/api/cal/conversations/${id}`), 200);
     expect(detail.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'assistant']);
+    expect(replyIds).toEqual(detail.messages.filter((m) => m.role === 'assistant').map((m) => m.id));
   });
 
   it('keeps typed and spoken questions in reply order within one conversation', async () => {
@@ -157,7 +161,7 @@ describe('Cal voice turns', () => {
       expect(await owner.json(owner.get(`/api/clubs/${club.id}/cal/conversations`), 200)).toEqual([]);
     } finally {
       complete();
-      expect((await first).at(-1)).toEqual({ type: 'turnDone', outcome: 'answered' });
+      expect((await first).at(-1)).toEqual({ type: 'turnDone', outcome: 'answered', replyId: expect.any(String) });
     }
   });
 
@@ -167,7 +171,7 @@ describe('Cal voice turns', () => {
     for (let n = 1; n <= 8; n += 1) {
       const answer = nextEvents(socket, (e) => e.type === 'turnDone');
       sendTurn(socket, { handsFree: n === 1 || handsFree });
-      expect((await answer).at(-1)).toEqual({ type: 'turnDone', outcome: 'answered', ...(n === 8 ? { limitReached: true } : {}) });
+      expect((await answer).at(-1)).toEqual({ type: 'turnDone', outcome: 'answered', replyId: expect.any(String), ...(n === 8 ? { limitReached: true } : {}) });
     }
     const closed = new Promise<number>((resolve) => socket.once('close', resolve));
     sendTurn(socket, { handsFree });
@@ -206,7 +210,7 @@ describe('Cal voice turns', () => {
     const question = nextEvents(socket, (e) => e.type === 'turnDone');
     sendTurn(socket, { handsFree: false });
     const events = await question;
-    expect(events.at(-1)).toEqual({ type: 'turnDone', outcome: 'answered' });
+    expect(events.at(-1)).toEqual({ type: 'turnDone', outcome: 'answered', replyId: expect.any(String) });
     expect(events.find((e) => e.type === 'transcript')).toMatchObject({ text: ' Stop! ' });
   });
 
@@ -263,7 +267,7 @@ describe('Cal voice turns', () => {
     const { socket } = await open(owner);
     const answered = nextEvents(socket, (e) => e.type === 'turnDone');
     sendTurn(socket);
-    expect((await answered).at(-1)).toEqual({ type: 'turnDone', outcome: 'answered' });
+    expect((await answered).at(-1)).toEqual({ type: 'turnDone', outcome: 'answered', replyId: expect.any(String) });
     expect((await owner.post('/api/auth/signout')).statusCode).toBe(204);
     const closed = new Promise<number>((resolve) => socket.once('close', resolve));
     sendTurn(socket);
@@ -276,7 +280,7 @@ describe('Cal voice turns', () => {
     const { socket } = await open(member);
     const answered = nextEvents(socket, (e) => e.type === 'turnDone');
     sendTurn(socket);
-    expect((await answered).at(-1)).toEqual({ type: 'turnDone', outcome: 'answered' });
+    expect((await answered).at(-1)).toEqual({ type: 'turnDone', outcome: 'answered', replyId: expect.any(String) });
     const { user } = await member.json<{ user: { id: string } }>(member.get('/api/me'), 200);
     expect((await owner.delete(`/api/clubs/${club.id}/members/${user.id}`)).statusCode).toBe(204);
     const closed = new Promise<number>((resolve) => socket.once('close', resolve));
