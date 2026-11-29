@@ -553,7 +553,7 @@ describe('streaming with a media ticket (D219, mocked Expo modules)', () => {
         queues: new KeptQueues({ read: async () => JSON.stringify([queue]), write: async () => {}, remove: async () => {} }),
         engine: {
           playFromCar: engine.playFromCar.bind(engine),
-          isPlayingCarBook: engine.isPlayingCarBook.bind(engine),
+          carBookPlace: engine.carBookPlace.bind(engine),
           cancelCarStartForOtherBook: engine.cancelCarStartForOtherBook.bind(engine),
           carDisconnected: engine.carDisconnected.bind(engine),
           keptPlace: engine.keptPlace.bind(engine),
@@ -576,6 +576,47 @@ describe('streaming with a media ticket (D219, mocked Expo modules)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([
+    { row: 'current file chapter', embedded: false, earlier: false },
+    { row: 'current embedded chapter', embedded: true, earlier: false },
+    { row: 'earlier embedded chapter', embedded: true, earlier: true },
+  ])('starts the $row after a paused car skip', async ({ embedded, earlier }) => {
+    mocks.list.mockResolvedValue([]);
+    engine = new NativeAudioEngine(() => {}, {
+      progress: { serverUrl: 'https://books.test', fetch: vi.fn().mockResolvedValue({ ok: true }), now: Date.now, inBackground: () => false },
+    });
+    const queue = { bookId: 'book01', editionId: 'ed_00001', userId: 'user-a', title: 'Earthsea', author: 'Ursula', artworkUrl: null, at: 1, tracks: [{ url: T, title: 'Chapter' }],
+      ...(embedded && { chapters: [{ track: 0, ms: 0, title: 'The Start' }, { track: 0, ms: 45_000, title: 'The Turning' }] }) };
+    const snapshot = { generatedAt: 1, current: { bookId: 'book01', clubId: 'club01', clubName: 'Book Club', title: 'Earthsea', author: 'Ursula', coverUrl: 'https://books.test/cover', t: 0, percent: 0, label: 'Chapter', format: 'audio', finished: false, at: 1, stop: null }, others: [] };
+    const driver = new CarPlayDriver({
+      native: { setCarPlayModel: vi.fn(), widgetSnapshot: () => JSON.stringify(snapshot) },
+      queues: new KeptQueues({ read: async () => JSON.stringify([queue]), write: async () => {}, remove: async () => {} }),
+      engine, serverPlace: vi.fn(async () => null),
+    });
+    const started = driver.command('book:book01');
+    await settle();
+    const listen = mocks.player.addListener.mock.calls.at(-1)![1] as (s: AudioStatus) => void;
+    const heard = earlier ? 37.5 : 52.5;
+    mocks.player.currentTime = heard;
+    listen(status({ playing: true, currentTime: heard }));
+    await started;
+    driver.dismiss();
+    listen(status({ playing: false, currentTime: heard }));
+    // A native skip updates the player's clock before the next status reaches JavaScript.
+    mocks.player.currentTime = 67.5;
+    expect(await engine.keptPlace()).toMatchObject({ locator: { ms: heard * 1000 } });
+
+    const starting = driver.command(embedded ? `chapter-at:book01:0:${earlier ? 0 : 45000}` : 'chapter:book01:0');
+    await settle();
+    if (earlier) expect(mocks.player.seekTo).not.toHaveBeenCalled();
+    else expect(mocks.player.seekTo).toHaveBeenLastCalledWith(67.5, 0, 0);
+    expect(driver.model().nav?.to).not.toBe('nowPlaying');
+    const latest = mocks.player.addListener.mock.calls.at(-1)![1] as (s: AudioStatus) => void;
+    latest(status({ playing: true, currentTime: earlier ? 0 : 67.5 }));
+    await starting;
+    expect(driver.model().nav?.to).toBe('nowPlaying');
   });
 
   it.each([false, true])('reopens Now Playing from Continue and the active chapter without replacing playback (embedded: %s)', async (embedded) => {
@@ -601,10 +642,10 @@ describe('streaming with a media ticket (D219, mocked Expo modules)', () => {
     driver.dismiss();
     expect(tk.get).toHaveBeenCalledWith('ed_00001', 'user-a');
     tk.get.mockClear();
-    expect(engine.isPlayingCarBook({ ...queue, bookId: 'book02' })).toBe(false);
-    expect(engine.isPlayingCarBook({ ...queue, userId: 'user-b' })).toBe(false);
-    expect(engine.isPlayingCarBook({ ...queue, editionId: 'ed_00002' })).toBe(false);
-    expect(engine.isPlayingCarBook({ ...queue, tracks: [{ url: 'https://books.test/media/editions/ed_00001/tracks/4', title: 'Other chapter' }] })).toBe(false);
+    expect(engine.carBookPlace({ ...queue, bookId: 'book02' })).toBeNull();
+    expect(engine.carBookPlace({ ...queue, userId: 'user-b' })).toBeNull();
+    expect(engine.carBookPlace({ ...queue, editionId: 'ed_00002' })).toBeNull();
+    expect(engine.carBookPlace({ ...queue, tracks: [{ url: 'https://books.test/media/editions/ed_00001/tracks/4', title: 'Other chapter' }] })).toBeNull();
 
     const reopened = driver.command(driver.model().continue?.id);
     await settle();
@@ -742,7 +783,7 @@ describe('CarPlay drives the player (D221)', () => {
     mocks.player.playing = true;
     listener()(status({ playing: true, currentTime: 19 }));
     expect(engine.livePlace()).toMatchObject({ bookId: 'b1', playing: true });
-    expect(engine.isPlayingCarBook(carQueue)).toBe(false);
+    expect(engine.carBookPlace(carQueue)).toBeNull();
   });
 
   it.each(['lookup', 'seek', 'playing'] as const)('selects the newer car book while the previous source is in %s', async (phase) => {
