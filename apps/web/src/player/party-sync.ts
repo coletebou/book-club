@@ -26,7 +26,7 @@ export class PartyAudioSync {
       // seek or track chase, and no shared Pause either. Releasing the hold resyncs straight away.
       decision = 'suspended';
     } else if (s.track !== p.track) {
-      audio.setTrack(p.track, expected, p.playing);
+      audio.setTrack(p.track, expected, p.playing && !s.blocked);
       audio.setRate(p.rate, { temporary: true });
       this.lastSeekAt = now;
       this.lastSeekStateAt = p.updatedAt;
@@ -52,8 +52,8 @@ export class PartyAudioSync {
     }
     let forced: PartyDiagnosticInput['forced'] = 'none';
     if ((!p.playing || audio.held) && (!el.paused || s.playing)) { audio.pause(); forced = 'pause'; }
-    // Track changes already arrange autoplay. A failed current file waits for a local retry (D337).
-    else if (p.playing && el.paused && !el.error && el.readyState >= 1 && decision !== 'track' && decision !== 'suspended') { void audio.play(); forced = 'play'; }
+    // Track changes arrange autoplay. File errors and gesture refusals wait for a local tap (D337, D338).
+    else if (p.playing && el.paused && !el.error && !s.blocked && el.readyState >= 1 && decision !== 'track' && decision !== 'suspended') { void audio.play(); forced = 'play'; }
     const sample = decision === 'suspended' ? entering : decision !== 'steady';
     if (sample || forced !== 'none' || now - this.lastSampleAt >= 5000) {
       this.lastSampleAt = now;

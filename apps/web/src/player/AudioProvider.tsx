@@ -414,8 +414,13 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   /** Play, saying so when the browser refuses for want of a tap (D194); any other refusal (a newer source, a pause) is not news. */
   const startNow = useCallback(
     (a: HTMLAudioElement) => {
+      const source = a.src;
       void a.play().catch((err: unknown) => {
-        if (err instanceof Error && err.name === 'NotAllowedError') patch({ blocked: true });
+        if (!(err instanceof Error) || err.name !== 'NotAllowedError' || a.src !== source || !a.paused) return;
+        // D338: Late metadata must respect the refusal before React renders the local Play.
+        const room = partyRef.current;
+        if (room && room.editionId === stateRef.current.edition?.id) autoplayNext.current = false;
+        patch({ blocked: true });
       });
     },
     [patch],
@@ -1029,6 +1034,17 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     };
     partyCommandRef.current = sendShared;
     const shared = partyTransport(ctl, () => partyRef.current, sendShared, intendedPlaying);
+    const playRoomHere = async () => {
+      expirePartySleep();
+      const room = partyRef.current;
+      if (!room || !needsRoomPlayTap()) return;
+      if (a()?.error) {
+        // D337: Catch up to the room before replaying the failed file in this tap.
+        const duration = (stateRef.current.edition?.tracks[room.track]?.durationMs ?? 0) / 1000;
+        const expected = projectPosition(room, Date.now());
+        loadTrack(room.track, duration > 0 ? Math.min(expected, duration) : expected, true);
+      } else await ctl.play();
+    };
     const wakeFromSleep = () => {
       expirePartySleep();
       const p = partyRef.current;
@@ -1043,22 +1059,13 @@ export function AudioProvider({ children }: { children: ReactNode }) {
         return shared.play();
       }
       syncParty(p, ctl);
-      return Promise.resolve();
+      // D338: A deliberate wake is also the playback gesture after a browser refusal.
+      return stateRef.current.blocked ? playRoomHere() : Promise.resolve();
     };
     return {
       ...ctl, ...shared,
       async play() { await (wakeFromSleep() ?? shared.play()); },
-      async playRoomHere() {
-        expirePartySleep();
-        const room = partyRef.current;
-        if (!room || !needsRoomPlayTap()) return;
-        if (a()?.error) {
-          // D337: Catch up to the room before replaying the failed file in this tap.
-          const duration = (stateRef.current.edition?.tracks[room.track]?.durationMs ?? 0) / 1000;
-          const expected = projectPosition(room, Date.now());
-          loadTrack(room.track, duration > 0 ? Math.min(expected, duration) : expected, true);
-        } else await ctl.play();
-      },
+      playRoomHere,
       pause() { if (!isPartySleeping()) shared.pause(); },
       toggle() { if (!wakeFromSleep()) shared.toggle(); },
       get state() { return stateRef.current; },
