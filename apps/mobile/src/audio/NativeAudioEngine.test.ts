@@ -1745,7 +1745,7 @@ describe('CarPlay drives the player (D221)', () => {
     }
   });
 
-  it('keeps a recovered phone track paused when sleep expires during its network fallback', async () => {
+  it.each(['during the first seek', 'after two missed seeks'] as const)('keeps a recovered phone track paused after an offline error %s', async (when) => {
     let now = 1_000;
     engine = new NativeAudioEngine(() => {}, { now: () => now });
     const phoneTrack = 'https://books.test/media/editions/phone-edition/tracks/0';
@@ -1764,19 +1764,24 @@ describe('CarPlay drives the player (D221)', () => {
     const opening = engine.playFromCar(carQueue, meta, 0, 0);
     let finishLocalSeek!: () => void;
     let finishNetworkSeek!: () => void;
-    mocks.player.seekTo
-      .mockImplementationOnce(() => new Promise<void>((resolve) => { finishLocalSeek = resolve; }))
-      .mockImplementationOnce((seconds: number) => new Promise<void>((resolve) => {
-        finishNetworkSeek = () => { mocks.player.currentTime = seconds; resolve(); };
-      }));
+    if (when === 'after two missed seeks') {
+      const miss = async () => { mocks.player.currentTime = 0; };
+      mocks.player.seekTo.mockImplementationOnce(miss).mockImplementationOnce(miss);
+    } else {
+      mocks.player.seekTo.mockImplementationOnce(() => new Promise<void>((resolve) => { finishLocalSeek = resolve; }));
+    }
+    mocks.player.seekTo.mockImplementationOnce((seconds: number) => new Promise<void>((resolve) => {
+      finishNetworkSeek = () => { mocks.player.currentTime = seconds; resolve(); };
+    }));
 
     engine.carDisconnected();
     await expect(opening).resolves.toBe(false);
     finishLookup([]);
-    await tick(); await tick();
+    for (let i = 0; i < 6; i++) await tick();
     expect(mocks.create).toHaveBeenLastCalledWith({ uri: DIR + phoneFile });
+    if (when === 'after two missed seeks') expect(mocks.player.seekTo.mock.calls).toEqual([[31.5], [31.5, 1_000, 1_000]]);
     listener()(status({ isLoaded: false, error: 'Offline copy could not play' }));
-    finishLocalSeek();
+    if (when === 'during the first seek') finishLocalSeek();
     await tick();
     expect(mocks.create).toHaveBeenLastCalledWith({ uri: phoneTrack });
     expect(mocks.player.seekTo).toHaveBeenLastCalledWith(31.5);
@@ -1788,6 +1793,97 @@ describe('CarPlay drives the player (D221)', () => {
     expect(mocks.player.play).toHaveBeenCalledTimes(plays);
     expect(engine.sleepTimer().at).toBeNull();
     send({ type: 'play' });
+    expect(mocks.player.play).toHaveBeenCalledTimes(plays + 1);
+  });
+
+  it.each(['player creation', 'player setup', 'both seeks', 'second car cancellation'] as const)('retries a phone recovery from the saved place after %s', async (failure) => {
+    const phoneTrack = 'https://books.test/media/editions/phone-edition/tracks/0';
+    const phoneFile = `${offlineBaseName(phoneTrack)}.mp3`;
+    mocks.list.mockResolvedValue([phoneFile]);
+    send({ type: 'queue', queue: { ...carQueue, editionId: 'phone-edition', tracks: [{ url: phoneTrack, title: 'Earlier chapter' }] } });
+    send({ type: 'load', url: phoneTrack });
+    await tick(); await tick();
+    send({ type: 'play' });
+    mocks.player.currentTime = 31.5;
+    listener()(status({ playing: true, currentTime: 30 }));
+    const plays = mocks.player.play.mock.calls.length;
+    let finishLookup!: (entries: string[]) => void;
+    mocks.list.mockReturnValueOnce(new Promise<string[]>((resolve) => { finishLookup = resolve; }));
+    const opening = engine.playFromCar(carQueue, meta, 0, 0);
+    if (failure === 'both seeks') {
+      const miss = async () => {
+        mocks.player.currentTime = 0.5;
+        listener()(status({ currentTime: 0.5 }));
+      };
+      mocks.player.seekTo.mockImplementationOnce(miss).mockImplementationOnce(miss);
+    } else if (failure === 'player setup') {
+      mocks.player.setPlaybackRate.mockImplementationOnce(() => { throw new Error('Could not set the initial rate'); });
+    } else {
+      mocks.create.mockImplementationOnce(() => { throw new Error('Could not open the phone track'); });
+    }
+
+    const removes = mocks.player.remove.mock.calls.length;
+    engine.carDisconnected();
+    await expect(opening).resolves.toBe(false);
+    finishLookup([]);
+    for (let i = 0; i < 6; i++) await tick();
+    expect(engine.drivenByCar()).toBe(false);
+    expect(mocks.player.play).toHaveBeenCalledTimes(plays);
+    await vi.waitFor(() => expect(toPage()).toContainEqual(expect.objectContaining({ type: 'status', event: 'error', paused: true, currentTime: 31.5 })));
+    expect(toPage()).toContainEqual(expect.objectContaining({ type: 'status', event: 'timeupdate', paused: true, currentTime: 31.5 }));
+    expect(toPage()).not.toContainEqual(expect.objectContaining({ type: 'status', currentTime: 0.5 }));
+    expect(mocks.removeFile).not.toHaveBeenCalledWith(DIR + phoneFile, expect.anything());
+    if (failure === 'player setup') expect(mocks.player.remove).toHaveBeenCalledTimes(removes + 1);
+
+    if (failure === 'second car cancellation') {
+      mocks.list.mockReturnValueOnce(new Promise<string[]>((resolve) => { finishLookup = resolve; }));
+      const nextOpening = engine.playFromCar(carQueue, meta, 0, 0);
+      engine.carDisconnected();
+      await expect(nextOpening).resolves.toBe(false);
+      finishLookup([]);
+      for (let i = 0; i < 6; i++) await tick();
+      expect(mocks.player.seekTo).toHaveBeenLastCalledWith(31.5);
+      expect(mocks.player.play).toHaveBeenCalledTimes(plays);
+    }
+
+    const creates = mocks.create.mock.calls.length;
+    send({ type: 'play' });
+    for (let i = 0; i < 6; i++) await tick();
+    expect(mocks.create).toHaveBeenCalledTimes(failure === 'second car cancellation' ? creates : creates + 1);
+    expect(mocks.create).toHaveBeenLastCalledWith({ uri: DIR + phoneFile });
+    expect(mocks.player.seekTo).toHaveBeenLastCalledWith(31.5);
+    expect(mocks.player.play).toHaveBeenCalledTimes(plays + 1);
+  });
+
+  it('retries the phone track at the chapter start when its stream fallback fails to open', async () => {
+    const phoneTrack = 'https://books.test/media/editions/phone-edition/tracks/0';
+    const phoneFile = `${offlineBaseName(phoneTrack)}.mp3`;
+    mocks.list.mockResolvedValue([phoneFile]);
+    send({ type: 'queue', queue: { ...carQueue, editionId: 'phone-edition', tracks: [{ url: phoneTrack, title: 'Earlier chapter' }] } });
+    send({ type: 'load', url: phoneTrack });
+    await tick(); await tick();
+    send({ type: 'play' });
+    listener()(status({ playing: true, currentTime: 0 }));
+    let finishLookup!: (entries: string[]) => void;
+    mocks.list.mockReturnValueOnce(new Promise<string[]>((resolve) => { finishLookup = resolve; }));
+    const opening = engine.playFromCar(carQueue, meta, 0, 0);
+    engine.carDisconnected();
+    await expect(opening).resolves.toBe(false);
+    finishLookup([]);
+    await tick(); await tick();
+    expect(mocks.create).toHaveBeenLastCalledWith({ uri: DIR + phoneFile });
+    mocks.create.mockImplementationOnce(() => { throw new Error('Could not open the stream'); });
+    listener()(status({ isLoaded: false, currentTime: 0, error: 'Offline copy could not play' }));
+    await tick(); await tick();
+    expect(mocks.create).toHaveBeenLastCalledWith({ uri: phoneTrack });
+    expect(toPage()).toContainEqual(expect.objectContaining({ type: 'status', event: 'error', paused: true, currentTime: 0 }));
+
+    const creates = mocks.create.mock.calls.length;
+    const plays = mocks.player.play.mock.calls.length;
+    send({ type: 'play' });
+    await tick(); await tick();
+    expect(mocks.create).toHaveBeenCalledTimes(creates + 1);
+    expect(mocks.create).toHaveBeenLastCalledWith({ uri: phoneTrack });
     expect(mocks.player.play).toHaveBeenCalledTimes(plays + 1);
   });
 
