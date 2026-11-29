@@ -1059,12 +1059,16 @@ export function AudioProvider({ children }: { children: ReactNode }) {
         return shared.play();
       }
       syncParty(p, ctl);
-      // D338: A deliberate wake is also the playback gesture after a browser refusal.
-      return stateRef.current.blocked ? playRoomHere() : Promise.resolve();
+      // D336, D338: A deliberate wake can also recover the local browser or a failed file.
+      return playRoomHere();
     };
     return {
       ...ctl, ...shared,
-      async play() { await (wakeFromSleep() ?? shared.play()); },
+      async play() {
+        expirePartySleep();
+        if (needsRoomPlayTap()) return playRoomHere();
+        await (wakeFromSleep() ?? shared.play());
+      },
       playRoomHere,
       pause() { if (!isPartySleeping()) shared.pause(); },
       toggle() { if (!wakeFromSleep()) shared.toggle(); },

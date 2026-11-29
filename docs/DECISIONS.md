@@ -8148,6 +8148,9 @@ existing room sync keeps it at the shared place. The local start clears the prom
 sleep or voice hold still governs playback, and a paused room follows its normal authority.
 The player keeps focus on the control as room authority returns. The reader uses this same
 room action while joined and keeps its page-based start prompt for solo listening.
+Media Session Play uses this local recovery for a playing room. A sleep deadline that has
+just expired is applied before routing the Play. A deliberate wake can retry a failed file
+or start a browser that needs a gesture.
 
 **Rejected.** A second shared Play asks for a room command even though only this browser needs a tap.
 

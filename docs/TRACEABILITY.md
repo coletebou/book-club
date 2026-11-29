@@ -697,6 +697,7 @@ together; an optional Live Activity and iOS widgets.
 | PL84 | A guest can retry a failed room file at the shared clock (D337) | `AudioProvider.tsx`, `party-sync.ts` | `e2e/tests/reader-party.spec.ts` aborts the guest file request, advances the host’s place, then verifies the first audio time against the projected clock and no shared command. `party-transport.test.ts` covers an error after metadata and a later room file change |
 | PL85 | Local room audio waits for a playback action after gesture refusal (D338) | `AudioProvider.tsx`, `party-sync.ts` | `e2e/tests/reader-party.spec.ts` verifies that opening Speed leaves the browser quiet through sync and delayed metadata, and that a subsequent Play or sleep wake starts it. `party-transport.test.ts` checks that a room file change prepares audio while paused |
 | PL86 | The reader player stays readable and usable at 200% text on a narrow phone (D339) | `apps/web/src/styles/formats.css` | `e2e/tests/reader-party.spec.ts` checks the reader sheet’s room explanation, all five transport controls and zero horizontal overflow at 320 pixels, then verifies host handoff |
+| PL88 | Media Session Play recovers a blocked or failed local player in a playing room (D336) | `apps/web/src/player/AudioProvider.tsx`, `useMediaSession.ts` | `AudioProvider.test.tsx` invokes the registered Play handler for host-only browser failures and expired sleep. It checks local recovery in an open room and guards for a paused room or local hold |
 
 ## Multi-track time skips (D292)
 
