@@ -53,6 +53,7 @@ export interface CarPlayNative {
 export interface CarPlayEngine {
   playFromCar(queue: Queue, metadata: AudioMetadata, track: number, ms: number): Promise<boolean>;
   isPlayingCarBook(queue: KeptQueue, chapter?: { track: number; ms?: number }): boolean;
+  cancelCarStartForOtherBook(bookId: string): void;
   carDisconnected(): void;
   keptPlace(): Promise<KeptPlace | null>;
   prewarmCarStart?(queue: Pick<Queue, 'editionId' | 'tracks' | 'userId'>, track: number, current: () => boolean): Promise<void>;
@@ -281,6 +282,8 @@ export class CarPlayDriver {
       this.go('nowPlaying');
       return;
     }
+    // Keep a superseded source quiet while the new place is loading (D241).
+    this.deps.engine.cancelCarStartForOtherBook(queue.bookId);
     const keptPlace = this.deps.engine.keptPlace();
     const serverPlace = this.deps.serverPlace(queue.bookId).catch(() => undefined);
     const current = () => tap === this.tap;
