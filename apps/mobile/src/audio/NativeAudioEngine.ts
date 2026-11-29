@@ -305,6 +305,11 @@ export class NativeAudioEngine {
     return this.car;
   }
 
+  /** The account of the queue the car started, including while its track is opening (D284). */
+  carAccount(): string | null {
+    return this.car ? this.queue?.userId ?? null : null;
+  }
+
   /** A row for the book or chapter already playing can reopen Now Playing without a new load. */
   isPlayingCarBook(queue: Pick<Queue, 'bookId' | 'editionId' | 'userId' | 'tracks' | 'chapters'>, chapter?: { track: number; ms?: number }): boolean {
     const here = this.playingCarPlace(queue);

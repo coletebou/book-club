@@ -23,7 +23,7 @@ function bridge(): { postMessage(json: string): void } | null {
 export interface WidgetsMessage {
   readonly type: 'widgets';
   readonly signedIn: boolean;
-  /** Used by the shell's reaction outbox. The native widget snapshot omits this field (D283). */
+  /** The shell binds pending reactions and the published CarPlay snapshot to this account (D283, D284). */
   readonly userId?: string;
   readonly snapshot: WidgetSnapshot;
   /** Absolute URLs of each book's square cover (D190), current first. */

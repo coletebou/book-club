@@ -160,6 +160,73 @@ describe('the audiobooks kept on the device for the car (D221)', () => {
     expect(queues.all().map((saved) => saved.bookId)).toEqual(['book01']);
   });
 
+  it.each(['connect', 'another queue report'])('persists a queue after a refused write and %s', async (trigger) => {
+    const old = queue('book01', 5);
+    const bookmark = { trackUrl: old.tracks[1]!.url, ms: 5_000 };
+    let stored = JSON.stringify([{ ...old, bookmark }]);
+    const file = {
+      read: vi.fn(async () => stored),
+      write: vi.fn(async (json: string) => { stored = json; }).mockRejectedValueOnce(new Error('write refused')),
+      remove: async () => {},
+    };
+    const queues = new KeptQueues(file);
+    await queues.ready;
+    const current = { ...old, title: 'New title' };
+    queues.keep(current);
+    await vi.waitFor(() => expect(file.write).toHaveBeenCalledOnce());
+    expect(queues.get('book01')).toMatchObject({ title: 'New title', bookmark });
+    expect(JSON.parse(stored)[0].title).toBe(old.title);
+
+    if (trigger === 'connect') await queues.reload();
+    else queues.keep(current);
+    await vi.waitFor(() => expect(file.write).toHaveBeenCalledTimes(2));
+    const restarted = new KeptQueues(file);
+    await restarted.ready;
+    expect(restarted.get('book01')).toMatchObject({ title: 'New title', bookmark });
+  });
+
+  it('writes the new account after sign-out even if the old account has a write queued', async () => {
+    let stored: string | null = JSON.stringify([queue('book01', 5)]);
+    const file = {
+      read: async () => stored,
+      write: vi.fn(async (json: string) => { stored = json; }),
+      remove: vi.fn(async () => { stored = null; }),
+    };
+    const queues = new KeptQueues(file);
+    await queues.ready;
+    queues.keep(queue('book02', 6));
+    queues.clear();
+    queues.keep({ ...queue('book03', 7), userId: 'u2' });
+    await new Promise((resolve) => setTimeout(resolve, 0)); // Let the queued file operations settle.
+
+    expect(file.remove).toHaveBeenCalledOnce();
+    expect(file.write).toHaveBeenCalledOnce();
+    const restarted = new KeptQueues(file);
+    await restarted.ready;
+    expect(restarted.all().map(({ bookId, userId }) => [bookId, userId])).toEqual([['book03', 'u2']]);
+  });
+
+  it('clears the saved queue and bookmark if sign-out removal fails', async () => {
+    const old = queue('book01', 5);
+    const bookmark = { trackUrl: old.tracks[1]!.url, ms: 5_000 };
+    let stored = JSON.stringify([{ ...old, bookmark }]);
+    const file = {
+      read: async () => stored,
+      write: vi.fn(async (json: string) => { stored = json; }),
+      remove: vi.fn(async () => { throw new Error('remove refused'); }),
+    };
+    const queues = new KeptQueues(file);
+    await queues.ready;
+    queues.keep({ ...old, title: 'New title' });
+    queues.clear();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(file.remove).toHaveBeenCalledOnce();
+    const restarted = new KeptQueues(file);
+    await restarted.ready;
+    expect(restarted.all()).toEqual([]);
+  });
+
   it('keeps the saved bookmark when fresh metadata arrives before the file has been read', async () => {
     let release!: (json: string) => void;
     const first = new Promise<string>((resolve) => { release = resolve; });
@@ -243,18 +310,28 @@ describe('the audiobooks kept on the device for the car (D221)', () => {
     expect(queues.all().map((saved) => saved.bookId)).toEqual(['book01']);
   });
 
-  it('keeps nothing of the file when signed out before it was read, and never writes after removing', async () => {
+  it.each([false, true])('removes the file on sign-out while a read is pending (earlier empty read: %s)', async (loadedEmpty) => {
     let release: (json: string) => void = () => {};
     const order: string[] = [];
-    const file = { read: () => new Promise<string>((r) => (release = r)), write: vi.fn(async () => void order.push('write')), remove: vi.fn(async () => void order.push('remove')) };
+    const read = vi.fn<() => Promise<string | null>>(() => new Promise<string>((r) => (release = r)));
+    if (loadedEmpty) read.mockResolvedValueOnce(null);
+    const file = { read, write: vi.fn(async () => void order.push('write')), remove: vi.fn(async () => void order.push('remove')) };
     const q = new KeptQueues(file);
+    if (loadedEmpty) {
+      await q.ready;
+      void q.reload();
+    }
     q.keep(queue('b9', 1));
+    await Promise.resolve();
     q.clear();
+    await new Promise((r) => setTimeout(r, 0));
+    const beforeRead = [...order];
     release(JSON.stringify([queue('b0', 1)]));
     await q.ready;
     await new Promise((r) => setTimeout(r, 0));
     expect(q.all()).toEqual([]);
-    expect(order).toEqual(['write', 'remove']);
+    expect(beforeRead).toEqual(['remove']);
+    expect(order).toEqual(['remove']);
   });
 });
 
