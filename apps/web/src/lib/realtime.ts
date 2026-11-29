@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
 import type { ClientMessage, Locator, PresenceEntry, ServerMessage, VoiceRoomKind, VoiceRoomState } from '@bookclub/shared';
 import { syncMemberBlocks } from './moderation';
@@ -463,6 +463,26 @@ export function useClubPresenceSnapshot(clubId: string | undefined): ReadonlyMap
 export function useClubPresence(clubId: string | undefined): ReadonlyMap<string, PresenceEntry> {
   useClubSubscription(clubId);
   return useClubPresenceSnapshot(clubId);
+}
+
+/** Live places drawn by this reader's progress bar (D315). */
+export function useBookPresence(clubId: string, bookId: string): ReadonlyMap<string, PresenceEntry> {
+  useClubSubscription(clubId);
+  const snapshot = useMemo(() => {
+    let previous = EMPTY;
+    let selected = EMPTY;
+    return () => {
+      const current = instance?.presenceOf(clubId) ?? EMPTY;
+      if (current === previous) return selected;
+      previous = current;
+      const next = new Map([...current].filter(([, entry]) => entry.reading?.bookId === bookId));
+      if (next.size !== selected.size || [...next].some(([userId, entry]) => selected.get(userId) !== entry)) {
+        selected = next;
+      }
+      return selected;
+    };
+  }, [clubId, bookId]);
+  return useSyncExternalStore(subscribeToRealtime, snapshot);
 }
 
 export function useRealtimeConnected(): boolean {

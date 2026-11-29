@@ -56,6 +56,22 @@ jobs:
           trap 'rm -f "$test_audio/chat-clip.wav"; rmdir "$test_audio"' EXIT
           ffmpeg -nostdin -hide_banner -loglevel error -stream_loop -1 -i 'fixtures/audio/synthetic/01 - The Beginning.mp3' -t 36 -ac 1 -ar 16000 "$test_audio/chat-clip.wav"
           apps/server/node_modules/.bin/tsx e2e/perf/chat-voice-window.mts apps/web/dist "$test_audio/chat-clip.wav" chromium
+      - name: Check reader commits during unrelated playback
+        env:
+          HOST: 127.0.0.1
+          PORT: 47100
+          DEMO_ASSETS: ${{ github.workspace }}/fixtures
+          SEED_DEMO: '1'
+          LOG_LEVEL: warn
+        run: |
+          export DATA_DIR="$(mktemp -d)"
+          export WEB_DIST="$RUNNER_TEMP/reader-perf-dist"
+          pnpm --filter @bookclub/web exec vite build --config "$GITHUB_WORKSPACE/e2e/perf/reader-commits.config.mjs" --outDir "$WEB_DIST"
+          node apps/server/dist/main.mjs &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" || true' EXIT
+          timeout 60 bash -c 'until curl -fsS http://127.0.0.1:47100/healthz; do sleep 1; done'
+          pnpm --filter @bookclub/e2e exec playwright test -c perf/reader-commits.playwright.config.ts --project chromium-desktop --output="$RUNNER_TEMP/reader-perf-results"
       - name: Check cold Home and offline reading, then audit the signed-in demo
         env:
           HOST: 127.0.0.1
