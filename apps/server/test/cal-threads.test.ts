@@ -225,6 +225,27 @@ describe('threads with Cal (D183)', () => {
   });
 });
 
+it('refuses a rate-limited typed question before saving it', async () => {
+  const app = await makeTestApp({ CAL_TEST_FAKE_MODEL: 'true', CAL_EMBEDDING_PROVIDER: 'fake', CAL_RATE_LIMIT_PER_MINUTE: '1' });
+  try {
+    const { owner, club } = await setupOwner(app, 'Alice', 'Rabbit Hole');
+    await allowCal(owner);
+    const thread = await owner.json<ThreadSummary>(owner.post(`/api/clubs/${club.id}/cal/conversations`, {}), 201);
+    const history = `/api/cal/conversations/${thread.id}`;
+    const first = await owner.post(`${history}/messages`, { text: 'What should we read?' });
+    expect(first.statusCode).toBe(200);
+    const before = await owner.json<ThreadDetail>(owner.get(history), 200);
+    expect(before.messages.map((message) => message.role)).toEqual(['user', 'assistant']);
+
+    const rejected = await owner.post(`${history}/messages`, { text: 'When should we meet?' });
+    expect(rejected.statusCode).toBe(429);
+    expect(rejected.json()).toMatchObject({ error: { code: 'rate_limited', message: "You've asked Cal a lot in the last minute. Try again shortly." } });
+    expect(await owner.json<ThreadDetail>(owner.get(history), 200)).toEqual(before);
+  } finally {
+    await closeApp(app);
+  }
+});
+
 it('signals a stalled typed model when the HTTP server shuts down', async () => {
   const app = await makeTestApp({ CAL_TEST_FAKE_MODEL: 'true', CAL_EMBEDDING_PROVIDER: 'fake' });
   let closing: Promise<void> | undefined;

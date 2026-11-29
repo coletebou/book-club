@@ -3,6 +3,111 @@ import { PASSWORD, allowCal, browserAs, makeClub } from '../helpers/api';
 
 const messagesEndpoint = '**/api/cal/conversations/*/messages';
 
+for (const existing of [false, true]) {
+  test(`Cal keeps a rate-limited question in ${existing ? 'an existing chat' : 'a new chat'}`, async ({ browser, browserName }) => {
+    const club = await makeClub();
+    await allowCal(club.owner);
+    if (existing) {
+      const created = await club.owner.api.post(`/api/clubs/${club.id}/cal/conversations`, { data: {} });
+      expect(created.status()).toBe(201);
+      const { id } = await created.json() as { id: string };
+      const first = await club.owner.api.post(`/api/cal/conversations/${id}/messages`, { data: { text: 'What should we read?' } });
+      expect(first.status()).toBe(200);
+      expect(await first.text()).toContain('event: done');
+    }
+    const context = await browserAs(browser, club.owner, { ...(browserName === 'webkit' ? devices['iPhone 15'] : {}), serviceWorkers: 'block' });
+    try {
+      const page = await context.newPage();
+      let attempts = 0;
+      page.on('request', (request) => {
+        if (request.method() === 'POST' && /\/api\/cal\/conversations\/[^/]+\/messages$/.test(new URL(request.url()).pathname)) attempts += 1;
+      });
+      const refusal = "You've asked Cal a lot in the last minute. Try again shortly.";
+      await page.route(messagesEndpoint, (route) => route.fulfill({
+        status: 429,
+        json: { error: { code: 'rate_limited', message: refusal } },
+      }), { times: 1 });
+
+      await page.goto(`/clubs/${club.id}`);
+      const launcher = page.getByTestId('cal-launcher');
+      const input = page.getByTestId('cal-input');
+      const send = page.getByTestId('cal-send');
+      const questions = page.getByTestId('cal-message-user');
+      await launcher.click();
+      await expect(page.getByTestId('cal-new-chat')).toBeEnabled();
+      const question = 'When should we meet?';
+      await input.fill(question);
+      await send.click();
+      await expect(page.getByRole('dialog', { name: 'Ask Cal' })).toContainText(refusal);
+      await expect(input).toHaveValue(question);
+      await expect(questions).toHaveCount(existing ? 1 : 0);
+      expect(attempts).toBe(1);
+
+      await page.reload();
+      await launcher.click();
+      await expect(input).toHaveValue(question);
+      expect(attempts).toBe(1);
+      await send.click();
+      await expect(questions).toHaveText(existing ? ['What should we read?', question] : [question]);
+      await expect(page.getByTestId('cal-message-assistant')).toHaveCount(existing ? 2 : 1);
+      await expect(input).toHaveValue('');
+      expect(attempts).toBe(2);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+test('Cal skips an old rate limit after a newer first question is sent', async ({ browser, browserName }) => {
+  const club = await makeClub();
+  await allowCal(club.owner);
+  const context = await browserAs(browser, club.owner, { ...(browserName === 'webkit' ? devices['iPhone 15'] : {}), serviceWorkers: 'block' });
+  let refuse!: () => void;
+  const held = new Promise<void>((resolve) => { refuse = resolve; });
+  try {
+    const page = await context.newPage();
+    await page.route(messagesEndpoint, async (route) => {
+      await held;
+      await route.fulfill({ status: 429, json: { error: { code: 'rate_limited', message: 'Try again shortly.' } } });
+    }, { times: 1 });
+    const threads = `/api/clubs/${club.id}/cal/conversations`;
+    const isQuestion = (request: { method(): string; url(): string }) =>
+      request.method() === 'POST' && /\/api\/cal\/conversations\/[^/]+\/messages$/.test(new URL(request.url()).pathname);
+    await page.goto(`/clubs/${club.id}`);
+    const launcher = page.getByTestId('cal-launcher');
+    const input = page.getByTestId('cal-input');
+    const send = page.getByTestId('cal-send');
+    await launcher.click();
+    await expect(page.getByTestId('cal-new-chat')).toBeEnabled();
+    await input.fill('When should we meet?');
+    const original = page.waitForRequest(isQuestion);
+    await send.click();
+    const originalUrl = (await original).url();
+    await page.getByRole('dialog', { name: 'Ask Cal' }).getByRole('button', { name: 'Close', exact: true }).click();
+
+    await launcher.click();
+    await expect(page.getByTestId('cal-new-chat')).toBeEnabled();
+    await input.fill('Where do we meet instead?');
+    const later = page.waitForRequest(isQuestion);
+    const refreshed = page.waitForResponse((res) => res.url().endsWith(threads) && res.request().method() === 'GET');
+    await send.click();
+    expect((await later).url()).not.toBe(originalUrl);
+    await refreshed;
+    await expect(page.getByTestId('cal-message-assistant')).toContainText('Let me check the shelf.');
+
+    const handled = page.waitForRequest((request) => request.url().endsWith(threads) && request.method() === 'GET');
+    refuse();
+    await handled;
+    const draftKey = `bookclub:draft:${JSON.stringify(['cal-new', club.owner.id, club.id, null])}`;
+    expect(await page.evaluate((key) => localStorage.getItem(key), draftKey)).toBeNull();
+    await expect(input).toHaveValue('');
+    await expect(page.getByTestId('cal-message-user')).toHaveText('Where do we meet instead?');
+  } finally {
+    refuse();
+    await context.close();
+  }
+});
+
 test('Cal keeps the first question if creating its conversation fails', async ({ browser, browserName }) => {
   const club = await makeClub();
   await allowCal(club.owner);
