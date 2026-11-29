@@ -15,7 +15,7 @@ import { api } from '../lib/api';
 import { confirmAction } from '../lib/confirm';
 import { removeEditionOffline, saveEditionOffline, useEditionOffline } from '../lib/offline';
 import { keys, removeComment, useBook, useClub, useComments, useProgress, useSession } from '../lib/queries';
-import { useClubPresence } from '../lib/realtime';
+import { useBookPresence } from '../lib/realtime';
 import { placedBetween } from '../lib/matching';
 import { splitThreads, useSheetComments } from '../lib/threads';
 import { type LocalPosition } from '../lib/db';
@@ -138,7 +138,8 @@ export function BookPage() {
   }, [location.hash, location.key, location.state, allComments.data, book.data]);
   const session = useSession();
   const club = useClub(book.data?.clubId);
-  const presence = useClubPresence(book.data?.clubId);
+  // D319. Only this book can contribute a live marker to the progress bar.
+  const presence = useBookPresence(book.data?.clubId, bookId);
   const qc = useQueryClient();
   const toast = useToast();
   const navigate = useNavigate();
