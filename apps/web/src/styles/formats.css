@@ -281,6 +281,8 @@
 /* Now in this book: the full player over the page */
 .now-playing {
   display: grid;
+  /* D339: Keep a large chapter title inside the sheet's content column. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
   justify-items: center;
   text-align: center;
@@ -302,6 +304,7 @@
   display: grid;
   gap: 4px;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .now-playing-title {
   font-family: var(--font-serif);
@@ -311,6 +314,12 @@
 .now-playing-scrub {
   width: 100%;
   --reader-accent: var(--gold-strong);
+}
+.now-playing > .transport {
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: clamp(6px, 2vw, 12px);
 }
 .now-playing .readalong {
   width: 100%;

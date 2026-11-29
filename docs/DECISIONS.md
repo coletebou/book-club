@@ -8305,3 +8305,12 @@ to the panel heading. Audio keeps its selected file and place.
 
 **Rejected.** A toggle that appears only once sentences arrive prevents the listener from
 closing an already open words panel during a slow request.
+
+## D339. Keep the reader player within a narrow sheet at large text sizes
+
+The reader’s Now Playing uses a bounded grid column, wraps long title words, and fits the
+transport by reducing its spacing on narrow screens. Transport keeps the existing tap target
+sizes. The room explanation, scrubber and Up next stay inside the same sheet column.
+
+**Rejected.** Hiding horizontal overflow clips the content that enlarged text is meant to make
+readable. Enlarging the sheet would move controls outside the phone viewport.

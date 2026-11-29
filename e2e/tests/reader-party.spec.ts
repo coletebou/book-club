@@ -416,10 +416,16 @@ test('a host-only room for another audio edition leaves local speed editable', a
 for (const surface of ['full player', 'reader sheet'] as const) {
   test(`${surface} follows host-only transport permissions when the host changes`, async ({ browser }) => {
     const { club, book } = await clubWithAlice(['Ana'], { audio: 'tiny' });
+    const longTitle = 'Pneumonoultramicroscopicsilicovolcanoconiosis';
     const hostContext = await browserAs(browser, club.owner, { serviceWorkers: 'block' });
     const guestContext = await browserAs(browser, club.members.Ana!, { serviceWorkers: 'block', audioOnlyView: surface === 'full player' });
     try {
       const [host, guest] = await Promise.all([hostContext.newPage(), guestContext.newPage()]);
+      if (surface === 'reader sheet') {
+        const renamed = await club.owner.api.patch(`/api/books/${book.id}`, { data: { title: longTitle } });
+        expect(renamed.ok()).toBe(true);
+        await guest.setViewportSize({ width: 320, height: 659 });
+      }
       await openReader(host, book.id);
       const hostSheet = await openPausedPlayer(host);
       const edition = book.editions.find((e) => e.kind === 'audio')!;
@@ -437,6 +443,7 @@ for (const surface of ['full player', 'reader sheet'] as const) {
       if (surface === 'full player') await guest.goto(`/books/${book.id}/listen?edition=${edition.id}`);
       else await openReader(guest, book.id);
       const player = surface === 'full player' ? guest.getByTestId('listen-page') : await openPausedPlayer(guest);
+      if (surface === 'reader sheet') await guest.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
       const partyPath = `/api/books/${book.id}/party`;
       await host.route(`**${partyPath}/start`, async (route) => {
         const body = route.request().postDataJSON();
@@ -469,6 +476,32 @@ for (const surface of ['full player', 'reader sheet'] as const) {
       ];
       const hint = player.getByText('Only the host controls playback for the room.');
       await expect(hint).toBeVisible();
+      if (surface === 'reader sheet') {
+        const title = player.locator('.now-playing-text').getByText(longTitle, { exact: true });
+        await expect(title).toBeVisible();
+        expect(await title.evaluate((element) => {
+          const text = document.createRange();
+          text.selectNodeContents(element);
+          return text.getClientRects().length;
+        })).toBeGreaterThan(1);
+        await hint.scrollIntoViewIfNeeded();
+        await expect.poll(() => hint.evaluate((element) => {
+          const dialog = element.closest('[role="dialog"]')!;
+          const insideViewport = (target: Element) => {
+            const { left, right } = target.getBoundingClientRect();
+            return left >= -1 && right <= window.innerWidth + 1;
+          };
+          const transport = [...dialog.querySelectorAll('.transport button')];
+          return {
+            hintFits: insideViewport(element),
+            controlCount: transport.filter((button) => {
+              const { width, height } = button.getBoundingClientRect();
+              return width >= 44 && height >= 44 && insideViewport(button);
+            }).length,
+            overflow: dialog.scrollWidth - dialog.clientWidth,
+          };
+        })).toEqual({ hintFits: true, controlCount: 5, overflow: 0 });
+      }
       for (const control of seekControls) await expect(control).toBeDisabled();
       await expect(next).toHaveCSS('cursor', 'default');
       await expect(play).toHaveCSS('cursor', 'default');
