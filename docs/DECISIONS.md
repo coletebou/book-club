@@ -8170,3 +8170,12 @@ If metadata for the selected file arrives later, it keeps the browser’s refusa
 
 **Rejected.** Repeating autoplay can start narration when a listener opens Speed or taps another
 unrelated control that the browser counts as a gesture.
+
+## D339. Keep the reader player within a narrow sheet at large text sizes
+
+The reader’s Now Playing uses a bounded grid column, wraps long title words, and fits the
+transport by reducing its spacing on narrow screens. Transport keeps the existing tap target
+sizes. The room explanation, scrubber and Up next stay inside the same sheet column.
+
+**Rejected.** Hiding horizontal overflow clips the content that enlarged text is meant to make
+readable. Enlarging the sheet would move controls outside the phone viewport.
