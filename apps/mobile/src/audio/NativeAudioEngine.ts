@@ -55,13 +55,13 @@ const INITIAL_PREV: Prev = { playing: false, isLoaded: false, isBuffering: false
 const CAR_START_TIMEOUT_MS = 20_000;
 const CAR_FIRST_SEEK_TIMEOUT_MS = 25_000;
 const CAR_SOURCE_ERROR_GRACE_MS = 400;
-const SPEECH_RESTORE_TIMEOUT_MS = 10_000;
+const RESTORE_SEEK_TIMEOUT_MS = 10_000;
 const CAR_TOLERANT_SEEK_MS = 1_000;
 const CAR_SEEK_TOLERANCE_SECONDS = 0.25;
 const CAR_TOLERANT_LANDING_SECONDS = CAR_TOLERANT_SEEK_MS / 1000 + CAR_SEEK_TOLERANCE_SECONDS;
 const SPEECH_PAUSE_GRACE_MS = 400;
 const SPEECH_CLIP_TIMEOUT_MS = 75_000;
-type SpeechRestore = false | 'answer' | 'page';
+type PositionRestore = false | 'answer' | 'page' | 'recovery';
 
 /** Where the offline copies are (D138), or null where the app has no document directory. */
 function offlineDir(): string | null {
@@ -281,6 +281,7 @@ export class NativeAudioEngine {
   private pageRate: number | undefined = undefined;
   private pageTrack: { url: string; position: number; playing: boolean; metadata: AudioMetadata | null; userId: string | null } | null = null;
   private chapterAdvance: { url: string; failed: boolean } | null = null;
+  private failedPageRestore: { url: string; position: number } | null = null;
   private carStart: { position: number; resolve: (started: boolean) => void; timer: ReturnType<typeof setTimeout> | null } | null = null;
   private carSpeech: { turn: AbortController; resume: boolean; sawPause: boolean; restoring: boolean } | null = null;
 
@@ -355,10 +356,11 @@ export class NativeAudioEngine {
       this.pageQueue = this.queue;
       this.pageSleep = { at: this.sleepAt, trackEnd: this.sleepTrackEnd, commandId: this.sleepCommandId };
       this.pageRate = this.rate;
-      const position = this.pendingSeek ?? this.loadingPosition ?? this.player?.currentTime ?? 0;
-      this.pageTrack = this.currentUrl ? {
-        url: this.currentUrl, position: Number.isFinite(position) && position > 0 ? position : 0,
-        playing: this.wantPlaying, metadata: this.metadata, userId: this.queue?.userId ?? null,
+      const url = this.currentUrl ?? this.failedPageRestore?.url;
+      const position = this.failedPageRestore?.position ?? this.pendingSeek ?? this.loadingPosition ?? this.player?.currentTime ?? 0;
+      this.pageTrack = url ? {
+        url, position: Number.isFinite(position) && position > 0 ? position : 0,
+        playing: this.currentUrl !== null && this.wantPlaying, metadata: this.metadata, userId: this.queue?.userId ?? null,
       } : null;
     }
     if (!this.car || this.queue?.editionId !== queue.editionId) this.setSleepTimer(null);
@@ -416,19 +418,25 @@ export class NativeAudioEngine {
       this.metadata = previous.metadata;
       if (previous.playing && resumePrevious && !this.clearElapsedSleep()) this.resume();
       if (sameBookPlace) this.send(JSON.stringify({ type: 'advanced', url: previous.url, handoff: previous.position, at: this.now() }));
-      const token = this.loadSequencer.begin();
-      void this.load(previous.url, 'automatic', previous.position, false, sameBookPlace ? 'page' : false, token).catch(() => {
-        if (this.loadSequencer.isCurrent(token)) this.reportPageRestoreFailure(previous.position);
-      });
+      this.restorePageTrack(previous.url, previous.position, sameBookPlace ? 'page' : 'recovery');
     }
   }
 
-  private reportPageRestoreFailure(position: number, retryUrl: string | null = null): void {
+  private restorePageTrack(url: string, position: number, mode: 'page' | 'recovery'): void {
+    const token = this.loadSequencer.begin();
+    void this.load(url, 'automatic', position, false, mode, token).catch(() => {
+      if (this.loadSequencer.isCurrent(token)) this.reportPageRestoreFailure(position, { url, kind: 'restore' });
+    });
+  }
+
+  private reportPageRestoreFailure(position: number, retry?: { url: string; kind: 'advance' | 'restore' }): void {
     this.unload();
-    if (retryUrl) this.chapterAdvance = { url: retryUrl, failed: true };
+    if (retry?.kind === 'advance') this.chapterAdvance = { url: retry.url, failed: true };
+    if (retry?.kind === 'restore') this.failedPageRestore = { url: retry.url, position };
     const status = { currentTime: position, duration: 0, playing: false, didJustFinish: false,
       playbackRate: this.rate, isLoaded: false, error: 'Audiobook playback could not be restored' };
     this.emit('pause', status);
+    if (retry?.kind === 'restore') this.emit('timeupdate', status);
     this.emit('error', status);
   }
 
@@ -788,6 +796,11 @@ export class NativeAudioEngine {
         // A page can set its source on a remount. Only a playback command supersedes a car tap (D257).
         this.onPagePlayback?.();
         this.resume();
+        const restore = this.failedPageRestore;
+        if (restore) {
+          this.restorePageTrack(restore.url, restore.position, 'recovery');
+          return;
+        }
         const advance = this.chapterAdvance;
         if (advance?.failed) {
           const token = this.loadSequencer.begin();
@@ -832,8 +845,15 @@ export class NativeAudioEngine {
         return;
       case 'queue': {
         const queue = readQueue(cmd.queue);
-        if (this.carSpeech && (queue?.bookId !== this.queue?.bookId || queue?.editionId !== this.queue?.editionId
-          || (queue?.userId ?? null) !== (this.queue?.userId ?? null))) this.unload();
+        if (queue?.bookId !== this.queue?.bookId || queue?.editionId !== this.queue?.editionId
+          || (queue?.userId ?? null) !== (this.queue?.userId ?? null)) {
+          if (this.carSpeech) this.unload();
+          this.failedPageRestore = null;
+        }
+        const failedRestore = this.failedPageRestore;
+        if (failedRestore && !queue?.tracks.some((track) => track.url === failedRestore.url)) {
+          this.failedPageRestore = null;
+        }
         this.queue = queue;
         this.progress?.setTarget(this.queue ? { bookId: this.queue.bookId, editionId: this.queue.editionId, userId: typeof this.queue.userId === 'string' ? this.queue.userId : null } : null);
         if (this.queue) this.onQueue?.(this.queue, this.metadata);
@@ -875,10 +895,11 @@ export class NativeAudioEngine {
     this.firstSeekTimer = null;
   }
 
-  private async load(url: string, autoplay: boolean | 'automatic' = false, resumeAt = 0, owedSeek = false, restoreSpeech: SpeechRestore = false, token = this.loadSequencer.begin()): Promise<void> {
+  private async load(url: string, autoplay: boolean | 'automatic' = false, resumeAt = 0, owedSeek = false, restoreMode: PositionRestore = false, token = this.loadSequencer.begin()): Promise<void> {
+    this.failedPageRestore = null;
     // Keep tracking this chapter through source retries until it plays (D241).
     this.chapterAdvance = this.chapterAdvance?.url === url ? { url, failed: false } : null;
-    if (!restoreSpeech && this.carSpeech) {
+    if (!restoreMode && this.carSpeech) {
       this.stopCarSpeech();
       this.carSpeech = null;
     }
@@ -908,8 +929,10 @@ export class NativeAudioEngine {
     this.diagnostic({ event: 'native-source', source: local ? 'native-local' : 'native-network' });
     this.playingLocal = !!local;
     const player = createAudioPlayer(ticket ? { uri: url, headers: { [MEDIA_TICKET_HEADER]: ticket } } : { uri: local ?? url });
-    const speechSeek = restoreSpeech && resumeAt > 0 ? new AbortController() : null;
-    let checkingPageStart = restoreSpeech === 'page' && resumeAt === 0;
+    this.player = player; // Release it through the load's normal recovery if setup throws.
+    const restoreSeek = restoreMode && resumeAt > 0 ? new AbortController() : null;
+    const pageRecovery = restoreMode === 'recovery';
+    let checkingPageStart = (restoreMode === 'page' || pageRecovery) && resumeAt === 0;
     let restoreRetry: Promise<void> | undefined;
     // The speed and its pitch correction go with the new track at once (D195), not only once the
     // page hears its metadata and sends them again: native plays from the first sample at them.
@@ -917,25 +940,25 @@ export class NativeAudioEngine {
     player.addListener('playbackStatusUpdate', (status) => {
       // A failure can arrive while the initial seek is pending, and Expo reports it only once.
       if (!this.loadSequencer.isCurrent(token) || (this.holdingFor === token && !status.error)) return;
-      if (checkingPageStart && status.error) {
-        this.reportPageRestoreFailure(resumeAt);
+      if (checkingPageStart && status.error && restoreMode === 'page') {
+        this.reportPageRestoreFailure(resumeAt, { url, kind: 'restore' });
         return;
       }
-      if (status.isLoaded) checkingPageStart = false;
-      const restoringSpeech = speechSeek !== null && this.holdingFor === token;
-      const retry = this.onStatus(status, restoringSpeech ? restoreSpeech : false);
-      if (restoringSpeech) {
+      if (status.isLoaded && !status.error) checkingPageStart = false;
+      const restoringPosition = restoreSeek !== null && this.holdingFor === token;
+      const openingRecoveryError = pageRecovery && checkingPageStart && status.error;
+      const retry = this.onStatus(status, restoringPosition || openingRecoveryError ? restoreMode : false);
+      if (restoringPosition) {
         restoreRetry = retry;
         void retry?.catch(() => {}); // The pending restore reports failure to the caller.
-        speechSeek.abort();
+        restoreSeek.abort();
       }
     });
     // The speed chosen carries over to each new player: the page, asleep, cannot set it again (D182).
     if (this.rate !== 1) player.setPlaybackRate(this.rate);
     const start = this.carStart;
-    if (!speechSeek && (!start || resumeAt <= 0)) player.setActiveForLockScreen(true, this.metadata ?? undefined, LOCK_SCREEN_OPTIONS);
-    this.player = player;
-    const automatic = autoplay === 'automatic' || restoreSpeech !== false;
+    if (!restoreSeek && (!start || resumeAt <= 0)) player.setActiveForLockScreen(true, this.metadata ?? undefined, LOCK_SCREEN_OPTIONS);
+    const automatic = autoplay === 'automatic' || restoreMode !== false;
     if (resumeAt > 0) {
       // Nothing of this player reaches the page until it is back at the place: its 0:00 would be
       // saved as where the person is (D196). A seek the page was owed is answered once it is there.
@@ -952,25 +975,30 @@ export class NativeAudioEngine {
           if (outcome === 'failed') { this.failCarStart(); return; }
           if (start.timer === null) this.armCarStartTimeout();
         }
-        if (start || speechSeek) player.setActiveForLockScreen(true, this.metadata ?? undefined, LOCK_SCREEN_OPTIONS);
+        if (start || restoreSeek) player.setActiveForLockScreen(true, this.metadata ?? undefined, LOCK_SCREEN_OPTIONS);
         // Expo emits the seek status while the position is still held. A paused player may
         // never send another update, so publish its settled position and timer here.
-        const settled = speechSeek || autoplay === 'automatic' ? player.currentStatus : null;
+        const settled = restoreSeek || autoplay === 'automatic' ? player.currentStatus : null;
         const restored = settled?.isLoaded && !settled.error
           ? { ...settled, currentTime: player.currentTime, didJustFinish: false } : null;
-        if (speechSeek && restored) this.onStatus(restored, false);
+        if (restoreSeek && restored && !pageRecovery) this.onStatus(restored, false);
         this.playLoaded(player, automatic);
-        if (!speechSeek && restored && !this.wantPlaying && outcome === 'ok'
+        if ((!restoreSeek || pageRecovery) && restored && !this.wantPlaying && outcome === 'ok'
           && Math.abs(restored.currentTime - resumeAt) <= CAR_TOLERANT_LANDING_SECONDS) {
           restored.playing = false;
           this.emit('pause', restored);
           this.onStatus(restored, false);
         }
       };
-      if (speechSeek) {
-        const reached = await seekForSpeechRestore(player, resumeAt, restoreSpeech === 'answer' ? 0 : undefined, speechSeek.signal);
-        if (!reached && restoreSpeech === 'answer' && !speechSeek.signal.aborted && this.loadSequencer.isCurrent(token)) {
-          await seekForSpeechRestore(player, resumeAt, CAR_TOLERANT_SEEK_MS, speechSeek.signal);
+      if (restoreSeek) {
+        const reached = await seekForRestore(player, resumeAt, restoreMode === 'answer' ? 0 : undefined, restoreSeek.signal);
+        if (!reached && restoreMode !== 'page' && !restoreSeek.signal.aborted && this.loadSequencer.isCurrent(token)) {
+          await seekForRestore(player, resumeAt, CAR_TOLERANT_SEEK_MS, restoreSeek.signal);
+        }
+        if (pageRecovery && !restoreSeek.signal.aborted && this.loadSequencer.isCurrent(token)
+          && !(Math.abs(player.currentTime - resumeAt) <= CAR_TOLERANT_LANDING_SECONDS)) {
+          // A real item error can follow the seek completion (D259).
+          await waitForSourceError(restoreSeek.signal);
         }
         if (restoreRetry) return restoreRetry;
         if (!this.loadSequencer.isCurrent(token)) return;
@@ -1020,7 +1048,7 @@ export class NativeAudioEngine {
    * on this track, waiting for its metadata). Only once per track per run: a stream that fails too
    * is a real error.
    */
-  private recoverFromNetwork(url: string, status: Pick<AudioStatus, 'currentTime'>, restoreSpeech: SpeechRestore): Promise<void> {
+  private recoverFromNetwork(url: string, status: Pick<AudioStatus, 'currentTime'>, restoreMode: PositionRestore): Promise<void> {
     this.failedLocal.add(url);
     const dir = offlineDir();
     if (dir) {
@@ -1030,14 +1058,14 @@ export class NativeAudioEngine {
         .then((typed) => (typed ? FileSystem.deleteAsync(`${dir}${typed}`, { idempotent: true }) : undefined))
         .catch(() => undefined);
     }
-    return this.resumeAfterError(url, status, restoreSpeech);
+    return this.resumeAfterError(url, status, restoreMode);
   }
 
   /**
    * A stream failed (D219): its ticket may have ended (a restart of the server ends them all), so
    * once, with a fresh one, where it was, before the page hears of any error.
    */
-  private reticket(url: string, status: Pick<AudioStatus, 'currentTime'>, restoreSpeech: SpeechRestore): Promise<void> {
+  private reticket(url: string, status: Pick<AudioStatus, 'currentTime'>, restoreMode: PositionRestore): Promise<void> {
     this.reticketed.set(url, this.pendingSeek ?? this.loadingPosition ?? (Number.isFinite(status.currentTime) ? status.currentTime : 0));
     const edition = this.tickets?.editionOf(url);
     const userId = this.car ? this.queue?.userId : null;
@@ -1045,22 +1073,23 @@ export class NativeAudioEngine {
       if (userId) this.tickets?.invalidate(edition, userId);
       else this.tickets?.invalidate(edition);
     }
-    return this.resumeAfterError(url, status, restoreSpeech);
+    return this.resumeAfterError(url, status, restoreMode);
   }
 
   /** The same track again, from a new player: where the person was going, and playing if it was. */
-  private resumeAfterError(url: string, status: Pick<AudioStatus, 'currentTime'>, restoreSpeech: SpeechRestore): Promise<void> {
+  private resumeAfterError(url: string, status: Pick<AudioStatus, 'currentTime'>, restoreMode: PositionRestore): Promise<void> {
     // Where the person was going (a seek not yet made), else where it was.
     const owed = this.pendingSeek !== null;
     const resumeAt = this.pendingSeek ?? this.loadingPosition ?? this.carStart?.position ?? (this.prev.isLoaded && Number.isFinite(status.currentTime) ? status.currentTime : 0);
     // Playing if it was: a failing item may stop by itself a moment before it reports its error.
     this.wantPlaying ||= this.statusPausedAt !== null && this.now() - this.statusPausedAt < 2000;
     const token = this.loadSequencer.begin();
-    return this.load(url, 'automatic', resumeAt, owed, restoreSpeech, token).catch((error) => {
+    return this.load(url, 'automatic', resumeAt, owed, restoreMode, token).catch((error) => {
       this.diagnostic({ event: 'native-error', outcome: 'failed' });
-      if (restoreSpeech) throw error;
+      if (restoreMode && restoreMode !== 'recovery') throw error;
       if (!this.loadSequencer.isCurrent(token)) return;
-      if (this.chapterAdvance?.url === url) this.recoverChapterAdvance(url, resumeAt);
+      if (restoreMode === 'recovery') this.reportPageRestoreFailure(resumeAt, { url, kind: 'restore' });
+      else if (this.chapterAdvance?.url === url) this.recoverChapterAdvance(url, resumeAt);
       else if (this.car) this.restorePageAfterCarFailure(true, resumeAt);
     });
   }
@@ -1100,6 +1129,7 @@ export class NativeAudioEngine {
     this.finishCarStart(false);
     this.loadSequencer.begin(); // Invalidate a file lookup/status callback still in flight.
     this.chapterAdvance = null;
+    this.failedPageRestore = null;
     this.currentUrl = null;
     this.playingLocal = false;
     this.wantPlaying = false;
@@ -1187,12 +1217,12 @@ export class NativeAudioEngine {
 
   private recoverChapterAdvance(url: string, position = 0): void {
     if (this.car) this.restorePageAfterCarFailure(!this.clearElapsedSleep() && this.wantPlaying, position);
-    else this.reportPageRestoreFailure(0, url);
+    else this.reportPageRestoreFailure(0, { url, kind: 'advance' });
   }
 
-  private onStatus(status: AudioStatus, restoreSpeech: SpeechRestore): Promise<void> | undefined {
+  private onStatus(status: AudioStatus, restoreMode: PositionRestore): Promise<void> | undefined {
     const previousStatus = this.lastStatus;
-    if (!restoreSpeech) {
+    if (!restoreMode) {
       this.lastStatus = status;
       this.tellNowPlaying();
     }
@@ -1216,17 +1246,21 @@ export class NativeAudioEngine {
       const failedAt = Number.isFinite(status.currentTime) && status.currentTime > 0
         ? status.currentTime : previousStatus?.isLoaded ? previousStatus.currentTime : status.currentTime;
       const failure = { ...status, currentTime: failedAt };
-      if (restoreSpeech !== 'page' && this.playingLocal && url) {
+      if (restoreMode !== 'page' && this.playingLocal && url) {
         // The kept copy, not the track (D219): reported, then the same track from the network.
         this.diagnostic({ event: 'native-error', outcome: 'failed', source: 'native-local', recovered: true, ...errorFields(status) });
-        return this.recoverFromNetwork(url, failure, restoreSpeech);
+        return this.recoverFromNetwork(url, failure, restoreMode);
       }
-      if (restoreSpeech !== 'page' && url && this.tickets?.editionOf(url) && !this.reticketed.has(url)) {
+      if (restoreMode !== 'page' && url && this.tickets?.editionOf(url) && !this.reticketed.has(url)) {
         this.diagnostic({ event: 'native-error', outcome: 'failed', source: 'native-network', recovered: true, ...errorFields(status) });
-        return this.reticket(url, failure, restoreSpeech);
+        return this.reticket(url, failure, restoreMode);
       }
       this.diagnostic({ event: 'native-error', outcome: 'failed', source: 'native-network', ...errorFields(status) });
-      if (restoreSpeech) return Promise.reject(new Error('Audiobook could not be restored'));
+      if (restoreMode === 'recovery' && url) {
+        this.reportPageRestoreFailure(this.loadingPosition ?? 0, { url, kind: 'restore' });
+        return;
+      }
+      if (restoreMode) return Promise.reject(new Error('Audiobook could not be restored'));
       const position = this.pendingSeek ?? this.loadingPosition ?? failedAt;
       if (url && this.chapterAdvance?.url === url) {
         this.recoverChapterAdvance(url, position);
@@ -1279,7 +1313,19 @@ export class NativeAudioEngine {
   }
 }
 
-function seekForSpeechRestore(player: AudioPlayer, seconds: number, toleranceMs: number | undefined, signal: AbortSignal): Promise<boolean> {
+function waitForSourceError(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, CAR_SOURCE_ERROR_GRACE_MS);
+    signal.addEventListener('abort', finish, { once: true });
+  });
+}
+
+function seekForRestore(player: AudioPlayer, seconds: number, toleranceMs: number | undefined, signal: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
     const finish = (reached: boolean) => {
       clearTimeout(timer);
@@ -1287,7 +1333,7 @@ function seekForSpeechRestore(player: AudioPlayer, seconds: number, toleranceMs:
       resolve(reached);
     };
     const stop = () => finish(false);
-    const timer = setTimeout(stop, SPEECH_RESTORE_TIMEOUT_MS);
+    const timer = setTimeout(stop, RESTORE_SEEK_TIMEOUT_MS);
     signal.addEventListener('abort', stop, { once: true });
     try {
       const seek = toleranceMs === undefined ? player.seekTo(seconds) : player.seekTo(seconds, toleranceMs, toleranceMs);
