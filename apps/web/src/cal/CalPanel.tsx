@@ -6,7 +6,7 @@ import { DictationButton } from '../components/DictationButton';
 import { Icon } from '../components/Icon';
 import { Modal } from '../components/Modal';
 import { useToast } from '../components/Toasts';
-import { getPageUser, getPageUserGeneration } from '../lib/api';
+import { browserOffline, getPageUser, getPageUserGeneration } from '../lib/api';
 import { appendDictation, stopCaptureOnCarPlay, stopCaptureWhenHidden } from '../lib/media-capture';
 import { keepBottomVisibleOnResize } from '../lib/scroll-viewport';
 import { useAudioState } from '../player/AudioProvider';
@@ -358,6 +358,11 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
   const send = async () => {
     const text = draft.trim();
     if (!text || busy || loadingThread) return;
+    // D263: keep an unsent question when the browser already knows it is offline.
+    if (browserOffline()) {
+      toast.show('You’re offline. Reconnect to send your question.', 'error');
+      return;
+    }
     const accountGeneration = getPageUserGeneration();
     const submission = Symbol();
     if (conversationId) pendingCalSubmissions.set(conversationId, submission);

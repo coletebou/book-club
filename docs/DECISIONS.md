@@ -7122,6 +7122,8 @@ Only text is stored. Sign-out clears the drafts with the browser's other account
 clears submitted text when the post succeeds. Reopening the reader's chat sheet while the
 post is on its way keeps Send disabled until that attempt finishes. Cal clears its question
 on explicit Send and restores it to the same draft if a pending reply prevents the send (D183).
+A browser that reports it is offline keeps the question in its draft and asks the member
+to reconnect. The member sends it explicitly after reconnecting.
 A storage failure leaves the current input editable.
 
 **Rejected.** A club-wide draft could put text into the wrong thread. Saving drafts on the server
