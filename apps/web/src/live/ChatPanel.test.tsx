@@ -4,8 +4,9 @@ import type { BookSummary, ChatAgentView, ChatHistory, ChatMessageView, ClubDeta
 import { type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ToastProvider } from '../components/Toasts';
-import { api } from '../lib/api';
+import { ApiError, api, invalidatePageUserGeneration } from '../lib/api';
 import { ana, ben, cal, hidden, message, quote, reply } from '../lib/chat-test-data';
+import { changeModerationGeneration } from '../lib/moderation-cache';
 import { keys, mergeChatMessage } from '../lib/queries';
 import type * as Realtime from '../lib/realtime';
 import { ChatPanel } from './ChatPanel';
@@ -29,15 +30,24 @@ const club: ClubDetail = {
 } as unknown as ClubDetail;
 
 let posted: Record<string, unknown>[];
+let postingMember: string;
 
 beforeEach(() => {
   // Each case starts on its own device, without drafts typed by a previous test.
   localStorage.clear();
   posted = [];
+  postingMember = ana.userId;
   vi.spyOn(api, 'markChatRead').mockResolvedValue(undefined);
-  vi.spyOn(api, 'postChat').mockImplementation(async (_club, body) => {
+  vi.spyOn(api, 'postChat').mockImplementation(async (clubId, body) => {
     posted.push(body);
-    return message('sent', 30, { text: body.text });
+    return message('sent', 30, {
+      text: body.text,
+      clubId,
+      bookId: body.bookId ?? null,
+      parentId: body.parentId ?? null,
+      threadId: body.parentId ?? null,
+      author: postingMember === ben.userId ? ben : { ...ana, userId: postingMember },
+    });
   });
 });
 
@@ -55,21 +65,25 @@ interface PanelOptions {
   readonly books?: readonly BookSummary[];
   /** Mount the app's toasts, to see what the panel says through them. */
   readonly toasts?: boolean;
+  readonly captureFocus?: (focus: (id: string | null) => void) => void;
 }
 
 /** The panel over a cache holding these General messages (newest first, as the server sends them). */
 function panel(messages: ChatMessageView[], selfId = ana.userId, focusMessageId: string | null = null, options: PanelOptions = {}) {
+  postingMember = selfId;
   const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
   qc.setQueryData<ChatHistory>(keys.chat(CLUB, 'general'), { messages, hasMore: false });
   for (const b of options.books ?? []) qc.setQueryData<ChatHistory>(keys.chat(CLUB, b.id), { messages: [], hasMore: false });
   qc.setQueryData(keys.club(CLUB), club);
   if (!options.agentsPending) qc.setQueryData(keys.chatAgents(CLUB), { agents: options.agents ?? [] });
   const wrap = (children: ReactNode) => (options.toasts ? <ToastProvider>{children}</ToastProvider> : children);
-  render(
+  const view = (focusId: string | null) => (
     <QueryClientProvider client={qc}>
-      {wrap(<ChatPanel clubId={CLUB} books={options.books ?? []} selfId={selfId} focusMessageId={focusMessageId} />)}
-    </QueryClientProvider>,
+      {wrap(<ChatPanel clubId={CLUB} books={options.books ?? []} selfId={selfId} focusMessageId={focusId} />)}
+    </QueryClientProvider>
   );
+  const { rerender } = render(view(focusMessageId));
+  options.captureFocus?.((id) => rerender(view(id)));
   return qc;
 }
 
@@ -78,6 +92,119 @@ const input = () => screen.getByTestId<HTMLTextAreaElement>('chat-input');
 function type(text: string) {
   fireEvent.change(input(), { target: { value: text } });
 }
+
+it('does not reuse an unconfirmed send ID after the page session is cleared', async () => {
+  vi.mocked(api.postChat).mockImplementationOnce(async (_club, body) => {
+    posted.push(body);
+    throw new ApiError(0, 'offline', 'You appear to be offline.');
+  });
+  panel([], ana.userId, null, { toasts: true });
+  type('Should we start chapter three tonight?');
+  const send = screen.getByTestId<HTMLButtonElement>('chat-send');
+  fireEvent.click(send);
+  await screen.findByText('You appear to be offline.');
+  invalidatePageUserGeneration();
+  fireEvent.click(send);
+  await waitFor(() => expect(posted).toHaveLength(2));
+  expect(posted[0]!.clientId).toBeTruthy();
+  expect(posted[1]!.clientId).toBeTruthy();
+  expect(posted[1]!.clientId).not.toBe(posted[0]!.clientId);
+});
+
+it('keeps a draft written after a new session when the old send confirms', async () => {
+  let confirm!: (message: ChatMessageView) => void;
+  const pending = new Promise<ChatMessageView>((resolve) => { confirm = resolve; });
+  vi.mocked(api.postChat).mockImplementationOnce(async (_club, body) => {
+    posted.push(body);
+    return pending;
+  });
+  const text = 'Is the club meeting on Thursday?';
+  panel([]);
+  type(text);
+  fireEvent.click(screen.getByTestId('chat-send'));
+  await waitFor(() => expect(posted).toHaveLength(1));
+  cleanup();
+  localStorage.clear();
+  invalidatePageUserGeneration();
+  panel([]);
+  type(text);
+  await act(async () => confirm(message('sent', 30, { text })));
+  expect(input().value).toBe(text);
+  expect(screen.getByTestId<HTMLButtonElement>('chat-send').disabled).toBe(false);
+});
+
+it.each([
+  { replying: false, blockChanged: false, deepLink: false },
+  { replying: true, blockChanged: false, deepLink: false },
+  { replying: true, blockChanged: true, deepLink: false },
+  { replying: true, blockChanged: false, deepLink: true },
+])('switches channels with an unconfirmed send (reply: $replying, blocks changed: $blockChanged, link: $deepLink)', async ({ replying, blockChanged, deepLink }) => {
+  let rejectSend!: (reason: ApiError) => void;
+  const pending = new Promise<ChatMessageView>((_resolve, reject) => { rejectSend = reject; });
+  vi.mocked(api.postChat).mockImplementationOnce(async (_club, body) => {
+    posted.push(body);
+    return pending;
+  });
+  let focus!: (id: string | null) => void;
+  const qc = panel([message('question', 10, { text: 'What are we reading?' })], ana.userId, null, {
+    books: [{ id: 'reading', title: 'Our book' } as BookSummary],
+    toasts: true,
+    captureFocus: (change) => { focus = change; },
+  });
+  if (replying) {
+    fireEvent.click(within(bubble('question')).getByTestId('chat-message-menu-btn'));
+    fireEvent.click(within(bubble('question')).getByTestId('chat-message-reply'));
+  }
+  const text = 'Should we start chapter three tonight?';
+  type(text);
+  fireEvent.click(screen.getByTestId('chat-send'));
+  await waitFor(() => expect(posted).toHaveLength(1));
+  const channel = (title: string) => screen.getAllByTestId('chat-channel-chip').find((chip) => chip.textContent?.includes(title))!;
+  if (deepLink) {
+    const linked = message('linked', 11, { bookId: 'reading' });
+    qc.setQueryData(keys.chat(CLUB, 'reading'), { messages: [linked], hasMore: false });
+    vi.spyOn(api, 'chatThread').mockResolvedValue({ root: linked, replies: [], hasMore: false, channel: 'reading' });
+    focus(linked.id);
+    await waitFor(() => expect(bubble(linked.id).className).toContain('is-highlighted'));
+  } else {
+    fireEvent.click(channel('Our book'));
+  }
+  await act(async () => rejectSend(new ApiError(0, 'offline', 'You appear to be offline.')));
+  if (blockChanged) changeModerationGeneration();
+  fireEvent.click(channel('General'));
+  expect(input().value).toBe(text);
+  const keepsReply = replying && !blockChanged;
+  expect(screen.queryByTestId('chat-reply-bar') !== null).toBe(keepsReply);
+  fireEvent.click(screen.getByTestId('chat-send'));
+  await waitFor(() => expect(posted).toHaveLength(2));
+  expect(posted[0]!.clientId).toBeTruthy();
+  expect(posted[1]!.clientId === posted[0]!.clientId).toBe(!blockChanged);
+  expect(posted[1]!.parentId).toBe(keepsReply ? 'question' : undefined);
+});
+
+it.each([
+  { description: 'no body', response: null as unknown as ChatMessageView },
+  { description: 'a different author', response: message('wrong-sender', 10, { author: ben }) },
+  { description: 'no destination', response: { id: 'wrong-destination', author: ana } as ChatMessageView },
+])('keeps the client ID if a success response has $description', async ({ response }) => {
+  vi.mocked(api.postChat).mockImplementationOnce(async (_club, body) => {
+    posted.push(body);
+    return response;
+  });
+  vi.spyOn(api, 'chat').mockResolvedValue({ messages: [], hasMore: false });
+  const qc = panel([], ana.userId, null, { toasts: true });
+  qc.setQueryData(keys.session, { user: { id: ana.userId } });
+  const text = 'Did the meeting time change?';
+  type(text);
+  const send = screen.getByTestId<HTMLButtonElement>('chat-send');
+  fireEvent.click(send);
+  await waitFor(() => expect(send.disabled).toBe(false));
+  expect(input().value).toBe(text);
+  fireEvent.click(send);
+  await waitFor(() => expect(posted).toHaveLength(2));
+  expect(posted[0]!.clientId).toBeTruthy();
+  expect(posted[1]!.clientId).toBe(posted[0]!.clientId);
+});
 
 it('preserves a live send echo when an earlier history read is still in flight', async () => {
   const text = 'The new chapter starts tomorrow.';
