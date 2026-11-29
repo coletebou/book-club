@@ -6646,9 +6646,12 @@ seek retains its destination. A failed start returns the player to the page's pr
 position and play or pause state, with its rate and sleep timer. An elapsed timer keeps the
 restored player paused. Hold the returned player until its seek lands near the saved place. If
 setting it up fails or both seeks miss, report the saved position as paused. The next explicit
-Play retries from that same place. A seek miss leaves the offline copy available. A tap on a
-different playable book cancels an unconfirmed start through the same recovery before checking
-the new book's place. Another car start keeps a failed phone recovery as its paused return place.
+Play retries from that place or the latest position scrubbed while waiting. Native reports when
+a failed restore can accept that scrub before the retry has metadata. Older shells keep waiting
+for metadata. A seek miss leaves the offline copy available. A tap on a different playable book
+cancels an unconfirmed start
+through the same recovery before checking the new book's place. Another car start keeps a failed
+phone recovery as its paused return place.
 Give a missed return seek the same window for a late source error as a new car start (D259).
 Playback that has already started can continue while the driver waits. A timed-out or canceled
 load cannot start when its lookup or seek returns.

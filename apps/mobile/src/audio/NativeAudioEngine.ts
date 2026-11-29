@@ -830,6 +830,9 @@ export class NativeAudioEngine {
             this.diagnostic({ event: 'native-seek', outcome, durationMs: Date.now() - started });
           };
           void player.seekTo(time).then(() => settle('ok'), () => settle('failed'));
+        } else if (this.failedPageRestore && typeof cmd.time === 'number' && Number.isFinite(cmd.time)) {
+          // Keep the scrubbed position for the next explicit Play (D241).
+          this.failedPageRestore.position = Math.max(0, cmd.time);
         }
         return;
       case 'setRate':
@@ -1157,6 +1160,7 @@ export class NativeAudioEngine {
         playbackRate: status.playbackRate,
         readyState: status.isLoaded ? 2 : 0,
         errorMessage: status.error ?? undefined,
+        ...(this.failedPageRestore && { restorePending: true }),
         ...((event === 'timeupdate' || event === 'ended') && {
           sleepUntil: this.sleepAt,
           ...(typeof this.queue?.inParty === 'boolean' && { sleepAtTrackEnd: trackEnd, sleepCommandId: this.sleepCommandId }),
