@@ -1887,6 +1887,139 @@ describe('CarPlay drives the player (D221)', () => {
     expect(mocks.player.play).toHaveBeenCalledTimes(plays + 1);
   });
 
+  describe('retrying a failed phone restore', () => {
+    const phoneTrack = 'https://books.test/media/editions/phone-edition/tracks/0';
+    const nextTrack = 'https://books.test/media/editions/phone-edition/tracks/1';
+    const phoneQueue = { ...carQueue, editionId: 'phone-edition', tracks: [
+      { url: phoneTrack, title: 'Earlier chapter' }, { url: nextTrack, title: 'Next chapter' },
+    ] };
+    let now: number;
+
+    beforeEach(async () => {
+      now = 1_000;
+      engine = new NativeAudioEngine((json) => messages.push(JSON.parse(json) as Record<string, unknown>), { now: () => now });
+      mocks.list.mockResolvedValue([]);
+      send({ type: 'queue', queue: phoneQueue });
+      send({ type: 'load', url: phoneTrack });
+      await tick();
+      send({ type: 'play' });
+      send({ type: 'sleep', at: 5_000 });
+      mocks.player.currentTime = 31.5;
+      listener()(status({ playing: true, currentTime: 31.5 }));
+      let finishLookup!: (entries: string[]) => void;
+      mocks.list.mockReturnValueOnce(new Promise<string[]>((resolve) => { finishLookup = resolve; }));
+      const opening = engine.playFromCar(carQueue, meta, 0, 0);
+      mocks.create.mockImplementationOnce(() => { throw new Error('Unable to restore the phone track'); });
+      engine.carDisconnected();
+      await expect(opening).resolves.toBe(false);
+      finishLookup([]);
+      await tick(); await tick();
+      expect(toPage()).toContainEqual(expect.objectContaining({ type: 'status', event: 'error', paused: true, currentTime: 31.5 }));
+      mocks.create.mockClear();
+      mocks.player.play.mockClear();
+    });
+
+    it('uses the latest scrubbed place on the next explicit Play', async () => {
+      send({ type: 'seek', time: 45 });
+      send({ type: 'seek', time: 57.25 });
+      expect(mocks.create).not.toHaveBeenCalled();
+      expect(mocks.player.seekTo).not.toHaveBeenCalled();
+      expect(mocks.player.play).not.toHaveBeenCalled();
+
+      send({ type: 'play' });
+      await tick(); await tick();
+      expect(mocks.create.mock.calls).toEqual([[{ uri: phoneTrack }]]);
+      expect(mocks.player.seekTo.mock.calls).toEqual([[57.25]]);
+      expect(mocks.player.play).toHaveBeenCalledOnce();
+    });
+
+    it('clears the retry when the page loads another track', async () => {
+      send({ type: 'load', url: nextTrack });
+      await tick();
+      send({ type: 'play' });
+      await tick(); await tick();
+      expect(mocks.create.mock.calls).toEqual([[{ uri: nextTrack }]]);
+      expect(mocks.player.seekTo).not.toHaveBeenCalled();
+      expect(mocks.player.play).toHaveBeenCalledOnce();
+    });
+
+    it.each(['the queue owner changes', 'the account is forgotten'] as const)('clears the retry when %s', async (change) => {
+      if (change === 'the queue owner changes') send({ type: 'queue', queue: { ...phoneQueue, userId: 'u2' } });
+      else engine.forgetAccount();
+
+      send({ type: 'play' });
+      await tick(); await tick();
+      expect(mocks.create).not.toHaveBeenCalled();
+      expect(mocks.player.seekTo).not.toHaveBeenCalled();
+      expect(mocks.player.play).not.toHaveBeenCalled();
+    });
+
+    it('clears an expired sleep timer on explicit Play and retries the saved place', async () => {
+      expect(engine.sleepTimer().at).toBe(5_000);
+      now = 5_001;
+
+      send({ type: 'play' });
+      await tick(); await tick();
+      expect(engine.sleepTimer().at).toBeNull();
+      expect(mocks.create.mock.calls).toEqual([[{ uri: phoneTrack }]]);
+      expect(mocks.player.seekTo.mock.calls).toEqual([[31.5]]);
+      expect(mocks.player.play).toHaveBeenCalledOnce();
+    });
+
+    it('honors Pause before the retry seek finishes', async () => {
+      let finishSeek!: () => void;
+      mocks.player.seekTo.mockImplementationOnce((seconds: number) => new Promise<void>((resolve) => {
+        finishSeek = () => {
+          mocks.player.currentTime = seconds;
+          mocks.player.currentStatus = status({ currentTime: seconds });
+          listener()(mocks.player.currentStatus);
+          resolve();
+        };
+      }));
+      send({ type: 'play' });
+      await tick();
+      expect(mocks.player.seekTo.mock.calls).toEqual([[31.5]]);
+      expect(mocks.player.play).not.toHaveBeenCalled();
+      send({ type: 'pause' });
+      finishSeek();
+      await tick();
+      expect(mocks.player.play).not.toHaveBeenCalled();
+
+      send({ type: 'play' });
+      expect(mocks.create.mock.calls).toEqual([[{ uri: phoneTrack }]]);
+      expect(mocks.player.play).toHaveBeenCalledOnce();
+    });
+  });
+
+  it('retries a same-book handoff when the page player reports an opening error at zero', async () => {
+    mocks.list.mockResolvedValue([]);
+    send({ type: 'queue', queue: { ...carQueue, acceptsHandoff: true } });
+    send({ type: 'load', url: T0 });
+    await tick();
+    const opening = engine.playFromCar(carQueue, meta, 1, 0);
+    await tick();
+    listener()(status({ playing: true, currentTime: 0 }));
+    await expect(opening).resolves.toBe(true);
+
+    listener()(status({ isLoaded: false, currentTime: 0, error: 'Car player failed' }));
+    await tick(); await tick();
+    expect(engine.drivenByCar()).toBe(false);
+    expect(toPage()).toContainEqual({ type: 'advanced', url: T1, handoff: 0, at: expect.any(Number) });
+    expect(mocks.create).toHaveBeenCalledTimes(3);
+    expect(mocks.create).toHaveBeenLastCalledWith({ uri: T1 });
+    listener()(status({ isLoaded: false, currentTime: 0, error: 'Page player failed to open' }));
+    expect(toPage()).toContainEqual(expect.objectContaining({ type: 'status', event: 'error', paused: true, currentTime: 0 }));
+    expect(mocks.create).toHaveBeenCalledTimes(3);
+
+    const plays = mocks.player.play.mock.calls.length;
+    send({ type: 'play' });
+    await tick(); await tick();
+    expect(mocks.create).toHaveBeenCalledTimes(4);
+    expect(mocks.create).toHaveBeenLastCalledWith({ uri: T1 });
+    expect(mocks.player.seekTo).not.toHaveBeenCalled();
+    expect(mocks.player.play).toHaveBeenCalledTimes(plays + 1);
+  });
+
   it('returns a failed car start when a passive page load takes over its player', async () => {
     const onPagePlayback = vi.fn();
     engine = new NativeAudioEngine(() => {}, { onPagePlayback });

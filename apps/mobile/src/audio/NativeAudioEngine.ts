@@ -830,6 +830,9 @@ export class NativeAudioEngine {
             this.diagnostic({ event: 'native-seek', outcome, durationMs: Date.now() - started });
           };
           void player.seekTo(time).then(() => settle('ok'), () => settle('failed'));
+        } else if (this.failedPageRestore && typeof cmd.time === 'number' && Number.isFinite(cmd.time)) {
+          // Keep the scrubbed position for the next explicit Play (D241).
+          this.failedPageRestore.position = Math.max(0, cmd.time);
         }
         return;
       case 'setRate':
