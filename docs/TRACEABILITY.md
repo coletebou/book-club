@@ -847,3 +847,9 @@ together; an optional Live Activity and iOS widgets.
 | ID | Requirement | Code | Verification |
 |---|---|---|---|
 | PERF30 | Keep the scrubber’s marker positions and spoiler placeholders stable during playback and redraw them for another track | `apps/web/src/player/ListenPage.tsx` | `e2e/perf/player-note-marks.mts` checks 501 markers, one held note, real playback, unchanged markup, the projection budget and a track change. `e2e/tests/crossformat.spec.ts` checks the same note in text and audio. |
+
+## Media Session scrub in a listening room (D343)
+
+| ID | Requirement | Code | Verification |
+|---|---|---|---|
+| PL90 | A Media Session drag keeps the local and shared room place until release. The final seek follows room permissions | `apps/web/src/player/useMediaSession.ts` | `AudioProvider.test.tsx` (registered handler, host-only refusal, one final command in an open room, solo preview after leaving) |
