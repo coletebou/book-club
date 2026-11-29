@@ -528,7 +528,7 @@ export default function ListenPage() {
             <Icon name="next" />
           </button>
         </div>
-        {loaded && !canSeek ? <p className="small muted">Only the host can move playback for the room.</p> : null}
+        {loaded && !canSeek ? <p className="small muted">Only the host controls playback for the room.</p> : null}
         <UpcomingChapter id={upcomingId} title={upcomingTitle} />
 
         <div className="listen-tools">
