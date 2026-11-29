@@ -6642,8 +6642,11 @@ If there is a final error, or playback has not started after twenty seconds, sho
 Keep a first seek in progress until it settles or reaches its own deadline. If the usual deadline
 elapsed during the seek, allow playback time to start afterward. Retrying an error during that
 seek retains its destination. A failed start returns the player to the page's previous audiobook,
-position and play or pause state, with its rate and sleep timer. A later tap supersedes earlier
-navigation. A timed-out load cannot start when its lookup returns.
+position and play or pause state, with its rate and sleep timer. An elapsed timer keeps the
+restored player paused. A tap on a different playable book cancels an unconfirmed start through
+the same recovery before checking the new book's place.
+Playback that has already started can continue while the driver waits. A timed-out or canceled
+load cannot start when its lookup or seek returns.
 
 Automatic chapter advance takes its load token when the previous chapter ends. A newer load or
 sign-out can cancel the in-flight source lookup. If setting up the next chapter throws while
