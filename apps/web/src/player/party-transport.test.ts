@@ -102,6 +102,16 @@ describe('party audio sync', () => {
     expect(audio.setTrack).toHaveBeenCalledWith(1, 5, true);
   });
 
+  it('keeps room files ready and paused after the browser asks for a playback tap', () => {
+    const audio = local();
+    Object.assign(audio.state, { blocked: true });
+    const sync = new PartyAudioSync();
+    sync.apply({ ...party, position: 30, playing: true }, audio, vi.fn(), 0, 0);
+    expect(audio.play).not.toHaveBeenCalled();
+    sync.apply({ ...party, track: 1, position: 5, playing: true }, audio, vi.fn(), 0, 0);
+    expect(audio.setTrack).toHaveBeenCalledWith(1, 5, false);
+  });
+
   it('never restarts or chases a locally held player, but still follows a shared pause', () => {
     const audio = local();
     Object.assign(audio, { held: true });
