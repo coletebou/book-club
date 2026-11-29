@@ -825,3 +825,9 @@ together; an optional Live Activity and iOS widgets.
 | ID | Requirement | Code | Verification |
 |---|---|---|---|
 | PERF27 | Unrelated playback and live markers for another book avoid full EPUB and PDF reader renders | `apps/web/src/reader/ReaderAudioScope.tsx`, `apps/web/src/reader/{EpubReader,PdfReader,useReaderAudio,useReadingReport}`, `apps/web/src/lib/realtime.ts` | `e2e/perf/reader-audio-renders.spec.ts` in `.github/workflows/performance.yml`, `e2e/tests/readalong.spec.ts`, and `e2e/tests/dock-listening.spec.ts` |
+
+## Media Session scrub in a listening room (D343)
+
+| ID | Requirement | Code | Verification |
+|---|---|---|---|
+| PL90 | A Media Session drag keeps the local and shared room place until release. The final seek follows room permissions | `apps/web/src/player/useMediaSession.ts` | `AudioProvider.test.tsx` (registered handler, host-only refusal, one final command in an open room, solo preview after leaving) |

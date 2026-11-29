@@ -296,6 +296,34 @@ it('names the next chapter in the mini player and footer before the whole-second
 });
 
 describe('AudioProvider party transport integration', () => {
+  it.each([true, false])('Media Session submits only the final room seek (host-only: %s)', async (hostOnlyControls) => {
+    const { actions, control } = await mountBrowserRoom(hostOnlyControls);
+    const media = screen.getByTestId<HTMLAudioElement>('audio-element');
+    const fastSeek = vi.fn();
+    Object.defineProperty(media, 'fastSeek', { value: fastSeek });
+    const seek = actions.get('seekto');
+    expect(seek).toBeTypeOf('function');
+    act(() => seek!({ action: 'seekto', seekTime: 23, fastSeek: true }));
+    expect(fastSeek).not.toHaveBeenCalled();
+    expect(control).not.toHaveBeenCalled();
+    expect(screen.getByTestId('error').textContent).not.toContain('Only the host');
+
+    await act(async () => seek!({ action: 'seekto', seekTime: 27 }));
+    if (hostOnlyControls) {
+      expect(screen.getByTestId('error').textContent).toContain('Only the host');
+      expect(control).not.toHaveBeenCalled();
+    } else {
+      expect(control).toHaveBeenCalledExactlyOnceWith('book', { action: 'seek', track: 0, position: 27 });
+    }
+    expect(fastSeek).not.toHaveBeenCalled();
+
+    act(() => qc.setQueryData(keys.party('book'), null));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Play on this device' })).toBeNull());
+    expect(actions.get('seekto')).toBe(seek);
+    act(() => seek!({ action: 'seekto', seekTime: 31, fastSeek: true }));
+    expect(fastSeek).toHaveBeenCalledExactlyOnceWith(31);
+  });
+
   it.each(['gesture', 'file'] as const)('Media Session Play recovers a host-only guest after a %s failure', async (failure) => {
     const { actions, control, load, play } = await mountBrowserRoom(true, failure);
     const handler = actions.get('play');

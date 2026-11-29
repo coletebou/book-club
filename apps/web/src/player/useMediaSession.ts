@@ -43,6 +43,8 @@ export function useMediaSession(controller: AudioController, state: AudioState, 
       ['seekforward', (d) => controller.seekBy(d.seekOffset ?? SKIP_FORWARD_SECONDS)],
       ['seekto', (d) => {
         if (typeof d.seekTime !== 'number' || !Number.isFinite(d.seekTime)) return;
+        // D343: Submit the drag’s final position through the room transport.
+        if (d.fastSeek && controller.inParty) return;
         const el = audioRef.current;
         // A drag on the lock screen sends many: the quick, approximate seek while dragging.
         if (d.fastSeek && el && typeof el.fastSeek === 'function' && el.readyState >= 1) el.fastSeek(Math.max(0, d.seekTime));
