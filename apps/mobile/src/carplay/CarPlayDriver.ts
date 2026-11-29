@@ -1,6 +1,6 @@
 import { type AudioMetadata } from 'expo-audio';
 import { type AudioPlace, type KeptPlace } from '../audio/BackgroundProgress';
-import { type Queue } from '../audio/NativeAudioEngine';
+import { type LiveAudioPlace, type Queue } from '../audio/NativeAudioEngine';
 import { readWidgetSnapshot, type StoredWidgetSnapshot } from '../widgets/widgetSnapshot';
 import { type BookmarkTarget, type KeptQueues } from './keptQueues';
 import { type CarAction, type CarCommand, type CarControls, type CarNav, type CarNowPlaying, type CarPlayModel, type CarVoice, type KeptQueue, NOT_READY, bookmarkPlace, carPlayModel, chapterAtPlace, parseCarCommand } from './model';
@@ -52,7 +52,7 @@ export interface CarPlayNative {
 
 export interface CarPlayEngine {
   playFromCar(queue: Queue, metadata: AudioMetadata, track: number, ms: number): Promise<boolean>;
-  isPlayingCarBook(queue: KeptQueue, chapter?: { track: number; ms?: number }): boolean;
+  carBookPlace(queue: KeptQueue): LiveAudioPlace | null;
   cancelCarStartForOtherBook(bookId: string): void;
   carDisconnected(): void;
   keptPlace(): Promise<KeptPlace | null>;
@@ -257,27 +257,26 @@ export class CarPlayDriver {
         ? queue.chapters.some((chapter) => chapter.track === cmd.track && chapter.ms === cmd.ms)
         : cmd.ms === undefined;
       if (!shown) return;
-      if (this.deps.engine.isPlayingCarBook(queue, cmd)) {
+      const here = this.deps.engine.carBookPlace(queue);
+      const kept = here ? null : await this.deps.engine.keptPlace();
+      if (tap !== this.tap) return;
+      // The chapter you are in goes on from your place in it; any other starts at its beginning.
+      const place = here?.locator ?? (keptIsTheirs(kept, queue) ? kept.locator : null);
+      const sameChapter = place !== null && place.track === cmd.track
+        && (cmd.ms === undefined || chapterAtPlace(queue, cmd.track, place.ms)?.ms === cmd.ms);
+      if (here?.playing && sameChapter) {
         this.chaptersOf = queue.bookId;
         this.go('nowPlaying');
         return;
       }
-      const kept = await this.deps.engine.keptPlace();
-      if (tap !== this.tap) return;
-      // The chapter you are in goes on from your place in it; any other starts at its beginning.
-      let ms = cmd.ms ?? 0;
-      if (keptIsTheirs(kept, queue) && kept.locator.track === cmd.track
-        && (cmd.ms === undefined || chapterAtPlace(queue, cmd.track, kept.locator.ms)?.ms === cmd.ms)) {
-        ms = kept.locator.ms;
-      }
-      return this.play(queue, cmd.track, ms, tap);
+      return this.play(queue, cmd.track, sameChapter ? place.ms : cmd.ms ?? 0, tap);
     }
     if (cmd.kind === 'bookmark') {
       const place = bookmarkPlace(queue);
       if (place && tap === this.tap) await this.play(queue, place.track, place.ms, tap);
       return;
     }
-    if (this.deps.engine.isPlayingCarBook(queue)) {
+    if (this.deps.engine.carBookPlace(queue)?.playing) {
       this.chaptersOf = queue.bookId;
       this.go('nowPlaying');
       return;

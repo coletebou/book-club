@@ -6649,12 +6649,16 @@ setting it up fails or both seeks miss, report the saved position as paused. The
 Play retries from that place or the latest position scrubbed while waiting. Native reports when
 a failed restore can accept that scrub before the retry has metadata. Older shells keep waiting
 for metadata. A seek miss leaves the offline copy available. A tap on a different playable book
-cancels an unconfirmed start
-through the same recovery before checking the new book's place. Another car start keeps a failed
-phone recovery as its paused return place.
+cancels an unconfirmed start through the same recovery before checking the new book's place.
+Another car start keeps a failed phone recovery as its paused return place.
 Give a missed return seek the same window for a late source error as a new car start (D259).
 Playback that has already started can continue while the driver waits. A timed-out or canceled
 load cannot start when its lookup or seek returns.
+
+A chapter tap on the current paused car chapter uses the player's live position, including a
+skip made while paused. The account, edition and source all have to match. Use that live position
+to identify which chapter is current. Another chapter starts at its marker even when saved
+progress is still inside it. The tap waits for the player to start before opening Now Playing.
 
 Automatic chapter advance takes its load token when the previous chapter ends. A newer load or
 sign-out can cancel the in-flight source lookup. If setting up the next chapter throws while

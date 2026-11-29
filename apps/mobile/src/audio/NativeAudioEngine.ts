@@ -311,20 +311,14 @@ export class NativeAudioEngine {
     return this.car ? this.queue?.userId ?? null : null;
   }
 
-  /** A row for the book or chapter already playing can reopen Now Playing without a new load. */
-  isPlayingCarBook(queue: Pick<Queue, 'bookId' | 'editionId' | 'userId' | 'tracks' | 'chapters'>, chapter?: { track: number; ms?: number }): boolean {
-    const here = this.playingCarPlace(queue);
-    if (!here || !chapter) return here !== null;
-    return here.locator.track === chapter.track
-      && (chapter.ms === undefined || chapterAtPlace(queue, chapter.track, here.locator.ms)?.ms === chapter.ms);
-  }
-
-  private playingCarPlace(queue: Pick<Queue, 'bookId' | 'editionId' | 'userId' | 'tracks'>): LiveAudioPlace | null {
+  /** The settled car player, when it belongs to the selected book (D241). */
+  carBookPlace(queue: Pick<Queue, 'bookId' | 'editionId' | 'userId' | 'tracks'>): LiveAudioPlace | null {
     if (!this.car || this.carStart || this.carSpeech) return null;
     const here = this.livePlace();
-    return here?.playing === true && here.bookId === queue.bookId && here.editionId === queue.editionId
-      && typeof here.userId === 'string' && here.userId === queue.userId
-      && here.trackUrl === queue.tracks[here.locator.track]?.url ? here : null;
+    if (!here || here.bookId !== queue.bookId || here.editionId !== queue.editionId || typeof here.userId !== 'string'
+      || here.userId !== queue.userId || here.trackUrl !== queue.tracks[here.locator.track]?.url) return null;
+    if (!here.playing && (this.lastStatus?.didJustFinish || this.lastStatus?.error)) return null;
+    return here;
   }
 
   /** The place kept on the device (D196), once the one an earlier run kept has been read. */
@@ -765,8 +759,8 @@ export class NativeAudioEngine {
         const page = cmd.willPlay === true ? null : readQueue(cmd.handoffQueue);
         if (page?.acceptsHandoff === true
           && page.tracks.some((track) => track.url === cmd.url)) {
-          const opening = this.playingCarPlace(page);
-          if (opening) {
+          const opening = this.carBookPlace(page);
+          if (opening?.playing) {
             // The first passive phone open uses the player already there (D221). The page
             // adopts its clock and settings; the empty page's old timer and speed are irrelevant.
             this.pageQueue = page;
