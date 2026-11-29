@@ -417,7 +417,7 @@ export class NativeAudioEngine {
       if (previous.playing && resumePrevious && !this.clearElapsedSleep()) this.resume();
       if (sameBookPlace) this.send(JSON.stringify({ type: 'advanced', url: previous.url, handoff: previous.position, at: this.now() }));
       const token = this.loadSequencer.begin();
-      void this.load(previous.url, false, previous.position, false, sameBookPlace ? 'page' : false, token).catch(() => {
+      void this.load(previous.url, 'automatic', previous.position, false, sameBookPlace ? 'page' : false, token).catch(() => {
         if (this.loadSequencer.isCurrent(token)) this.reportPageRestoreFailure(previous.position);
       });
     }
@@ -875,7 +875,7 @@ export class NativeAudioEngine {
     this.firstSeekTimer = null;
   }
 
-  private async load(url: string, autoplay: boolean | 'advance' = false, resumeAt = 0, owedSeek = false, restoreSpeech: SpeechRestore = false, token = this.loadSequencer.begin()): Promise<void> {
+  private async load(url: string, autoplay: boolean | 'automatic' = false, resumeAt = 0, owedSeek = false, restoreSpeech: SpeechRestore = false, token = this.loadSequencer.begin()): Promise<void> {
     // Keep tracking this chapter through source retries until it plays (D241).
     this.chapterAdvance = this.chapterAdvance?.url === url ? { url, failed: false } : null;
     if (!restoreSpeech && this.carSpeech) {
@@ -935,7 +935,7 @@ export class NativeAudioEngine {
     const start = this.carStart;
     if (!speechSeek && (!start || resumeAt <= 0)) player.setActiveForLockScreen(true, this.metadata ?? undefined, LOCK_SCREEN_OPTIONS);
     this.player = player;
-    const automatic = autoplay === 'advance' || restoreSpeech !== false;
+    const automatic = autoplay === 'automatic' || restoreSpeech !== false;
     if (resumeAt > 0) {
       // Nothing of this player reaches the page until it is back at the place: its 0:00 would be
       // saved as where the person is (D196). A seek the page was owed is answered once it is there.
@@ -953,13 +953,19 @@ export class NativeAudioEngine {
           if (start.timer === null) this.armCarStartTimeout();
         }
         if (start || speechSeek) player.setActiveForLockScreen(true, this.metadata ?? undefined, LOCK_SCREEN_OPTIONS);
-        if (speechSeek) {
-          // Expo emits its seek status before resolving, while the position is still held.
-          // A paused player need not emit another update.
-          const settled = player.currentStatus;
-          if (settled?.isLoaded && !settled.error) this.onStatus({ ...settled, currentTime: player.currentTime, didJustFinish: false }, false);
-        }
+        // Expo emits the seek status while the position is still held. A paused player may
+        // never send another update, so publish its settled position and timer here.
+        const settled = speechSeek || autoplay === 'automatic' ? player.currentStatus : null;
+        const restored = settled?.isLoaded && !settled.error
+          ? { ...settled, currentTime: player.currentTime, didJustFinish: false } : null;
+        if (speechSeek && restored) this.onStatus(restored, false);
         this.playLoaded(player, automatic);
+        if (!speechSeek && restored && !this.wantPlaying && outcome === 'ok'
+          && Math.abs(restored.currentTime - resumeAt) <= CAR_TOLERANT_LANDING_SECONDS) {
+          restored.playing = false;
+          this.emit('pause', restored);
+          this.onStatus(restored, false);
+        }
       };
       if (speechSeek) {
         const reached = await seekForSpeechRestore(player, resumeAt, restoreSpeech === 'answer' ? 0 : undefined, speechSeek.signal);
@@ -1048,9 +1054,9 @@ export class NativeAudioEngine {
     const owed = this.pendingSeek !== null;
     const resumeAt = this.pendingSeek ?? this.loadingPosition ?? this.carStart?.position ?? (this.prev.isLoaded && Number.isFinite(status.currentTime) ? status.currentTime : 0);
     // Playing if it was: a failing item may stop by itself a moment before it reports its error.
-    const playing = this.wantPlaying || (this.statusPausedAt !== null && this.now() - this.statusPausedAt < 2000);
+    this.wantPlaying ||= this.statusPausedAt !== null && this.now() - this.statusPausedAt < 2000;
     const token = this.loadSequencer.begin();
-    return this.load(url, playing, resumeAt, owed, restoreSpeech, token).catch((error) => {
+    return this.load(url, 'automatic', resumeAt, owed, restoreSpeech, token).catch((error) => {
       this.diagnostic({ event: 'native-error', outcome: 'failed' });
       if (restoreSpeech) throw error;
       if (!this.loadSequencer.isCurrent(token)) return;
@@ -1167,7 +1173,7 @@ export class NativeAudioEngine {
           const title = this.car ? chapterAtPlace(queue, index + 1, 0)?.title ?? next.title : next.title;
           this.metadata = { ...this.metadata, title };
         }
-        return this.load(next.url, 'advance', 0, false, false, token);
+        return this.load(next.url, 'automatic', 0, false, false, token);
       }).catch(() => this.reportAdvanceFailure(token, next.url));
     }
     this.emit('ended', status, trackEnd);
