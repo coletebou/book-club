@@ -135,7 +135,13 @@ function parseJson(text: string): unknown {
   }
 }
 
-async function request<T>(method: string, url: string, body?: unknown, asUser: string | null | undefined = pageUser, signal?: AbortSignal): Promise<T> {
+async function request<T>(
+  method: string,
+  url: string,
+  body?: unknown,
+  asUser: string | null | undefined = pageUser,
+  { signal, keepErrorStatus }: { signal?: AbortSignal; keepErrorStatus?: boolean } = {},
+): Promise<T> {
   let res: Response;
   const headers: Record<string, string> = { Accept: 'application/json' };
   const form = body instanceof FormData;
@@ -147,7 +153,10 @@ async function request<T>(method: string, url: string, body?: unknown, asUser: s
     throw new ApiError(0, 'offline', 'You appear to be offline.');
   }
   if (res.status === 204) return undefined as T;
-  const text = await res.text();
+  const text = await res.text().catch((error: unknown) => {
+    if (res.ok || !keepErrorStatus) throw error;
+    return '';
+  });
   const data = parseJson(text);
   if (!res.ok) {
     const err = (data as { error?: { code?: string; message?: string; fields?: Record<string, string> } } | null)?.error;
@@ -163,7 +172,7 @@ async function timedPost<T>(url: string, body: unknown): Promise<T> {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 10_000);
   try {
-    return await request<T>('POST', url, body, pageUser, abort.signal);
+    return await request<T>('POST', url, body, pageUser, { signal: abort.signal });
   } finally {
     clearTimeout(timer);
   }
@@ -177,7 +186,7 @@ const del = (url: string) => request<void>('DELETE', url);
 
 export const api = {
   clubSearch: (clubId: string, query: string, signal: AbortSignal) =>
-    request<ClubSearchResponse>('POST', `/api/clubs/${encodeURIComponent(clubId)}/search`, { query }, pageUser, signal),
+    request<ClubSearchResponse>('POST', `/api/clubs/${encodeURIComponent(clubId)}/search`, { query }, pageUser, { signal }),
   reportContent: (clubId: string, body: CreateReportBody) => post<void>(`/api/clubs/${clubId}/reports`, body),
   contentReports: (clubId: string, before?: string) => get<ContentReports>(`/api/clubs/${clubId}/reports${before ? `?before=${encodeURIComponent(before)}` : ''}`),
   reportedContent: (clubId: string, reportId: string) => get<ReportedContent>(`/api/clubs/${clubId}/reports/${reportId}/target`),
@@ -342,7 +351,7 @@ export const api = {
   dictate: (clubId: string, audio: Blob, filename: string, signal: AbortSignal, asUser: string) => {
     const body = new FormData();
     body.append('file', audio, filename);
-    return request<{ text: string }>('POST', `/api/clubs/${clubId}/dictation`, body, asUser, signal);
+    return request<{ text: string }>('POST', `/api/clubs/${clubId}/dictation`, body, asUser, { signal });
   },
   /**
    * Upload a picture or recording before sending its message (D203, D276). The bounded multipart
@@ -397,7 +406,21 @@ export const api = {
   /** Who besides the members can be @-mentioned in a club's chat (D204): its agents, Cal among them when he is set up. */
   chatAgents: (clubId: string) => get<ChatAgentList>(`/api/clubs/${clubId}/chat/agents`),
   markChatRead: (clubId: string, messageId?: string) => post<void>(`/api/clubs/${clubId}/chat/read`, messageId ? { messageId } : {}),
-  postChat: (clubId: string, body: CreateChatMessageBody) => post<ChatMessageView>(`/api/clubs/${clubId}/chat`, { ...body, clientId: body.clientId ?? newClientId() }),
+  postChat: async (clubId: string, body: CreateChatMessageBody): Promise<ChatMessageView> => {
+    // D329: a dropped response can follow a successful write. Repeat the same send once.
+    const sender = pageUser;
+    const generation = pageUserGeneration;
+    const sent = { ...body, clientId: body.clientId ?? newClientId() };
+    const send = () => request<ChatMessageView>('POST', `/api/clubs/${clubId}/chat`, sent, sender, { keepErrorStatus: true });
+    try {
+      return await send();
+    } catch (error) {
+      if (!sender || !isOfflineError(error) || browserOffline()) throw error;
+      await new Promise((resolve) => setTimeout(resolve, DROPPED_RETRY_MS));
+      if (generation !== pageUserGeneration || browserOffline()) throw error;
+      return send();
+    }
+  },
   editChat: (messageId: string, text: string) => patch<ChatMessageView>(`/api/chat/${messageId}`, { text }),
   deleteChat: (messageId: string) => del(`/api/chat/${messageId}`),
   reactChat: (messageId: string, emoji: string) => request<ChatMessageView>('PUT', `/api/chat/${messageId}/reactions`, { emoji }),

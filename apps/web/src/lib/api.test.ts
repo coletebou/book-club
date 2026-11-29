@@ -1,6 +1,6 @@
 import type { CommentView, CreateCommentBody, ProgressUpdateBody } from '@bookclub/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, DROPPED_RETRY_MS, api, beaconProgress, isOfflineError, newClientId, setPageUser, unauthorizedEvents } from './api';
+import { ApiError, DROPPED_RETRY_MS, api, beaconProgress, invalidatePageUserGeneration, isOfflineError, newClientId, setPageUser, unauthorizedEvents } from './api';
 import { KEPT_MESSAGE } from './pending-notes';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -328,6 +328,50 @@ describe('createComment', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     await outcome;
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('chat send retry', () => {
+  afterEach(() => setPageUser(undefined));
+
+  it('uses the original account and body and stops after one retry', async () => {
+    setPageUser('user_ana');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { calls } = server(dropped);
+    const sent = api.postChat('club_123', { text: 'What a line' }).catch((error: unknown) => error);
+    await vi.runAllTimersAsync();
+    expect(await sent).toMatchObject({ status: 0 });
+    expect(calls).toHaveLength(2);
+    expect(bodyOf(calls[1]!)).toEqual(bodyOf(calls[0]!));
+    expect(calls.map((call) => headersOf(call).get('X-Bookclub-User'))).toEqual(['user_ana', 'user_ana']);
+  });
+
+  it('does not retry a private send after its page session was cleared', async () => {
+    setPageUser('user_ana');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { calls } = server(dropped, () => json({ id: 'message_123' }));
+    const sent = api.postChat('club_123', { text: 'A private draft' }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(1);
+    invalidatePageUserGeneration();
+    await vi.runAllTimersAsync();
+    expect(await sent).toMatchObject({ status: 0 });
+    expect(calls).toHaveLength(1);
+  });
+
+  it.each([
+    ['with its body', () => json({ error: { code: 'forbidden' } }, 403)],
+    ['with a dropped body', () => new Response(new ReadableStream({
+      start(controller) { controller.error(new TypeError('Response interrupted')); },
+    }), { status: 403 })],
+  ])('returns an explicit server refusal %s without retrying it', async (_case, refusal) => {
+    setPageUser('user_ana');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { calls } = server(refusal, () => json({ id: 'message_123' }));
+    const sent = api.postChat('club_123', { text: 'What a line' }).catch((error: unknown) => error);
+    await vi.runAllTimersAsync();
+    expect(await sent).toMatchObject({ status: 403 });
+    expect(calls).toHaveLength(1);
   });
 });
 

@@ -716,6 +716,7 @@ together; an optional Live Activity and iOS widgets.
 | # | Requirement | Code | Test |
 |---|-------------|------|------|
 | VO17 | The sender sees a saved message even while chat’s WebSocket is opening. | `live/ChatPanel.tsx` | e2e `chat-threads.spec` with the live socket withheld |
+| VO24 | Chat confirms a saved message after one dropped response without sending it twice or retrying after the account session ends (D329) | `apps/web/src/lib/api.ts`, `apps/server/src/routes/chat.ts` | e2e `chat-threads.spec` drops a real 201 before the browser sees it and verifies one saved message. Web `api.test` checks the retry bound, refusal and session guard. `outbox.test` keeps offline reading progress if a separate conflict response loses its body. |
 ## Long chat histories (D286)
 
 | ID | Requirement | Code | Verification |
