@@ -8130,5 +8130,12 @@ if the first request reached it. Channel and thread confirmation still use the g
 refresh in D288. A server refusal keeps its HTTP status if its body drops. A refusal or a
 second transport failure returns to the composer.
 
+Until a send is confirmed, Send again reuses the client ID for the same submitted payload
+after trimming the text, in the same draft destination. A gateway error or a response without
+the expected author and destination can follow a successful write. Changes to the message,
+reply, spoiler fence or attachments are a new send. The ID and unchanged reply stay in the open
+panel with the destination. A session change discards the old ID and acknowledgment, and a
+block change clears the previous reply context.
+
 **Rejected.** Generating a fresh client ID for an automatic retry can store the same message
 twice. Retrying after the page session ends can send a draft the member already left behind.

@@ -90,6 +90,61 @@ test('chat recovers a dropped send response without saving a second message', as
   }
 });
 
+for (const { changed, gateway, detail } of [
+  { changed: false, gateway: false, detail: 'both responses drop and the draft is unchanged' },
+  { changed: true, gateway: false, detail: 'both responses drop and the draft is edited' },
+  { changed: false, gateway: true, detail: 'the retry response is replaced by a gateway error' },
+]) {
+  test(`chat handles a manual resend when ${detail}`, async ({ browser }) => {
+    const club = await makeClub([]);
+    const context = await browserAs(browser, club.owner, { serviceWorkers: 'block' });
+    try {
+      const page = await context.newPage();
+      const chatUrl = `/api/clubs/${club.id}/chat`;
+      const attempts: Array<{ clientId: string; status: number; id: string }> = [];
+      await page.routeWebSocket('**/ws', () => {});
+      await page.route((url) => url.pathname === chatUrl && !url.search, async (route) => {
+        if (route.request().method() !== 'POST') return route.continue();
+        const response = await route.fetch();
+        const { clientId } = route.request().postDataJSON() as { clientId: string };
+        const { id } = await response.json() as ChatMessageView;
+        const gatewayFailure = gateway && attempts.length === 1;
+        attempts.push({ clientId, status: gatewayFailure ? 502 : response.status(), id });
+        if (gatewayFailure) return route.fulfill({ status: 502, json: { error: { message: 'Gateway temporarily unavailable.' } } });
+        if (attempts.length <= 2) return route.abort();
+        await route.fulfill({ response });
+      });
+      await page.goto(`/clubs/${club.id}/chat`);
+      await expect(page.getByText('No messages yet. Say hello.')).toBeVisible();
+      const input = page.getByTestId('chat-input');
+      const send = page.getByTestId('chat-send');
+      const initial = 'Should we start chapter three tonight?';
+      const next = changed ? 'Should we start chapter four on Friday?' : initial;
+      await input.fill(initial);
+      await send.click();
+      await expect(page.getByText(gateway ? 'Gateway temporarily unavailable.' : 'You appear to be offline.', { exact: true })).toBeVisible();
+      await expect(input).toHaveValue(initial);
+      expect(attempts.map((attempt) => attempt.status)).toEqual([201, gateway ? 502 : 200]);
+      expect(attempts[1]!.clientId).toBe(attempts[0]!.clientId);
+      if (changed) await input.fill(next);
+      await send.click();
+
+      await expect.poll(() => attempts.map((attempt) => attempt.status)).toEqual([201, gateway ? 502 : 200, changed ? 201 : 200]);
+      if (changed) expect(attempts[2]!.clientId).not.toBe(attempts[0]!.clientId);
+      else expect(attempts[2]).toEqual({ ...attempts[0]!, status: 200 });
+      await expect(input).toHaveValue('');
+      await expect(bubble(page, next)).toHaveAttribute('data-message-id', attempts[2]!.id);
+      const stored = await club.owner.api.get(`${chatUrl}?channel=general`);
+      expect(stored.status()).toBe(200);
+      const history = await stored.json() as ChatHistory;
+      const ids = changed ? [attempts[0]!.id, attempts[2]!.id] : [attempts[0]!.id];
+      expect(history.messages.map((message) => message.id).sort()).toEqual(ids.sort());
+    } finally {
+      await context.close();
+    }
+  });
+}
+
 test('a late chat confirmation does not bring back a message removed in another tab', async ({ browser }) => {
   const club = await makeClub([]);
   const context = await browserAs(browser, club.owner, { serviceWorkers: 'block' });

@@ -5,7 +5,7 @@ import { type BookSummary, type ChatHistory, type ChatImageAttachmentView, type 
 import { Icon } from '../components/Icon';
 import { openCal } from '../cal/calStore';
 import { useToast } from '../components/Toasts';
-import { api } from '../lib/api';
+import { api, getPageUserGeneration, newClientId } from '../lib/api';
 import { draftStorageKey, readStoredDraft, writeStoredDraft } from '../lib/composer-drafts';
 import { suggestedFilename } from '../lib/media-capture';
 import { useBrowserOnline } from '../lib/online';
@@ -102,11 +102,17 @@ export function ChatPanel({ clubId, books, selfId, focusMessageId = null }: { cl
   const draftScope = JSON.stringify([clubId, selfId, channel, thread]);
   const draftKey = draftStorageKey('chat', selfId, clubId, channel, thread);
   const [drafts] = useState(() => new Map<string, { composer: ComposerStore<ReplyTarget>; key: string | undefined }>());
+  const [unconfirmedSends] = useState(() => new Map<string, {
+    payload: string;
+    clientId: string;
+    generation: number;
+    blocksGeneration: number;
+  }>());
   const composer = useMemo(() => drafts.get(draftScope)?.composer ?? createComposerStore<ReplyTarget>({
     directory: () => directoryRef.current,
     self: () => (selfRef.current ? memberTarget(selfRef.current) : null),
   }), [drafts, draftScope]);
-  const activeComposer = useRef<ComposerStore<ReplyTarget> | null>(null);
+  const activeComposer = useRef<{ composer: ComposerStore<ReplyTarget>; scope: string } | null>(null);
   const draftPending = useSyncExternalStore(subscribePendingDrafts, () => !!draftKey && pendingDrafts.has(draftKey));
   // D276: attachment slots live in the destination's in-memory draft. Leaving the club or
   // closing the panel frees them. An in-flight send already owns its submitted attachment IDs.
@@ -119,13 +125,17 @@ export function ChatPanel({ clubId, books, selfId, focusMessageId = null }: { cl
       }
     }
     drafts.clear();
-  }, [clubId, selfId, drafts]);
+    unconfirmedSends.clear();
+  }, [clubId, selfId, drafts, unconfirmedSends]);
   useLayoutEffect(() => {
     let text = readStoredDraft(draftKey);
-    composer.replyTo(null);
+    const unconfirmed = unconfirmedSends.get(draftScope);
+    if (unconfirmed?.generation !== getPageUserGeneration() || unconfirmed.blocksGeneration !== moderationGeneration || composer.getState().text !== text) {
+      composer.replyTo(null);
+    }
     composer.input(text, text.length);
     drafts.set(draftScope, { composer, key: draftKey });
-    activeComposer.current = composer;
+    activeComposer.current = { composer, scope: draftScope };
     const unsubscribe = composer.subscribe(() => {
       const next = composer.getState().text;
       if (next === text) return;
@@ -149,9 +159,9 @@ export function ChatPanel({ clubId, books, selfId, focusMessageId = null }: { cl
       window.removeEventListener('storage', onStorage);
       draftEvents.removeEventListener('sent', onSent);
       unsubscribe();
-      if (composer.getState().attachments.length === 0) drafts.delete(draftScope);
+      if (composer.getState().attachments.length === 0 && !unconfirmedSends.has(draftScope)) drafts.delete(draftScope);
     };
-  }, [composer, draftKey, draftScope, drafts]);
+  }, [composer, draftKey, draftScope, drafts, unconfirmedSends]);
   useLayoutEffect(() => {
     if (seenBlocks.current === blocksGeneration) return;
     seenBlocks.current = blocksGeneration;
@@ -246,16 +256,16 @@ export function ChatPanel({ clubId, books, selfId, focusMessageId = null }: { cl
     (rootId: string, focus?: string) => {
       setThread(rootId);
       setOpenMenu(null);
-      composer.replyTo(null);
+      if (!unconfirmedSends.has(draftScope)) composer.replyTo(null);
       setPendingJump(focus ?? null);
     },
-    [composer],
+    [composer, draftScope, unconfirmedSends],
   );
 
   const closeThread = () => {
     const from = thread;
     setThread(null);
-    composer.replyTo(null);
+    if (!unconfirmedSends.has(draftScope)) composer.replyTo(null);
     // Back in the channel, at the thread's first message if it is there.
     setPendingJump(from);
   };
@@ -263,7 +273,7 @@ export function ChatPanel({ clubId, books, selfId, focusMessageId = null }: { cl
   const switchChannel = (id: string) => {
     setBookId(id);
     setThread(null);
-    composer.replyTo(null);
+    if (!unconfirmedSends.has(draftScope)) composer.replyTo(null);
   };
 
   // A link straight to a message (the bell's mention, D201): its thread says which channel it is in.
@@ -278,7 +288,8 @@ export function ChatPanel({ clubId, books, selfId, focusMessageId = null }: { cl
         qc.setQueryData(keys.chatThread(t.root.id), toThreadCache(t));
         setBookId(t.channel === 'general' ? '' : t.channel);
         setThread(null);
-        activeComposer.current?.replyTo(null);
+        const active = activeComposer.current;
+        if (active && !unconfirmedSends.has(active.scope)) active.composer.replyTo(null);
         setFocusTarget({ id: focusMessageId, rootId: t.root.id, channel: t.channel });
       })
       .catch(() => {
@@ -287,7 +298,7 @@ export function ChatPanel({ clubId, books, selfId, focusMessageId = null }: { cl
     return () => {
       cancelled = true;
     };
-  }, [focusMessageId, qc, toast]);
+  }, [focusMessageId, qc, toast, unconfirmedSends]);
 
   // Once that channel has loaded: go to the message in place if it is there, else in its thread.
   useEffect(() => {
@@ -415,20 +426,41 @@ export function ChatPanel({ clubId, books, selfId, focusMessageId = null }: { cl
       return;
     }
     const attachmentIds = readyAttachmentIds(state);
+    const body = {
+      text: value,
+      bookId: bookId || null,
+      parentId: replyTo?.id ?? defaultParent?.id ?? undefined,
+      spoilerUpToT,
+      attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
+    };
+    // D329: Send again can confirm an unchanged draft whose first write already succeeded.
+    const payload = JSON.stringify(body);
+    const generation = getPageUserGeneration();
+    const blocksAtSend = moderationGeneration;
+    const previous = unconfirmedSends.get(draftScope);
+    const clientId = previous?.generation === generation && previous.payload === payload ? previous.clientId : newClientId();
+    const attempt = { payload, clientId, generation, blocksGeneration: blocksAtSend };
+    unconfirmedSends.set(draftScope, attempt);
     if (draftKey) {
       pendingDrafts.add(draftKey);
       draftEvents.dispatchEvent(new Event('pending'));
     }
     setSending(true);
-    const blocksAtSend = moderationGeneration;
     try {
-      const confirmed = await api.postChat(clubId, {
-        text: value,
-        bookId: bookId || null,
-        parentId: replyTo?.id ?? defaultParent?.id ?? undefined,
-        spoilerUpToT,
-        attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
-      });
+      const confirmed = await api.postChat(clubId, { ...body, clientId });
+      if (generation !== getPageUserGeneration()) return;
+      const authorId = confirmed?.author?.userId;
+      const parentId = body.parentId ?? null;
+      const threadId = confirmed?.threadId;
+      if (
+        typeof confirmed?.id !== 'string' || !confirmed.id ||
+        typeof authorId !== 'string' || !authorId || (selfId && authorId !== selfId) ||
+        confirmed.clubId !== clubId || confirmed.bookId !== body.bookId || confirmed.parentId !== parentId ||
+        (parentId === null ? threadId !== null : typeof threadId !== 'string' || !threadId)
+      ) {
+        throw new Error('Could not confirm that message. Try again.');
+      }
+      if (unconfirmedSends.get(draftScope) === attempt) unconfirmedSends.delete(draftScope);
       // D288: a missing echo needs fresh history. The post response can predate a delete or block.
       const viewer = qc.getQueryData<SessionInfo>(keys.session)?.user?.id;
       if (viewer && viewer === selfId && confirmed.author.userId === viewer && blocksAtSend === moderationGeneration) {
@@ -443,7 +475,7 @@ export function ChatPanel({ clubId, books, selfId, focusMessageId = null }: { cl
         }
       }
       const current = composer.getState();
-      const sameScope = activeComposer.current === composer;
+      const sameScope = activeComposer.current?.composer === composer;
       if (sameScope && current.text === state.text && current.attachments === state.attachments && current.replyTo === replyTo) {
         freePreviews();
         composer.clear();
@@ -459,7 +491,9 @@ export function ChatPanel({ clubId, books, selfId, focusMessageId = null }: { cl
       }
       if (draftKey && state.text) draftEvents.dispatchEvent(new CustomEvent('sent', { detail: { key: draftKey, text: state.text } }));
     } catch (err) {
-      toast.show(err instanceof Error ? err.message : 'Could not send that.', 'error');
+      if (generation === getPageUserGeneration()) {
+        toast.show(err instanceof Error ? err.message : 'Could not send that.', 'error');
+      }
     } finally {
       setSending(false);
       if (draftKey) {
