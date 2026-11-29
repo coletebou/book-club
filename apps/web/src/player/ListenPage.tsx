@@ -1,10 +1,11 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
 import {
   type AudioLocator,
   type BookProgress,
   type CommentView,
+  type Edition,
   SKIP_BACK_SECONDS,
   SKIP_FORWARD_SECONDS,
   chapterEnd,
@@ -371,9 +372,6 @@ export default function ListenPage() {
   const members = barMembers(b.id, progress.data?.members ?? b.progress, presence).map((m) =>
     m.userId === selfId && loaded ? { ...m, t, label: heardLabel, live: true, kind: 'audio' } : m,
   );
-  const placed = (comments.data ?? [])
-    .map((c) => ({ c, l: audioLocatorOf(edition, c) }))
-    .filter((p): p is { c: CommentView; l: AudioLocator } => p.l !== null && p.l.track === here.track);
   const duration = loaded && state.duration > 0 ? state.duration : (track?.durationMs ?? 0) / 1000;
   const nearby = (comments.data ?? []).filter((c) => !c.hidden && Math.abs(c.t - t) < 0.01);
 
@@ -481,13 +479,7 @@ export default function ListenPage() {
             aria-valuetext={`${formatDuration(here.ms)} of ${formatDuration(duration * 1000)}`}
             data-testid="scrubber"
           />
-          <div className="scrubber-marks" aria-hidden="true">
-            {placed.map(({ c, l }) => (
-              <span key={c.id} className={`scrub-mark${c.hidden ? ' is-hidden' : ''}`} style={{ left: `${Math.min(100, (l.ms / 1000 / Math.max(1, duration)) * 100)}%` }}>
-                {c.reaction ?? '•'}
-              </span>
-            ))}
-          </div>
+          <ScrubberMarks comments={comments.data} edition={edition} track={here.track} duration={duration} />
           <div className="scrubber-times small muted">
             <span data-testid="time-current">{formatDuration(here.ms)}</span>
             <span>{formatPercent(t)} of the book</span>
@@ -674,3 +666,24 @@ export default function ListenPage() {
   );
 }
 
+
+// D321. Note placements change with the track or notes, independently of the playhead.
+const ScrubberMarks = memo(function ScrubberMarks({ comments, edition, track, duration }: {
+  comments: readonly CommentView[] | undefined;
+  edition: Edition;
+  track: number;
+  duration: number;
+}) {
+  const placed = (comments ?? [])
+    .map((c) => ({ c, l: audioLocatorOf(edition, c) }))
+    .filter((p): p is { c: CommentView; l: AudioLocator } => p.l !== null && p.l.track === track);
+  return (
+    <div className="scrubber-marks" aria-hidden="true">
+      {placed.map(({ c, l }) => (
+        <span key={c.id} className={`scrub-mark${c.hidden ? ' is-hidden' : ''}`} style={{ left: `${Math.min(100, (l.ms / 1000 / Math.max(1, duration)) * 100)}%` }}>
+          {c.reaction ?? '•'}
+        </span>
+      ))}
+    </div>
+  );
+});
