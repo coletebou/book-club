@@ -8175,3 +8175,18 @@ that cost.
 route commits in Chromium and six in Linux WebKit. Both fall to zero with identical clock
 counts. The playing book’s own live marker still moves in both engines. The performance
 fixture now covers both cases.
+
+## D341. Cal refreshes the open chat after a saved spoken answer
+
+**Decision.** An answered voice turn includes the saved assistant reply ID. Push-to-talk
+and hands-free use the existing private history route after completion. The open panel
+keeps its displayed history until it receives a snapshot containing that reply for the
+same thread and page session. Older completion events keep the existing hands-free
+refresh. Push-to-talk stays busy until the completion event so a new typed question
+can wait for the history refresh before adding its pending message. After a member
+interrupts push-to-talk, a late completion leaves the panel unchanged. The next
+successful typed reply refreshes history.
+
+**Rejected.** Taking any history snapshot after audio finishes can hide a saved answer
+or overwrite a newer displayed turn. Rendering voice deltas directly would duplicate
+the history path and bypass its citation and access checks.

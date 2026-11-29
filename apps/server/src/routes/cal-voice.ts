@@ -201,8 +201,8 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
           if (!controller.signal.aborted && canSend()) socket.send(chunk);
         },
         onSpeakingEnd: () => endSpeech(controller),
-      }).then((outcome) => {
-        sendTurn({ type: 'turnDone', outcome, ...(bounded && handsFreeTurns >= CAL_HANDS_FREE_MAX_TURNS ? { limitReached: true } : {}) });
+      }).then((result) => {
+        sendTurn({ type: 'turnDone', ...result, ...(bounded && handsFreeTurns >= CAL_HANDS_FREE_MAX_TURNS ? { limitReached: true } : {}) });
       }).catch((err: unknown) => {
         if (controller.signal.aborted) return;
         ctx.log.error({ err, conversationId }, 'cal voice turn failed');
