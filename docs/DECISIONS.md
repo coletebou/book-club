@@ -7129,11 +7129,13 @@ Entering an existing destination restores its text.
 Only text is stored. Sign-out clears the drafts with the browser's other account data. Chat
 clears submitted text when the post succeeds. Reopening the reader's chat sheet while the
 post is on its way keeps Send disabled until that attempt finishes. Cal clears its question
-when the send can start and restores it to the same draft if a pending reply prevents the send
-(D183). The first question stays in its draft while its conversation is being created. A
-creation failure leaves the question editable. Closing the panel or ending its account session
-while creation is pending ends that send attempt. Once creation succeeds, Cal clears the
-submitted draft only where its text still matches.
+when the send can start and restores it to the same draft if a pending reply or rate limit
+refuses the question before it is saved (D183). Only the latest send from that draft slot
+in this tab can restore it, even when reopening has created a different conversation.
+The first question stays in its draft while its conversation is being created. A creation
+failure leaves the question editable. Closing the panel or ending its account session while
+creation is pending ends that send attempt. Once creation succeeds, Cal clears the submitted
+draft only where its text still matches.
 A browser that reports it is offline keeps the question in its draft and asks the member
 to reconnect. The member sends it explicitly after reconnecting.
 A storage failure leaves the current input editable.

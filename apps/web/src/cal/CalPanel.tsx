@@ -19,6 +19,7 @@ import { type CalVoiceMode, type ReplyVoice, useCalVoice } from './useCalVoice';
 import './cal.css';
 
 const restoredCalDrafts = new EventTarget();
+// D263: conversation IDs and stored draft keys both identify sends within this tab.
 const pendingCalSubmissions = new Map<string, symbol>();
 
 interface CalPanelProps {
@@ -368,6 +369,7 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
     const submission = Symbol();
     if (conversationId) {
       pendingCalSubmissions.set(conversationId, submission);
+      if (draftKey) pendingCalSubmissions.set(draftKey, submission);
       setDraft('');
     }
     setSending(true);
@@ -390,6 +392,7 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
         return;
       }
       pendingCalSubmissions.set(threadId, submission);
+      if (draftKey) pendingCalSubmissions.set(draftKey, submission);
       const active = activeDraft.current;
       if (active === draftAtSend && active.text === draft) {
         active.text = '';
@@ -427,9 +430,11 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
         void refreshThreads();
       },
       onError: (message, code) => {
-        const rejectedFollowUp = code === 'cal_reply_pending' || code === 'cal_empty_reply_pending';
+        // D263: these HTTP refusals happen before Cal saves the question.
+        const rejectedBeforeSave = code === 'cal_reply_pending' || code === 'cal_empty_reply_pending' || code === 'rate_limited';
         const sameSession = getPageUser() === userId && getPageUserGeneration() === accountGeneration;
-        if (rejectedFollowUp && sameSession && pendingCalSubmissions.get(threadId) === submission) {
+        const latestDraftSend = !draftKey || pendingCalSubmissions.get(draftKey) === submission;
+        if (rejectedBeforeSave && sameSession && latestDraftSend && pendingCalSubmissions.get(threadId) === submission) {
           setMessages((m) => m.filter((item) => item.id !== pendingId));
           const active = activeDraft.current;
           const threadKey = draftStorageKey('cal-thread', userId, clubId, threadId);
@@ -459,6 +464,7 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
       },
     }).finally(() => {
       if (pendingCalSubmissions.get(threadId) === submission) pendingCalSubmissions.delete(threadId);
+      if (draftKey && pendingCalSubmissions.get(draftKey) === submission) pendingCalSubmissions.delete(draftKey);
     });
   };
 
