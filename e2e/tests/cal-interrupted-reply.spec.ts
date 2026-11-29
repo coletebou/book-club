@@ -3,6 +3,48 @@ import { PASSWORD, allowCal, browserAs, makeClub } from '../helpers/api';
 
 const messagesEndpoint = '**/api/cal/conversations/*/messages';
 
+test('Cal keeps a written question when Send is pressed offline', async ({ browser, browserName }) => {
+  const club = await makeClub();
+  await allowCal(club.owner);
+  const context = await browserAs(browser, club.owner, { ...(browserName === 'webkit' ? devices['iPhone 15'] : {}), serviceWorkers: 'block' });
+  try {
+    const page = await context.newPage();
+    let posts = 0;
+    page.on('request', (request) => {
+      const route = new URL(request.url()).pathname;
+      if (request.method() === 'POST' && (route === `/api/clubs/${club.id}/cal/conversations` || /\/api\/cal\/conversations\/[^/]+\/messages$/.test(route))) posts += 1;
+    });
+    await page.goto(`/clubs/${club.id}`);
+    const launcher = page.getByTestId('cal-launcher');
+    const input = page.getByTestId('cal-input');
+    await launcher.click();
+    await expect(page.getByTestId('cal-new-chat')).toBeEnabled();
+    const question = 'Where should we meet for chapter three?';
+    await input.fill(question);
+
+    await context.setOffline(true);
+    await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false);
+    await page.getByTestId('cal-send').click();
+    await expect(input).toHaveValue(question);
+    await expect(page.getByText('You’re offline. Reconnect to send your question.', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('cal-message-user')).toHaveCount(0);
+    expect(posts).toBe(0);
+
+    await context.setOffline(false);
+    await page.reload();
+    await launcher.click();
+    await expect(input).toHaveValue(question);
+    expect(posts).toBe(0);
+    await page.getByTestId('cal-send').click();
+    await expect(page.getByTestId('cal-message-user')).toHaveText(question);
+    await expect(page.getByTestId('cal-message-assistant')).toContainText('Let me check the shelf.');
+    await expect(input).toHaveValue('');
+    expect(posts).toBe(2);
+  } finally {
+    await context.close();
+  }
+});
+
 for (const interruption of ['before the response', 'during the reply', 'before its thread is listed', 'before a closed thread is listed', 'with an invalid final event'] as const) {
   const partial = interruption === 'during the reply' || interruption === 'before its thread is listed' || interruption === 'before a closed thread is listed';
   test(`Cal can answer the next question after a connection drops ${interruption}`, async ({ browser, browserName }, testInfo) => {
