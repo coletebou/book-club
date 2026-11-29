@@ -8314,3 +8314,14 @@ sizes. The room explanation, scrubber and Up next stay inside the same sheet col
 
 **Rejected.** Hiding horizontal overflow clips the content that enlarged text is meant to make
 readable. Enlarging the sheet would move controls outside the phone viewport.
+
+## D343. Submit the final Media Session seek in a listening room
+
+A joined listener's Media Session accepts the final seek through the existing room transport,
+with the same authority as the in-app scrubber (D333). It ignores intermediate `fastSeek`
+updates while joined. During solo listening, intermediate updates still use the element's
+approximate seek when available (D190). The handler reads current room membership when invoked.
+
+**Rejected.** Applying the intermediate position to the local element makes a guest hear a
+different part of the audiobook until the next room sync. Sending every update would advance
+the shared clock through all intermediate positions during a drag.
