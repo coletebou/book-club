@@ -1685,10 +1685,14 @@ describe('CarPlay drives the player (D221)', () => {
     expect(engine.drivenByCar()).toBe(false);
   });
 
-  it.each(['disconnect', 'superseded after sleep expires'] as const)('restores the page after a pending car start is canceled by %s', async (reason) => {
+  it.each([
+    { reason: 'disconnect', timer: null, expired: false },
+    { reason: 'an active timer', timer: 5_000, expired: false },
+    { reason: 'sleep before cancellation', timer: 5_000, expired: true },
+    { reason: 'sleep during restore', timer: 5_000, expired: true },
+  ])('restores the page after a pending car start with $reason', async ({ reason, timer, expired }) => {
     let now = 1_000;
-    engine = new NativeAudioEngine(() => {}, { now: () => now });
-    const expired = reason === 'superseded after sleep expires';
+    engine = new NativeAudioEngine((json) => messages.push(JSON.parse(json) as Record<string, unknown>), { now: () => now });
     const phoneTrack = 'https://books.test/media/editions/phone-edition/tracks/0';
     const phoneQueue = { ...carQueue, editionId: 'phone-edition', tracks: [{ url: phoneTrack, title: 'Earlier chapter' }] };
     mocks.list.mockResolvedValue([]);
@@ -1699,29 +1703,92 @@ describe('CarPlay drives the player (D221)', () => {
     mocks.player.currentTime = 31.5;
     listener()(status({ playing: true, currentTime: 31.5 }));
     const plays = mocks.player.play.mock.calls.length;
-    if (expired) engine.setSleepTimer(5_000);
+    engine.setSleepTimer(timer);
     let finishLookup!: (entries: string[]) => void;
     mocks.list.mockReturnValueOnce(new Promise<string[]>((resolve) => { finishLookup = resolve; }));
     const opening = engine.playFromCar(carQueue, meta, 0, 0);
 
-    if (expired) {
-      now = 5_001;
-      engine.cancelCarStartForOtherBook('another-book');
-    } else {
-      engine.carDisconnected();
+    let finishRestore!: () => void;
+    if (reason === 'sleep during restore') {
+      mocks.player.seekTo.mockImplementationOnce((seconds: number) => new Promise<void>((resolve) => {
+        finishRestore = () => {
+          mocks.player.currentTime = seconds;
+          mocks.player.currentStatus = status({ currentTime: seconds });
+          listener()(mocks.player.currentStatus); // Expo emits the seek status before resolving.
+          resolve();
+        };
+      }));
     }
+    if (reason === 'sleep before cancellation') now = 5_001;
+    if (reason === 'disconnect') engine.carDisconnected();
+    else engine.cancelCarStartForOtherBook('another-book');
     await expect(opening).resolves.toBe(false);
     finishLookup([]);
     await tick(); await tick();
     expect(engine.drivenByCar()).toBe(false);
     expect(mocks.create.mock.calls).toEqual([[{ uri: phoneTrack }], [{ uri: phoneTrack }]]);
     expect(mocks.player.seekTo).toHaveBeenLastCalledWith(31.5);
+    if (reason === 'sleep during restore') {
+      expect(mocks.player.play).toHaveBeenCalledTimes(plays);
+      now = 5_001;
+      messages.length = 0;
+      finishRestore();
+      await tick();
+      expect(messages).toContainEqual(expect.objectContaining({ type: 'status', event: 'pause', paused: true, currentTime: 31.5 }));
+      expect(messages).toContainEqual(expect.objectContaining({ type: 'status', event: 'timeupdate', sleepUntil: null, currentTime: 31.5 }));
+    }
     expect(mocks.player.play).toHaveBeenCalledTimes(expired ? plays : plays + 1);
+    expect(engine.sleepTimer().at).toBe(expired ? null : timer);
     if (expired) {
-      expect(engine.sleepTimer().at).toBeNull();
       send({ type: 'play' });
       expect(mocks.player.play).toHaveBeenCalledTimes(plays + 1);
     }
+  });
+
+  it('keeps a recovered phone track paused when sleep expires during its network fallback', async () => {
+    let now = 1_000;
+    engine = new NativeAudioEngine(() => {}, { now: () => now });
+    const phoneTrack = 'https://books.test/media/editions/phone-edition/tracks/0';
+    const phoneFile = `${offlineBaseName(phoneTrack)}.mp3`;
+    mocks.list.mockResolvedValue([phoneFile]);
+    send({ type: 'queue', queue: { ...carQueue, editionId: 'phone-edition', tracks: [{ url: phoneTrack, title: 'Earlier chapter' }] } });
+    send({ type: 'load', url: phoneTrack });
+    await tick(); await tick();
+    send({ type: 'play' });
+    mocks.player.currentTime = 31.5;
+    listener()(status({ playing: true, currentTime: 31.5 }));
+    engine.setSleepTimer(5_000);
+    const plays = mocks.player.play.mock.calls.length;
+    let finishLookup!: (entries: string[]) => void;
+    mocks.list.mockReturnValueOnce(new Promise<string[]>((resolve) => { finishLookup = resolve; }));
+    const opening = engine.playFromCar(carQueue, meta, 0, 0);
+    let finishLocalSeek!: () => void;
+    let finishNetworkSeek!: () => void;
+    mocks.player.seekTo
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { finishLocalSeek = resolve; }))
+      .mockImplementationOnce((seconds: number) => new Promise<void>((resolve) => {
+        finishNetworkSeek = () => { mocks.player.currentTime = seconds; resolve(); };
+      }));
+
+    engine.carDisconnected();
+    await expect(opening).resolves.toBe(false);
+    finishLookup([]);
+    await tick(); await tick();
+    expect(mocks.create).toHaveBeenLastCalledWith({ uri: DIR + phoneFile });
+    listener()(status({ isLoaded: false, error: 'Offline copy could not play' }));
+    finishLocalSeek();
+    await tick();
+    expect(mocks.create).toHaveBeenLastCalledWith({ uri: phoneTrack });
+    expect(mocks.player.seekTo).toHaveBeenLastCalledWith(31.5);
+    expect(mocks.player.play).toHaveBeenCalledTimes(plays);
+
+    now = 5_001;
+    finishNetworkSeek();
+    await tick();
+    expect(mocks.player.play).toHaveBeenCalledTimes(plays);
+    expect(engine.sleepTimer().at).toBeNull();
+    send({ type: 'play' });
+    expect(mocks.player.play).toHaveBeenCalledTimes(plays + 1);
   });
 
   it('returns a failed car start when a passive page load takes over its player', async () => {
