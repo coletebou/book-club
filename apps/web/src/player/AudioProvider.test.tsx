@@ -52,6 +52,7 @@ function Probe() {
     <button onClick={() => audio.load(chapterBook, chapterEdition, null)}>Load chapters</button>
     <button onClick={() => audio.load({ ...book, id: 'handoff-book' }, twoTracks, null)}>Load two tracks</button>
     <button onClick={() => audio.load({ ...book, id: 'handoff-book' }, twoTracks, { kind: 'audio', track: 1, ms: 0 })}>Open second book at track two</button>
+    <button onClick={() => audio.load(book, twoTracks, { kind: 'audio', track: 1, ms: 0 }, { play: true })}>Start the second track</button>
     <button onClick={() => audio.load({ ...book, id: 'book2' }, { ...edition, id: 'edition2' }, null, { rate: 1.35 })}>Load at 1.35</button>
     <button onClick={() => audio.setRate(2.5)}>Rate 2.5</button>
     <button onClick={() => audio.local.setRate(1.545, { temporary: true, nudge: true })}>Nudge</button>
@@ -296,6 +297,30 @@ it('names the next chapter in the mini player and footer before the whole-second
 });
 
 describe('AudioProvider party transport integration', () => {
+  it.each([true, false])('honors a solo refusal when delayed metadata arrives (joined: %s)', async (joined) => {
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play')
+      .mockRejectedValueOnce(Object.assign(new Error('A gesture is required'), { name: 'NotAllowedError' }))
+      .mockResolvedValue(undefined);
+    mount(null, false, 'browser');
+    const media = screen.getByTestId<HTMLAudioElement>('audio-element');
+    await act(async () => fireEvent.click(screen.getByText('Start the second track')));
+    expect(play).toHaveBeenCalledOnce();
+    if (joined) {
+      act(() => applyPartyState(qc, 'book', { ...party, editionId: twoTracks.id, track: 1, playing: true, updatedAt: Date.now() }));
+      await screen.findByRole('button', { name: 'Play on this device' });
+    }
+    play.mockClear();
+    Object.defineProperty(media, 'readyState', { configurable: true, value: 2 });
+    fireEvent.loadedMetadata(media);
+    expect(play).toHaveBeenCalledTimes(joined ? 0 : 1);
+    if (joined) {
+      fireEvent.click(screen.getByRole('button', { name: 'Play on this device' }));
+      expect(play).toHaveBeenCalledOnce();
+    }
+  });
+
   it.each(['gesture', 'file'] as const)('Media Session Play recovers a host-only guest after a %s failure', async (failure) => {
     const { actions, control, load, play } = await mountBrowserRoom(true, failure);
     const handler = actions.get('play');
@@ -320,16 +345,37 @@ describe('AudioProvider party transport integration', () => {
     expect(control).not.toHaveBeenCalled();
   });
 
-  it('keeps Media Session Play shared for a paused room that allows guest control', async () => {
+  it.each([
+    { state: 'HTTP response', newerPlaying: undefined },
+    { state: 'newer playing event', newerPlaying: true },
+    { state: 'newer pause event', newerPlaying: false },
+  ])('keeps Media Session Play shared for a paused open room with a $state', async ({ newerPlaying }) => {
     const { actions, control, play, room } = await mountBrowserRoom(false);
-    act(() => qc.setQueryData(keys.party('book'), { ...room, playing: false }));
+    act(() => applyPartyState(qc, 'book', { ...room, playing: false, revision: 1 }));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Play on this device' })).toBeNull());
+    control.mockImplementationOnce(async () => {
+      if (newerPlaying !== undefined) applyPartyState(qc, 'book', { ...room, playing: newerPlaying, revision: 3 });
+      return { ...room, revision: 2 };
+    });
     const handler = actions.get('play');
     expect(handler).toBeTypeOf('function');
     await act(async () => handler!({ action: 'play' }));
     expect(control).toHaveBeenCalledExactlyOnceWith('book', { action: 'play' });
-    expect(play).toHaveBeenCalledOnce();
-    expect(control).toHaveBeenCalledBefore(play);
+    expect(play).toHaveBeenCalledTimes(newerPlaying === false ? 0 : 1);
+    if (newerPlaying !== false) expect(control).toHaveBeenCalledBefore(play);
+  });
+
+  it('keeps the blocked player quiet when a local Pause queues before shared Play is accepted', async () => {
+    const { actions, control, play, room } = await mountBrowserRoom(false);
+    act(() => qc.setQueryData(keys.party('book'), { ...room, playing: false }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Play on this device' })).toBeNull());
+    let accept!: (room: PartyState) => void;
+    control.mockReturnValueOnce(new Promise((resolve) => { accept = resolve; }));
+    act(() => actions.get('play')!({ action: 'play' }));
+    expect(control).toHaveBeenCalledExactlyOnceWith('book', { action: 'play' });
+    act(() => actions.get('pause')!({ action: 'pause' }));
+    await act(async () => accept(room));
+    expect(play).not.toHaveBeenCalled();
   });
 
   it.each([

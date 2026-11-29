@@ -605,11 +605,17 @@ test('a sleeping guest can wake locally while the host-only room is paused', asy
   }
 });
 
-for (const surface of ['full player', 'reader sheet'] as const) {
-  test(`a guest can start this device after the browser refuses room playback in the ${surface}`, async ({ browser }) => {
+for (const { surface, delayedFile } of [
+  { surface: 'full player', delayedFile: false },
+  { surface: 'reader sheet', delayedFile: false },
+  { surface: 'reader sheet', delayedFile: true },
+] as const) {
+  test(`a guest can start this device after the browser refuses room playback in the ${surface}${delayedFile ? ' with delayed metadata' : ''}`, async ({ browser }) => {
     const { club, book } = await clubWithAlice(['Ana'], { audio: 'librivox' });
     const hostContext = await browserAs(browser, club.owner, { serviceWorkers: 'block' });
     const guestContext = await browserAs(browser, club.members.Ana!, { serviceWorkers: 'block', audioOnlyView: surface === 'full player' });
+    let allowFile!: () => void;
+    const fileAllowed = new Promise<void>((resolve) => { allowFile = resolve; });
     try {
       const [host, guest] = await Promise.all([hostContext.newPage(), guestContext.newPage()]);
       await openReader(host, book.id);
@@ -620,19 +626,29 @@ for (const surface of ['full player', 'reader sheet'] as const) {
       const guestAudio = guest.getByTestId('audio-element');
       await expect(guestAudio).toHaveAttribute('src', /\/tracks\/0$/);
       const playTestId = surface === 'full player' ? 'play-pause' : 'sheet-play';
-      await guestAudio.evaluate((audio: HTMLAudioElement, testId) => {
+      if (delayedFile) await guest.route('**/tracks/1', async (route) => {
+        await fileAllowed;
+        await route.continue();
+      });
+      await guestAudio.evaluate((audio: HTMLAudioElement, { testId, delay }) => {
         // Reproduce the browser's gesture requirement after the two players are in place.
         const play = audio.play.bind(audio);
         let acceptedTap = false;
         let playClick: MouseEvent | null = null;
+        let speedClick = false;
         document.addEventListener('click', (e) => {
-          if (e.isTrusted && e.target instanceof Element && e.target.closest(`[data-testid="${testId}"]`)) playClick = e;
+          if (!e.isTrusted || !(e.target instanceof Element)) return;
+          if (e.target.closest(`[data-testid="${testId}"]`)) playClick = e;
+          if (e.target.closest('[data-testid="speed"]')) speedClick = true;
         }, { capture: true });
         audio.play = () => {
+          if (delay && !audio.src.endsWith('/tracks/1')) return play();
           if (playClick && playClick.eventPhase !== Event.NONE) acceptedTap = true;
-          return acceptedTap ? play() : Promise.reject(new DOMException('A gesture is required', 'NotAllowedError'));
+          // Model the browser allowing playback after an unrelated gesture while Speed is open.
+          if (acceptedTap || (speedClick && document.querySelector('.speed-sheet'))) return play();
+          return Promise.reject(new DOMException('A gesture is required', 'NotAllowedError'));
         };
-      }, playTestId);
+      }, { testId: playTestId, delay: delayedFile });
       const partyPath = `/api/books/${book.id}/party`;
       await host.route(`**${partyPath}/start`, async (route) => {
         const body = route.request().postDataJSON();
@@ -649,7 +665,12 @@ for (const surface of ['full player', 'reader sheet'] as const) {
 
       await hostSheet.getByTestId('sheet-play').click();
       const warning = player.getByText('Tap play to start listening.');
-      await expect(warning).toBeVisible();
+      if (delayedFile) {
+        await expect(guestAudio).toHaveJSProperty('paused', false);
+        await hostSheet.getByRole('button', { name: 'Next chapter', exact: true }).click();
+        await expect(guestAudio).toHaveAttribute('src', /\/tracks\/1$/);
+        await expect(guestAudio).toHaveJSProperty('readyState', 0);
+      } else await expect(warning).toBeVisible();
       await expect(guestAudio).toHaveJSProperty('paused', true);
       if (surface === 'reader sheet') await expect(guest.getByTestId('along-start')).toHaveCount(0);
       const room = await club.owner.api.get(partyPath);
@@ -659,6 +680,34 @@ for (const surface of ['full player', 'reader sheet'] as const) {
       const localPlay = player.getByTestId(playTestId);
       await expect(localPlay).toHaveAccessibleName('Play on this device');
       await expect(localPlay).toBeEnabled();
+      if (surface === 'reader sheet') {
+        await player.getByTestId('speed').click();
+        const speed = guest.getByRole('dialog', { name: 'Playback speed' });
+        await expect(speed).toBeVisible();
+        if (delayedFile) {
+          allowFile();
+          await expect.poll(() => guestAudio.evaluate((audio: HTMLAudioElement) => audio.readyState)).toBeGreaterThanOrEqual(1);
+        }
+        const openedAt = Date.now();
+        await expect.poll(() => Date.now() - openedAt).toBeGreaterThan(2100); // Two room sync ticks.
+        await expect(guestAudio).toHaveJSProperty('paused', true);
+        await speed.getByRole('button', { name: 'Close', exact: true }).click();
+        await expect(localPlay).toHaveAccessibleName('Play on this device');
+        if (!delayedFile) {
+          const sleep = player.getByRole('combobox', { name: 'Sleep timer' });
+          await sleep.evaluate((select) => {
+            select.addEventListener('change', () => {
+              const now = Date.now;
+              Date.now = () => now() - (15 * 60_000 - 1_500);
+              queueMicrotask(() => { Date.now = now; });
+            }, { capture: true, once: true });
+          });
+          await sleep.selectOption('15');
+          await expect(sleep).toHaveValue('on');
+          await expect(sleep).toHaveValue('off');
+          await expect(localPlay).toHaveAccessibleName('Play');
+        }
+      }
       let sharedCommands = 0;
       guest.on('request', (req) => {
         if (req.method() === 'POST' && req.url().endsWith(`${partyPath}/control`)) sharedCommands++;
@@ -674,6 +723,7 @@ for (const surface of ['full player', 'reader sheet'] as const) {
       await expect(player.getByText('Only the host controls this party.', { exact: true })).toHaveCount(0);
       expect(sharedCommands).toBe(0);
     } finally {
+      allowFile();
       await Promise.all([hostContext.close(), guestContext.close(), club.owner.api.dispose(), club.members.Ana!.api.dispose()]);
     }
   });

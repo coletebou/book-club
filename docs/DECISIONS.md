@@ -8273,3 +8273,16 @@ successful typed reply refreshes history.
 **Rejected.** Taking any history snapshot after audio finishes can hide a saved answer
 or overwrite a newer displayed turn. Rendering voice deltas directly would duplicate
 the history path and bypass its citation and access checks.
+
+## D338. Wait for a playback action after the browser requires a gesture
+
+After a browser gesture refusal, room sync continues following the shared position with local
+audio paused, including across a room file change. Play on this device or a deliberate local
+sleep wake supplies the playback gesture (D322, D336).
+If metadata for the selected file arrives later, the refusal still applies, including when the
+listener joined the room after that file first failed to start.
+A listener who explicitly starts a paused room can retry local playback once the server accepts
+the Play and the room still plays. A newer Pause takes precedence.
+
+**Rejected.** Repeating autoplay can start narration when a listener opens Speed or taps another
+unrelated control that the browser counts as a gesture.

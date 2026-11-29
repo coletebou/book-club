@@ -414,8 +414,13 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   /** Play, saying so when the browser refuses for want of a tap (D194); any other refusal (a newer source, a pause) is not news. */
   const startNow = useCallback(
     (a: HTMLAudioElement) => {
+      const source = a.src;
       void a.play().catch((err: unknown) => {
-        if (err instanceof Error && err.name === 'NotAllowedError') patch({ blocked: true });
+        if (!(err instanceof Error) || err.name !== 'NotAllowedError' || a.src !== source || !a.paused) return;
+        // D338: Late metadata must respect the refusal before React renders the local Play.
+        const room = partyRef.current;
+        if (room && room.editionId === stateRef.current.edition?.id) autoplayNext.current = false;
+        patch({ blocked: true });
       });
     },
     [patch],
@@ -486,7 +491,11 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       patch({ duration: a.duration || stateRef.current.duration });
       if (autoplayNext.current) {
         autoplayNext.current = false;
-        void a.play().catch(() => undefined);
+        // D338: The browser may have refused this file before the listener joined the room.
+        const room = partyRef.current;
+        const s = stateRef.current;
+        const blockedRoom = !native && room && room.editionId === s.edition?.id && s.blocked;
+        if (!blockedRoom) void a.play().catch(() => undefined);
       }
     };
     let seekStartedPaused = false;
@@ -992,9 +1001,20 @@ export function AudioProvider({ children }: { children: ReactNode }) {
         // React has rendered it, and a late HTTP response must not resurrect that party.
         const current = qc.getQueryData<PartyState | null>(keys.party(p.bookId));
         if (current?.partyId === p.partyId && current?.members.some((m) => m.userId === selfId) && partyRef.current?.bookId === p.bookId && partyRef.current.editionId === p.editionId && partyRef.current.partyId === p.partyId && generation === partyGeneration.current) {
-          if (applyPartyResponse(qc, p.bookId, fence, next)) {
+          const applied = applyPartyResponse(qc, p.bookId, fence, next);
+          if (applied) {
             partyRef.current = next;
             if (body.action === 'rate') ctl.setRate(body.rate, { temporary: true }); // Applied now; already saved above.
+          }
+          const confirmed = applied ? next : current;
+          // D338: A deliberate shared Play may retry local audio after the room accepts it.
+          // Keep a newer Pause queued on this device ahead of the local attempt.
+          if (body.action === 'play' && !p.playing && next.playing && confirmed.playing && intendedPlaying()) {
+            partyRef.current = confirmed;
+            if (needsRoomPlayTap()) {
+              syncParty(confirmed, ctl);
+              void playRoomHere();
+            }
           }
           patch({ error: null });
         }
@@ -1053,14 +1073,9 @@ export function AudioProvider({ children }: { children: ReactNode }) {
         if (p.settings.hostOnlyControls && p.hostId !== selfId) return Promise.resolve();
         return shared.play();
       }
-      const el = a();
-      // D336, D337: Sync can start a ready file or load the next one. Retry the current
-      // file in this gesture when sync would wait for metadata or an error to clear.
-      if (stateRef.current.track === p.track && el && (el.error || el.readyState < 1) && needsRoomPlayTap()) {
-        return playRoomHere();
-      }
       syncParty(p, ctl);
-      return Promise.resolve();
+      // D338: Sync prepares the room's current file. This wake supplies the gesture it needs.
+      return playRoomHere();
     };
     return {
       ...ctl, ...shared,
