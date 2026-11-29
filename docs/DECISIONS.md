@@ -8286,3 +8286,22 @@ the Play and the room still plays. A newer Pause takes precedence.
 
 **Rejected.** Repeating autoplay can start narration when a listener opens Speed or taps another
 unrelated control that the browser counts as a gesture.
+
+## D340. Show when aligned audiobook words fail and offer a retry
+
+If an aligned track has no displayable data and its request fails, the words panel shows a
+retry. A retry that waits for connectivity explains that state and resumes on reconnect.
+Focus moves to the panel heading during the retry, and the existing audio and saved position
+stay available. Cached sentences still display if an optional word-timing request fails.
+
+**Rejected.** Leaving the loading punctuation visible after a failed request gives the listener
+no way to recover while staying at the current audio position.
+
+## D342. Keep Hide words available while aligned text loads
+
+The expanded aligned words panel can close while the next audio file’s text is still loading.
+If the focused toggle disappears after closing or receiving an empty file, focus moves
+to the panel heading. Audio keeps its selected file and place.
+
+**Rejected.** A toggle that appears only once sentences arrive prevents the listener from
+closing an already open words panel during a slow request.

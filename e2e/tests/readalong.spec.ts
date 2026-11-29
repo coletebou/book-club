@@ -49,6 +49,92 @@ test.describe('a club owner gives an audiobook its transcript', () => {
 });
 
 test.describe('reading along: the audiobook lined up with the text, sentence by sentence', () => {
+  test('a failed aligned read-along can be retried through a disconnect', async ({ browser }) => {
+    const { club, book } = await clubWithAlice([], { audio: 'librivox' });
+    const audio = book.editions.find((edition) => edition.kind === 'audio')!;
+    await readAlong(club.owner, book, audio.id);
+    const reference = await club.owner.api.get(`/api/editions/${audio.id}/readalong?track=0`);
+    expect(reference.ok()).toBe(true);
+    const track = await reference.json() as ReadAlongTrack;
+    const atSixty = track.text[track.sentences.findLastIndex((sentence) => sentence[3] <= 60_000)];
+    expect(atSixty).toBeTruthy();
+    const context = await browserAs(browser, club.owner, { audioOnlyView: true, serviceWorkers: 'block' });
+    try {
+      const page = await context.newPage();
+      const readAlongRequest = (url: URL) => url.pathname === `/api/editions/${audio.id}/readalong` &&
+        url.searchParams.get('track') === '0' && !url.searchParams.has('words');
+      let available = false;
+      await page.route(readAlongRequest, (route) => available ? route.continue() : route.fulfill({
+        status: 503,
+        json: { error: { code: 'readalong_unavailable', message: 'Reading along is temporarily unavailable.' } },
+      }));
+      await page.goto(`/books/${book.id}/listen?edition=${audio.id}`);
+      const panel = page.getByRole('region', { name: 'Reading along' });
+      await page.getByTestId('scrubber').fill('60');
+      await expect.poll(() => audioTime(page)).toBeGreaterThan(59);
+      await expect(panel.getByRole('status')).toHaveText('Reading along could not load.');
+
+      await context.setOffline(true);
+      await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false);
+      await panel.getByRole('button', { name: 'Try again' }).click();
+      await expect(panel.getByRole('status')).toHaveText('Reading along will resume when you’re back online.');
+      await expect(panel.getByRole('heading', { name: 'Reading along' })).toBeFocused();
+      available = true;
+      await context.setOffline(false);
+      await expect(panel.getByTestId('readalong-current')).toHaveText(atSixty!);
+      await expect(panel.getByRole('status')).toBeEmpty();
+      await expect(panel.getByRole('heading', { name: 'Reading along' })).toBeFocused();
+      await expect(panel.getByRole('button', { name: 'Show words' })).toBeEnabled();
+      expect(await audioTime(page)).toBeCloseTo(60, 1);
+    } finally {
+      await Promise.all([context.close(), club.owner.api.dispose()]);
+    }
+  });
+
+  test('Hide words stays available while the next aligned file is loading', async ({ browser }) => {
+    const { club, book } = await clubWithAlice([], { audio: 'librivox' });
+    const audio = book.editions.find((edition) => edition.kind === 'audio')!;
+    await readAlong(club.owner, book, audio.id);
+    await putProgress(club.owner, book.id, audio.id, { kind: 'audio', track: 0, ms: audio.tracks[0]!.durationMs - 3_000 }, []);
+    const context = await browserAs(browser, club.owner, { audioOnlyView: true, serviceWorkers: 'block' });
+    let finishWords!: () => void;
+    const wordsReady = new Promise<void>((resolve) => { finishWords = resolve; });
+    try {
+      const page = await context.newPage();
+      let waiting = 0;
+      await page.route((url) => url.pathname === `/api/editions/${audio.id}/readalong` && url.searchParams.get('track') === '1', async (route) => {
+        waiting++;
+        await wordsReady;
+        await route.continue();
+      });
+      await page.goto(`/books/${book.id}/listen?edition=${audio.id}`);
+      const panel = page.getByRole('region', { name: 'Reading along' });
+      await panel.getByRole('button', { name: 'Show words' }).click();
+      const words = panel.getByRole('region', { name: 'Narrated words' });
+      await expect(words.getByRole('list')).toBeVisible();
+
+      await page.getByTestId('next-track').click();
+      const media = page.getByTestId('audio-element');
+      await expect(media).toHaveAttribute('src', /\/tracks\/1$/);
+      await expect.poll(() => waiting).toBeGreaterThan(0);
+      await expect(words).toBeVisible();
+      await expect(words.getByRole('listitem')).toHaveCount(0);
+
+      const hide = panel.getByRole('button', { name: 'Hide words' });
+      await expect(hide).toBeEnabled();
+      await hide.press('Enter');
+      await expect(words).toHaveCount(0);
+      await expect(panel.getByRole('heading', { name: 'Reading along' })).toBeFocused();
+      finishWords();
+      await expect(panel.getByRole('button', { name: 'Show words' })).toBeEnabled();
+      await expect(media).toHaveAttribute('src', /\/tracks\/1$/);
+      await expect(media).toHaveJSProperty('paused', true);
+    } finally {
+      finishWords();
+      await Promise.all([context.close(), club.owner.api.dispose()]);
+    }
+  });
+
   test('while listening, the sentence being read is shown with its neighbours, and a tap plays one again', async ({ browser }) => {
     const { club, book: uploaded } = await clubWithAlice([], { audio: 'librivox' });
     const audio = uploaded.editions.find((e) => e.kind === 'audio')!;

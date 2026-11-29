@@ -109,7 +109,8 @@ export function ReadAlongPanel({ bookId, edition, track, ms: observedMs, onSeek,
   const [expanded, setExpanded] = useState(false);
   const audio = useAudioMaybe();
   const element = audio?.element;
-  const { data } = useReadAlong(edition.readAlong ? edition.id : undefined, track, expanded);
+  const aligned = useReadAlong(edition.readAlong ? edition.id : undefined, track, expanded);
+  const { data } = aligned;
   const alignedSentences = useMemo(() => sentencesOf(data), [data]);
   const raw = !edition.readAlong && !!edition.hasTranscript;
   const duration = raw ? edition.tracks[track]?.durationMs ?? 0 : 0;
@@ -166,7 +167,7 @@ export function ReadAlongPanel({ bookId, edition, track, ms: observedMs, onSeek,
   const wordsId = useId();
   const scroller = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const focusedLine = useRef<HTMLElement | null>(null);
+  const focusedControl = useRef<HTMLElement | null>(null);
   const onSeekRef = useRef(onSeek);
   onSeekRef.current = onSeek;
   const seek = useCallback((seconds: number) => {
@@ -182,6 +183,12 @@ export function ReadAlongPanel({ bookId, edition, track, ms: observedMs, onSeek,
   // The track's word array stays stable across time updates. Only a different match redraws a row.
   const activeWord = expanded && activeLine !== null ? wordAt(timed?.wordTimings?.[activeLine], ms) : undefined;
   const showWords = expanded && (raw || lines.length > 0 || !data);
+  const canToggleWords = raw || sentences.length > 0 || showWords;
+  // D340: An initial aligned request can fail without taking away audio or any cached sentences.
+  const alignedStatus = raw || data ? null
+    : aligned.isPaused ? 'Reading along will resume when you’re back online.'
+    : aligned.isError ? 'Reading along could not load.'
+    : null;
   const transcriptStatus = !raw || lines.length > 0 ? null
     : spoken.isPaused ? 'Transcript available when you’re back online.'
     : spoken.isError ? 'The transcript could not load.'
@@ -193,12 +200,12 @@ export function ReadAlongPanel({ bookId, edition, track, ms: observedMs, onSeek,
   const follow = !following;
 
   useLayoutEffect(() => {
-    // A track can change while a sentence has focus. Keep focus inside this panel when its row goes away.
-    const last = focusedLine.current;
+    // D342: A file change can remove the focused sentence or the words toggle.
+    const last = focusedControl.current;
     if (last && !last.isConnected && document.activeElement === document.body) {
       (scroller.current ?? heading.current)?.focus({ preventScroll: true });
     }
-  }, [lines, showWords]);
+  }, [lines, showWords, canToggleWords]);
 
   useEffect(() => {
     setBrowsing((was) => was && (was.trackKey !== trackKey || (!raw && typeof was.page === 'number' && was.page >= pageCount)) ? null : was);
@@ -279,10 +286,28 @@ export function ReadAlongPanel({ bookId, edition, track, ms: observedMs, onSeek,
 
   if (!edition.readAlong && !raw) return null;
   return (
-    <section className="readalong" aria-labelledby={titleId} data-testid="readalong" data-state={raw ? 'transcript' : pastText ? 'after' : narration.state} data-sentence={current ?? ''}>
+    <section
+      className="readalong"
+      aria-labelledby={titleId}
+      data-testid="readalong"
+      data-state={raw ? 'transcript' : pastText ? 'after' : narration.state}
+      data-sentence={current ?? ''}
+      onFocusCapture={(event) => {
+        focusedControl.current = event.target;
+        const view = scroller.current;
+        if (view && event.target !== view && view.contains(event.target)) holdPage();
+      }}
+      onBlurCapture={(event) => {
+        const previous = focusedControl.current;
+        const panel = event.currentTarget;
+        queueMicrotask(() => {
+          if (previous?.isConnected && focusedControl.current === previous && !panel.contains(document.activeElement)) focusedControl.current = null;
+        });
+      }}
+    >
       <div className="readalong-heading">
         <h2 id={titleId} className="section-title" ref={heading} tabIndex={-1}>{raw ? 'Audiobook transcript' : 'Reading along'}</h2>
-        {raw || sentences.length > 0 ? (
+        {canToggleWords ? (
           <button type="button" className="btn btn-small btn-ghost" aria-expanded={raw ? expanded : showWords} aria-controls={showWords ? wordsId : undefined} onClick={() => {
             setExpanded(!expanded);
             setBrowsing(null);
@@ -291,7 +316,14 @@ export function ReadAlongPanel({ bookId, edition, track, ms: observedMs, onSeek,
           </button>
         ) : null}
       </div>
-      {raw ? null : narration.state === 'before' ? (
+      {!raw ? <p className={alignedStatus ? 'small muted' : 'visually-hidden'} role="status">{alignedStatus}</p> : null}
+      {alignedStatus && aligned.isError && !aligned.isPaused ? (
+        <button type="button" className="btn btn-small btn-ghost" disabled={aligned.isFetching} onClick={() => {
+          heading.current?.focus({ preventScroll: true });
+          void aligned.refetch();
+        }}>Try again</button>
+      ) : null}
+      {raw || alignedStatus ? null : narration.state === 'before' ? (
         <p className="small muted" data-testid="readalong-before">
           {narration.next ? 'Before the text: it begins with' : 'Before the text: it begins in a later track.'}
         </p>
@@ -313,17 +345,6 @@ export function ReadAlongPanel({ bookId, edition, track, ms: observedMs, onSeek,
             onWheel={holdPage}
             onTouchMove={holdPage}
             onPointerDown={(event) => { if (event.target === event.currentTarget) holdPage(); }}
-            onFocusCapture={(event) => {
-              focusedLine.current = event.target;
-              if (event.target !== event.currentTarget) holdPage();
-            }}
-            onBlurCapture={(event) => {
-              const previous = focusedLine.current;
-              const view = event.currentTarget;
-              queueMicrotask(() => {
-                if (previous?.isConnected && focusedLine.current === previous && !view.contains(document.activeElement)) focusedLine.current = null;
-              });
-            }}
             onKeyDown={(event) => { if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(event.key)) holdPage(); }}
           >
             {transcriptStatus ? (

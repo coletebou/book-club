@@ -60,6 +60,23 @@ it('keeps focus in the panel when the next track has no words', async () => {
   expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Reading along' }));
 });
 
+it('keeps focus when Hide words disappears after an empty aligned response', () => {
+  const player = (trackIndex: number) => <ReadAlongPanel bookId="book" edition={edition} track={trackIndex} ms={100} inBook />;
+  respondWithTrack(track);
+  const { rerender } = render(player(0));
+  fireEvent.click(screen.getByRole('button', { name: 'Show words' }));
+  respondWithTrack(undefined);
+  rerender(player(1));
+  const hide = screen.getByRole('button', { name: 'Hide words' });
+  act(() => { hide.focus(); });
+  expect(document.activeElement).toBe(hide);
+
+  respondWithTrack({ ...track, track: 1, sentences: [], text: [] });
+  rerender(player(1));
+  expect(screen.queryByRole('button', { name: 'Hide words' })).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Reading along' }));
+});
+
 it('shows no compact preview when a track is past the printed text', () => {
   respondWithTrack({ ...track, lead: [0, 0], finalTextTrack: true });
   const player = (ms: number) => <ReadAlongPanel bookId="book" edition={edition} track={0} ms={ms} onSeek={vi.fn()} inBook />;
