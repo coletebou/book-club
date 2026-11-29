@@ -7440,7 +7440,9 @@ lets CarPlay match a saved queue and bookmark to that account, including books s
 accounts. A newly identified account clears the old publication before its covers load, including
 when the previous snapshot had no owner. On the first page report after launch, a stale car-owned
 player stops and the page can keep its already opened audiobook. Older snapshots without the
-account field use the existing book match until an account is known.
+account field use the existing book match until an account is known. A confirmed report removes
+another account's kept file, including after a protected read succeeds. Stopping stale car
+playback preserves a queue already saved for the confirmed account.
 Build 9 invalidates an older publication through its native generation. Build 7 serializes a
 second clear after any earlier publication. Terminating build 7 in that window can leave its
 previous snapshot on disk.
@@ -7454,6 +7456,9 @@ the previous account's bookmark available without a request.
 Cal and media-ticket requests are pending, and the new widget publication is delayed. It checks
 the old player and kept state are gone before the new covers arrive. The shared book then appears
 without the old account's playable queue.
+Cold app-shell tests rehydrate the same owner's queue, bookmark and widget publication, remove
+the previous owner's file after a readable or protected start, and retain a new queue while the
+old car player stops.
 
 ## D285. Retry the selected browser audiobook chapter on Play
 
