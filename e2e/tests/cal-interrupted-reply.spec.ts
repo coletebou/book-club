@@ -3,6 +3,51 @@ import { PASSWORD, allowCal, browserAs, makeClub } from '../helpers/api';
 
 const messagesEndpoint = '**/api/cal/conversations/*/messages';
 
+test('Cal keeps the first question if creating its conversation fails', async ({ browser, browserName }) => {
+  const club = await makeClub();
+  await allowCal(club.owner);
+  const context = await browserAs(browser, club.owner, { ...(browserName === 'webkit' ? devices['iPhone 15'] : {}), serviceWorkers: 'block' });
+  try {
+    const page = await context.newPage();
+    let questionPosts = 0;
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && /\/api\/cal\/conversations\/[^/]+\/messages$/.test(new URL(request.url()).pathname)) questionPosts += 1;
+    });
+    const refusal = 'Cal could not start this chat. Try again.';
+    await page.route(`**/api/clubs/${club.id}/cal/conversations`, (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      return route.fulfill({ status: 503, json: { error: { message: refusal } } });
+    });
+    await page.goto(`/clubs/${club.id}`);
+    const launcher = page.getByTestId('cal-launcher');
+    const input = page.getByTestId('cal-input');
+    const send = page.getByTestId('cal-send');
+    await launcher.click();
+    await expect(page.getByTestId('cal-new-chat')).toBeEnabled();
+    const question = 'When does our chapter discussion start?';
+    await input.fill(question);
+    await send.click();
+    await expect(page.getByRole('dialog', { name: 'Ask Cal' })).toContainText(refusal);
+    await expect(input).toHaveValue(question);
+    await expect(page.getByTestId('cal-message-user')).toHaveCount(0);
+    expect(questionPosts).toBe(0);
+
+    await page.unroute(`**/api/clubs/${club.id}/cal/conversations`);
+    await page.reload();
+    await launcher.click();
+    await expect(input).toHaveValue(question);
+    await send.click();
+    await expect(page.getByTestId('cal-message-user')).toHaveText(question);
+    await expect(page.getByTestId('cal-message-assistant')).toContainText('Let me check the shelf.');
+    await expect(input).toHaveValue('');
+    const key = `bookclub:draft:${JSON.stringify(['cal-new', club.owner.id, club.id, null])}`;
+    expect(await page.evaluate((draftKey) => localStorage.getItem(draftKey), key)).toBeNull();
+    expect(questionPosts).toBe(1);
+  } finally {
+    await context.close();
+  }
+});
+
 test('Cal keeps a written question when Send is pressed offline', async ({ browser, browserName }) => {
   const club = await makeClub();
   await allowCal(club.owner);

@@ -364,25 +364,43 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
       return;
     }
     const accountGeneration = getPageUserGeneration();
+    const draftAtSend = activeDraft.current;
     const submission = Symbol();
-    if (conversationId) pendingCalSubmissions.set(conversationId, submission);
-    setDraft('');
+    if (conversationId) {
+      pendingCalSubmissions.set(conversationId, submission);
+      setDraft('');
+    }
     setSending(true);
     const previousTurn = voiceHistory.current;
     if (previousTurn && previousTurn.threadId === shownThread.current) await previousTurn.pending;
-    const pendingId = `pending-${Date.now()}`;
-    setMessages((m) => [...m, { id: pendingId, role: 'user', content: [{ type: 'text', text }], wholeSeries, createdAt: new Date().toISOString() }]);
-    streamingText.current = '';
-    setStreamed('');
     let threadId: string;
     try {
       threadId = await ensureConversation();
     } catch (err) {
-      showError(err instanceof Error ? err.message : 'Cal could not start a new chat. Try again in a moment.');
+      if (activeDraft.current === draftAtSend && getPageUserGeneration() === accountGeneration) {
+        showError(err instanceof Error ? err.message : 'Cal could not start a new chat. Try again in a moment.');
+      }
       setSending(false);
       return;
     }
-    if (!conversationId) pendingCalSubmissions.set(threadId, submission);
+    if (!conversationId) {
+      // D263: before the first question can be sent, the new conversation must still belong to this panel and session.
+      if (shownThread.current !== threadId || getPageUserGeneration() !== accountGeneration) {
+        setSending(false);
+        return;
+      }
+      pendingCalSubmissions.set(threadId, submission);
+      const active = activeDraft.current;
+      if (active === draftAtSend && active.text === draft) {
+        active.text = '';
+        if (readStoredDraft(active.key) === draft) writeStoredDraft(active.key, '');
+        setDraftText('');
+      }
+    }
+    const pendingId = `pending-${Date.now()}`;
+    setMessages((m) => [...m, { id: pendingId, role: 'user', content: [{ type: 'text', text }], wholeSeries, createdAt: new Date().toISOString() }]);
+    streamingText.current = '';
+    setStreamed('');
     await streamCalMessage(threadId, text, {
       onDelta: (delta) => {
         streamingText.current += delta;

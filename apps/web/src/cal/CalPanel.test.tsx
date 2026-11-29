@@ -1,6 +1,8 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { invalidatePageUserGeneration } from '../lib/api';
 import type { CalConversationDetail, CalConversationSummary, CalMessage } from '../lib/cal-api';
 import type { StreamHandlers } from './text-reply';
 
@@ -308,6 +310,85 @@ describe('Cal panel threads (D183)', () => {
     await settle();
     expect(api.createConversation).toHaveBeenCalledTimes(1);
     expect(api.stream).toHaveBeenLastCalledWith('c_new', 'And the March Hare?', expect.anything());
+  });
+
+  it('keeps edits made while Cal is creating a conversation for the submitted question', async () => {
+    api.conversations.mockResolvedValue([]);
+    let finishCreate!: (value: CalConversationSummary) => void;
+    api.createConversation.mockReturnValueOnce(new Promise((resolve) => { finishCreate = resolve; }));
+    renderPanel();
+    await settle();
+    const input = screen.getByTestId<HTMLTextAreaElement>('cal-input');
+    await sendQuestion('When should we meet?');
+    expect(input.value).toBe('When should we meet?');
+    expect(api.stream).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: 'Where should we meet?' } });
+    await act(async () => finishCreate({ id: 'c_new', title: '', bookId: null, shared: false, updatedAt: iso(0) }));
+    expect(api.stream).toHaveBeenCalledExactlyOnceWith('c_new', 'When should we meet?', expect.anything());
+    expect(input.value).toBe('Where should we meet?');
+  });
+
+  it('leaves a draft from another tab in the original new-chat slot', async () => {
+    const key = 'bookclub:draft:["cal-new","draft-owner","club_1",null]';
+    const threadKey = 'bookclub:draft:["cal-thread","draft-owner","club_1","c_new"]';
+    const created = { id: 'c_new', title: 'When should we meet?', bookId: null, shared: false, updatedAt: iso(0) };
+    api.conversations.mockResolvedValue([]);
+    let finishCreate!: (value: CalConversationSummary) => void;
+    api.createConversation.mockReturnValueOnce(new Promise((resolve) => { finishCreate = resolve; }));
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <CalPanel clubId="club_1" userId="draft-owner" onClose={() => undefined} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await settle();
+    try {
+      await sendQuestion('When should we meet?');
+      expect(localStorage.getItem(key)).toBe('When should we meet?');
+      localStorage.setItem(key, 'A question in the other tab');
+      api.conversations.mockResolvedValue([created]);
+      await act(async () => finishCreate(created));
+      expect(localStorage.getItem(key)).toBe('A question in the other tab');
+      expect(localStorage.getItem(threadKey)).toBeNull();
+      expect(screen.getByTestId<HTMLTextAreaElement>('cal-input').value).toBe('');
+    } finally {
+      localStorage.removeItem(key);
+      localStorage.removeItem(threadKey);
+    }
+  });
+
+  it.each(['closed', 'signed out'])('stops before sending if the panel was %s while creating a conversation', async (ending) => {
+    api.conversations.mockResolvedValue([]);
+    let finishCreate!: (value: CalConversationSummary) => void;
+    api.createConversation.mockReturnValueOnce(new Promise((resolve) => { finishCreate = resolve; }));
+    const { unmount } = renderPanel();
+    await settle();
+    await sendQuestion('When should we meet?');
+    expect(api.createConversation).toHaveBeenCalledOnce();
+    if (ending === 'closed') unmount();
+    else invalidatePageUserGeneration();
+    await act(async () => finishCreate({ id: 'c_new', title: '', bookId: null, shared: false, updatedAt: iso(0) }));
+    expect(api.stream).not.toHaveBeenCalled();
+  });
+
+  it('leaves a conversation creation error in the original draft scope', async () => {
+    api.conversations.mockResolvedValue([]);
+    let failCreate!: (reason: Error) => void;
+    api.createConversation.mockReturnValueOnce(new Promise((_resolve, reject) => { failCreate = reject; }));
+    const panel = (bookId: string) => (
+      <MemoryRouter>
+        <CalPanel clubId="club_1" bookId={bookId} onClose={() => undefined} />
+      </MemoryRouter>
+    );
+    const { rerender } = render(panel('b_alice'));
+    await settle();
+    await sendQuestion('When should we meet?');
+    expect(api.createConversation).toHaveBeenCalledOnce();
+    rerender(panel('b_other'));
+    await act(async () => failCreate(new Error('Alice conversation could not be created.')));
+    expect(screen.queryByText('Alice conversation could not be created.')).toBeNull();
+    expect(api.stream).not.toHaveBeenCalled();
   });
 
   it('a question in an existing thread goes to that thread, with no spoiler scope sent', async () => {
