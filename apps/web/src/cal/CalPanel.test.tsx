@@ -38,11 +38,11 @@ vi.mock('../player/pauseWhile', () => ({ usePauseAudiobookWhile: () => undefined
 const voice = vi.hoisted(() => ({
   state: { supported: true, recording: false, speaking: false, replying: false, transcript: null as string | null, error: null as string | null, busy: false },
   start: vi.fn((_inConversation?: string) => Promise.resolve()),
-  onTurnDone: undefined as ((id: string) => void) | undefined,
+  onTurnDone: undefined as ((id: string, replyId?: string) => void) | undefined,
   beforeTurn: undefined as (() => Promise<void>) | undefined,
 }));
 vi.mock('./useCalVoice', () => ({
-  useCalVoice: (_club: string, _thread: string, _speaking: unknown, options?: { onTurnDone: (id: string) => void; beforeTurn?: () => Promise<void> }) => {
+  useCalVoice: (_club: string, _thread: string, _speaking: unknown, options?: { onTurnDone: (id: string, replyId?: string) => void; beforeTurn?: () => Promise<void> }) => {
     voice.onTurnDone = options?.onTurnDone;
     voice.beforeTurn = options?.beforeTurn;
     return { ...voice.state, start: voice.start, stop: vi.fn(), bargeIn: vi.fn() };
@@ -184,7 +184,7 @@ describe('Cal panel threads (D183)', () => {
     await settle();
     let loadSpokenTurn!: (detail: CalConversationDetail) => void;
     api.conversation.mockReturnValueOnce(new Promise<CalConversationDetail>((resolve) => { loadSpokenTurn = resolve; }));
-    await act(async () => { voice.onTurnDone?.('c_rabbit'); });
+    await act(async () => { voice.onTurnDone?.('c_rabbit', 'spoken-reply'); });
     expect(api.conversation).toHaveBeenCalledTimes(2);
     fireEvent.change(screen.getByTestId('cal-input'), { target: { value: 'Typed follow-up' } });
     fireEvent.click(screen.getByTestId('cal-send'));
@@ -197,6 +197,21 @@ describe('Cal panel threads (D183)', () => {
     expect(screen.getByText('Spoken reply')).toBeTruthy();
     expect(screen.getByText('Typed follow-up')).toBeTruthy();
     expect(screen.getByText('Answer to Typed follow-up')).toBeTruthy();
+  });
+
+  it('keeps displayed history until it can see the saved spoken reply', async () => {
+    renderPanel();
+    await settle();
+    const earlier = details.c_rabbit!;
+    const stale = message('stale-reply', 'assistant', 'Earlier cached answer');
+    api.conversation.mockResolvedValueOnce({ ...earlier, messages: [stale] });
+    await act(async () => { voice.onTurnDone?.('c_rabbit', 'spoken-reply'); });
+    expect(screen.queryByText('Earlier cached answer')).toBeNull();
+
+    const saved = message('spoken-reply', 'assistant', 'Fresh spoken answer');
+    api.conversation.mockResolvedValueOnce({ ...earlier, messages: [...earlier.messages, saved] });
+    await act(async () => { voice.onTurnDone?.('c_rabbit', saved.id); });
+    expect(screen.getByText('Fresh spoken answer')).toBeTruthy();
   });
 
   it('opens on the latest thread, with its full history, and has no spoiler checkbox in the chat', async () => {
