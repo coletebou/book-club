@@ -466,13 +466,13 @@ export function useClubPresence(clubId: string | undefined): ReadonlyMap<string,
 }
 
 /** Live places drawn by this reader's progress bar (D315). */
-export function useBookPresence(clubId: string, bookId: string): ReadonlyMap<string, PresenceEntry> {
+export function useBookPresence(clubId: string | undefined, bookId: string): ReadonlyMap<string, PresenceEntry> {
   useClubSubscription(clubId);
   const snapshot = useMemo(() => {
     let previous = EMPTY;
     let selected = EMPTY;
     return () => {
-      const current = instance?.presenceOf(clubId) ?? EMPTY;
+      const current = clubId && instance ? instance.presenceOf(clubId) : EMPTY;
       if (current === previous) return selected;
       previous = current;
       const next = new Map([...current].filter(([, entry]) => entry.reading?.bookId === bookId));

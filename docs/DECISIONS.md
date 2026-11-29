@@ -8159,3 +8159,19 @@ paint of saved page 13 from 3,084 to 2,840.5 ms. The PDF body finishes at median
 (previously 2,438.5) while the worker transfer overlaps it. Each open transfers 307,891
 worker bytes. The browser check holds the file response, waits for the worker request,
 then releases the file and checks the saved page and a page turn.
+
+## D319. Observe the displayed book’s live places in book details
+
+**Decision.** Subscribe book details to the same book presence selector as the document
+readers (D315). The selector waits for the book’s club and retains an unchanged snapshot
+when another book’s live place moves. The progress bar still combines saved progress and
+live places. Listening actions use the existing audio controller.
+
+**Rejected.** Subscribing to all club presence renders the whole detail view on listening
+updates for another title. Filtering inside the already rendered view would still pay
+that cost.
+
+**Consequences.** Five settled seconds with another LibriVox audiobook take five full
+route commits in Chromium and six in Linux WebKit. Both fall to zero with identical clock
+counts. The playing book’s own live marker still moves in both engines. The performance
+fixture now covers both cases.

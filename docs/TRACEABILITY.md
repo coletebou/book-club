@@ -825,3 +825,9 @@ together; an optional Live Activity and iOS widgets.
 | ID | Requirement | Code | Verification |
 |---|---|---|---|
 | PERF28 | On a cold PDF open, fetch the versioned worker during the file download and draw the saved page | `apps/web/src/reader/PdfReader.tsx`, `apps/web/src/lib/pdf-runtime.ts` | `e2e/perf/offline-pdf-install.spec.ts` holds the file while observing the worker request, then opens and turns the saved page. It also checks saving a PDF without opening it and upgrade cache warmup. |
+
+## Book details while listening (D319)
+
+| ID | Requirement | Code | Verification |
+|---|---|---|---|
+| PERF29 | Suppress full book-detail renders when another book’s live audio position changes and preserve the current book’s live marker | `apps/web/src/pages/BookPage.tsx`, `apps/web/src/lib/realtime.ts` | `e2e/perf/reader-audio-renders.spec.ts` checks recorded book-detail commits during received unrelated audiobook updates, then verifies the playing book’s own live marker moves |

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { ServerMessageSchema } from '@bookclub/shared';
 import { type Page, type TestInfo, expect, test } from '@playwright/test';
-import { type LocalFile, aliceEpub, alicePdf, browserAs, makeClub, uploadBook } from '../helpers/api';
+import { type LocalFile, SYNTHETIC_DIR, aliceEpub, alicePdf, audioFolder, browserAs, makeClub, uploadBook } from '../helpers/api';
 import { goInApp } from '../helpers/open';
 
 const exec = promisify(execFile);
@@ -25,12 +25,34 @@ const readers = [
   { kind: 'pdf', component: 'PdfReader', file: alicePdf },
 ] as const;
 
-async function sampleReader(page: Page, component: string) {
+const commitProbe = `
+  window.viewCommits = {};
+  window.__recordPlaybackViewCommit = function (name) {
+    window.viewCommits[name] = (window.viewCommits[name] || 0) + 1;
+  };
+`;
+
+function observePlayingBook(page: Page, clubId: string, userId: string, bookId: string): () => number {
+  let updates = 0;
+  page.on('websocket', (socket) => {
+    if (new URL(socket.url()).pathname !== '/ws') return;
+    socket.on('framereceived', ({ payload }) => {
+      const message = ServerMessageSchema.safeParse(JSON.parse(payload.toString()));
+      if (message.success && message.data.type === 'presence:update' && message.data.clubId === clubId
+        && message.data.entry.userId === userId && message.data.entry.reading?.bookId === bookId) {
+        updates++;
+      }
+    });
+  });
+  return () => updates;
+}
+
+async function sampleCommits(page: Page, component: string) {
   return page.evaluate(async (name) => {
-    const reader = window as typeof window & { readerCommits: Record<string, number> };
+    const view = window as typeof window & { viewCommits: Record<string, number> };
     const audio = document.querySelector<HTMLAudioElement>('[data-testid="audio-element"]')!;
     await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-    const before = reader.readerCommits[name];
+    const before = view.viewCommits[name];
     const position = audio.currentTime;
     let clockEvents = 0;
     const clock = { handleEvent() { clockEvents++; } };
@@ -38,7 +60,7 @@ async function sampleReader(page: Page, component: string) {
     await new Promise((resolve) => setTimeout(resolve, 5_000));
     audio.removeEventListener('timeupdate', clock);
     return {
-      commits: before === undefined ? null : (reader.readerCommits[name] ?? before) - before,
+      commits: before === undefined ? null : (view.viewCommits[name] ?? before) - before,
       clockEvents,
       position,
       endPosition: audio.currentTime,
@@ -54,24 +76,9 @@ for (const { kind, component, file } of readers) {
     const readerUrl = `/books/${book.id}/read?edition=${book.editions[0]!.id}`;
     const context = await browserAs(browser, owner, { baseURL, serviceWorkers: 'block' });
     try {
-      await context.addInitScript(`
-        window.readerCommits = {};
-        window.__otherBookReaderCommit = function (name) {
-          window.readerCommits[name] = (window.readerCommits[name] || 0) + 1;
-        };
-      `);
+      await context.addInitScript(commitProbe);
       const page = await context.newPage();
-      let audiobookUpdates = 0;
-      page.on('websocket', (socket) => {
-        if (new URL(socket.url()).pathname !== '/ws') return;
-        socket.on('framereceived', ({ payload }) => {
-          const message = ServerMessageSchema.safeParse(JSON.parse(payload.toString()));
-          if (message.success && message.data.type === 'presence:update' && message.data.clubId === id
-            && message.data.entry.userId === owner.id && message.data.entry.reading?.bookId === audiobook.id) {
-            audiobookUpdates++;
-          }
-        });
-      });
+      const audiobookUpdates = observePlayingBook(page, id, owner.id, audiobook.id);
       await page.goto(`/books/${audiobook.id}/listen`);
       await page.getByTestId('play-pause').click();
       await expect(page.getByTestId('play-pause')).toHaveAttribute('data-playing', 'true');
@@ -87,10 +94,10 @@ for (const { kind, component, file } of readers) {
         )).toBeGreaterThan(0);
       }
 
-      const first = await sampleReader(page, component);
-      const updatesBefore = audiobookUpdates;
-      const settled = await sampleReader(page, component);
-      const liveUpdates = audiobookUpdates - updatesBefore;
+      const first = await sampleCommits(page, component);
+      const updatesBefore = audiobookUpdates();
+      const settled = await sampleCommits(page, component);
+      const liveUpdates = audiobookUpdates() - updatesBefore;
       expect(first.clockEvents).toBeGreaterThan(10);
       expect(settled.clockEvents).toBeGreaterThan(10);
       expect(liveUpdates, 'presence for the other book must arrive during the sample').toBeGreaterThan(3);
@@ -103,7 +110,7 @@ for (const { kind, component, file } of readers) {
       const footer = page.getByRole('group', { name: 'Now playing', exact: true });
       await footer.getByRole('button', { name: 'Pause the audiobook' }).click();
       await expect(footer.getByRole('button', { name: 'Play the audiobook' })).toBeVisible();
-      const paused = await sampleReader(page, component);
+      const paused = await sampleCommits(page, component);
       expect(paused.endPosition).toBeCloseTo(paused.position);
       console.log(JSON.stringify({ format: kind, first, settled, liveUpdates, paused }));
 
@@ -125,3 +132,39 @@ for (const { kind, component, file } of readers) {
     }
   });
 }
+
+test('book details keep the live marker for the displayed book during playback', async ({ browser, baseURL }) => {
+  const { id, owner } = await makeClub([]);
+  const audiobook = await uploadBook(owner, id, 'audio', audioFolder(SYNTHETIC_DIR), { title: 'Playing book', author: 'Fixture' });
+  const book = await uploadBook(owner, id, 'epub', [aliceEpub()], { title: 'Other book', author: 'Fixture' });
+  const context = await browserAs(browser, owner, { baseURL, serviceWorkers: 'block' });
+  try {
+    await context.addInitScript(commitProbe);
+    const page = await context.newPage();
+    const audiobookUpdates = observePlayingBook(page, id, owner.id, audiobook.id);
+    await page.goto(`/books/${audiobook.id}/listen`);
+    await page.getByTestId('play-pause').click();
+    await expect(page.getByTestId('play-pause')).toHaveAttribute('data-playing', 'true');
+    await goInApp(page, `/books/${book.id}`);
+    await expect(page.getByRole('heading', { name: 'Other book', exact: true })).toBeVisible();
+
+    await sampleCommits(page, 'BookPage');
+    const updatesBefore = audiobookUpdates();
+    const settled = await sampleCommits(page, 'BookPage');
+    const liveUpdates = audiobookUpdates() - updatesBefore;
+    expect(settled.clockEvents).toBeGreaterThan(10);
+    expect(liveUpdates, 'presence for the playing book must arrive during the sample').toBeGreaterThan(3);
+    expect(settled.commits, 'the instrumented BookPage must report commits').not.toBeNull();
+    expect(settled.commits).toBeLessThanOrEqual(1);
+
+    await goInApp(page, `/books/${audiobook.id}`);
+    const marker = page.getByTestId('member-marker').and(page.locator(`[data-user="${owner.id}"]`));
+    await expect(marker).toHaveAttribute('data-live', 'true');
+    const before = Number(await marker.getAttribute('data-t'));
+    await expect.poll(async () => Number(await marker.getAttribute('data-t'))).toBeGreaterThan(before);
+    console.log(JSON.stringify({ view: 'book details', settled, liveUpdates, markerMoved: true }));
+  } finally {
+    await context.close();
+    await owner.api.dispose();
+  }
+});
