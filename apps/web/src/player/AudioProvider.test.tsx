@@ -893,6 +893,20 @@ describe('the lock screen and the iOS app’s own queue (D190, D181)', () => {
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByTestId('track').textContent).toBe('1');
   });
+
+  it.each([true, false])('orders the phone scrub and Play with native restore pending: %s', (restorePending) => {
+    mountLock();
+    nativeStatus('error', { currentTime: 31.5, duration: 0, readyState: 0, ...(restorePending ? { restorePending: true } : {}) });
+    commands.length = 0;
+    fireEvent.click(screen.getByRole('button', { name: 'Scrub to 1:00' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    expect(commands.filter(({ type }) => type === 'seek' || type === 'play')).toEqual(restorePending
+      ? [{ type: 'seek', time: 60 }, { type: 'play' }]
+      : [{ type: 'play' }]);
+
+    nativeStatus('loadedmetadata', { currentTime: restorePending ? 60 : 31.5 });
+    expect(of('seek')).toEqual([{ type: 'seek', time: 60 }]);
+  });
 });
 
 describe('AudioProvider follow-along refresh (D46)', () => {

@@ -1914,7 +1914,7 @@ describe('CarPlay drives the player (D221)', () => {
       await expect(opening).resolves.toBe(false);
       finishLookup([]);
       await tick(); await tick();
-      expect(toPage()).toContainEqual(expect.objectContaining({ type: 'status', event: 'error', paused: true, currentTime: 31.5 }));
+      expect(toPage()).toContainEqual(expect.objectContaining({ type: 'status', event: 'error', paused: true, currentTime: 31.5, readyState: 0, restorePending: true }));
       mocks.create.mockClear();
       mocks.player.play.mockClear();
     });

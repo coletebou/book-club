@@ -1160,6 +1160,7 @@ export class NativeAudioEngine {
         playbackRate: status.playbackRate,
         readyState: status.isLoaded ? 2 : 0,
         errorMessage: status.error ?? undefined,
+        ...(this.failedPageRestore && { restorePending: true }),
         ...((event === 'timeupdate' || event === 'ended') && {
           sleepUntil: this.sleepAt,
           ...(typeof this.queue?.inParty === 'boolean' && { sleepAtTrackEnd: trackEnd, sleepCommandId: this.sleepCommandId }),
