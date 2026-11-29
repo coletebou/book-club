@@ -66,12 +66,14 @@ function Scrubber({ book, testId, className }: { book: BookDetail; testId: strin
  */
 export function ReaderDock({ book, prev, next, info, onPlay, onStop, onOpenPlayer }: { book: BookDetail; prev: ReactNode; next: ReactNode; info: ReactNode; onPlay: () => void; onStop: () => void; onOpenPlayer: () => void }) {
   const audio = useAudio();
-  const { canSeek } = useAudioNowPlaying();
+  const { canSeek, canPlayPause, roomNeedsPlayTap } = useAudioNowPlaying();
   const playing = useAudioTransportPlaying();
   const { title, edition, state } = useHeard(book);
   const [open, setOpen] = useState(false);
+  const playLabel = roomNeedsPlayTap ? 'Play on this device' : playing ? 'Pause the audiobook' : 'Play the audiobook';
   const togglePlayback = () => {
-    if (playing) audio.pause();
+    if (roomNeedsPlayTap) void audio.playRoomHere();
+    else if (playing) audio.pause();
     // Both controls play the selected chapter during a look (D299).
     else if (state.returnTo) void audio.play();
     else onPlay();
@@ -103,8 +105,9 @@ export function ReaderDock({ book, prev, next, info, onPlay, onStop, onOpenPlaye
         <button
           type="button"
           className="icon-btn dock-play"
-          aria-label={playing ? 'Pause the audiobook' : 'Play the audiobook'}
-          onClick={togglePlayback}
+          aria-label={playLabel}
+          onClick={() => { if (canPlayPause) togglePlayback(); }}
+          aria-disabled={!canPlayPause}
           data-testid="footer-play"
           data-playing={playing ? 'true' : 'false'}
         >
@@ -152,7 +155,7 @@ export function NowPlayingSheet({ book, onTogglePlayback, onClose, onStop, onOpe
   const audio = useAudio();
   const playing = useAudioTransportPlaying();
   const { state, edition, title, ms, t } = useHeard(book);
-  const { canSeek } = useAudioNowPlaying();
+  const { canSeek, canPlayPause, roomNeedsPlayTap } = useAudioNowPlaying();
   const online = useBrowserOnline();
   const canCapture = useListeningCaptureAllowed();
   const party = useParty(book.id).data;
@@ -172,11 +175,12 @@ export function NowPlayingSheet({ book, onTogglePlayback, onClose, onStop, onOpe
   const here = { kind: 'audio' as const, track: state.track, ms };
   const previous = chapterStep(stops, here, -1);
   const next = chapterStep(stops, here, 1);
+  const playLabel = roomNeedsPlayTap ? 'Play on this device' : playing ? 'Pause' : 'Play';
   const goTo = (stop: { track: number; ms: number } | null) => {
     if (stop) audio.setTrack(stop.track, stop.ms / 1000);
   };
   return (
-    <Modal title="Now in this book" onClose={onClose} className="now-playing-sheet" initialFocus='[data-testid="sheet-play"]'>
+    <Modal title="Now in this book" onClose={onClose} className="now-playing-sheet" initialFocus='[data-testid="sheet-play"]:not([aria-disabled="true"])'>
       <div className="now-playing" data-testid="now-playing">
         <div className="now-playing-head">
           <img src={coverSrc(book.coverUrl, 320)} width={72} height={108} alt="" />
@@ -205,7 +209,16 @@ export function NowPlayingSheet({ book, onTogglePlayback, onClose, onStop, onOpe
             <Icon name="back15" />
             <span className="skip-num">{SKIP_BACK_SECONDS}</span>
           </button>
-          <button type="button" className="play-btn" aria-label={playing ? 'Pause' : 'Play'} onClick={onTogglePlayback} data-testid="sheet-play" data-playing={playing ? 'true' : 'false'}>
+          {/* D335: Keep keyboard focus here when a local wake makes room playback read-only. */}
+          <button
+            type="button"
+            className="play-btn"
+            aria-label={playLabel}
+            aria-disabled={!canPlayPause}
+            onClick={() => { if (canPlayPause) onTogglePlayback(); }}
+            data-testid="sheet-play"
+            data-playing={playing ? 'true' : 'false'}
+          >
             <Icon name={playing ? 'pause' : 'play'} size={30} />
           </button>
           <button type="button" className="icon-btn transport-skip" aria-label={`Forward ${SKIP_FORWARD_SECONDS} seconds`} onClick={() => audio.seekBy(SKIP_FORWARD_SECONDS)} disabled={!canSeek}>
@@ -216,7 +229,7 @@ export function NowPlayingSheet({ book, onTogglePlayback, onClose, onStop, onOpe
             <Icon name="next" />
           </button>
         </div>
-        {!canSeek ? <p className="small muted">Only the host can move playback for the room.</p> : null}
+        {!canSeek ? <p className="small muted">Only the host controls playback for the room.</p> : null}
         <UpcomingChapter id={upcomingId} title={next?.title} />
         <div className="listen-tools">
           <button type="button" className="btn btn-small" disabled={inParty} aria-expanded={showChapters && !inParty} aria-controls={showChapters && !inParty ? chaptersId : undefined} onClick={() => setShowChapters(!showChapters)}>

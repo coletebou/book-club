@@ -31,7 +31,7 @@ export class PartyAudioSync {
       this.lastSeekAt = now;
       this.lastSeekStateAt = p.updatedAt;
       decision = 'track';
-    } else if (el.readyState < 1 || s.buffering || el.seeking || (now - this.lastSeekAt < 1500 && p.updatedAt <= this.lastSeekStateAt)) {
+    } else if (el.error || el.readyState < 1 || s.buffering || el.seeking || (now - this.lastSeekAt < 1500 && p.updatedAt <= this.lastSeekStateAt)) {
       // A repeated seek while an earlier seek/track load buffers makes network playback worse.
       decision = 'hold';
     } else {
@@ -52,8 +52,8 @@ export class PartyAudioSync {
     }
     let forced: PartyDiagnosticInput['forced'] = 'none';
     if ((!p.playing || audio.held) && (!el.paused || s.playing)) { audio.pause(); forced = 'pause'; }
-    // Track changes already arrange autoplay; don't issue a second native play before it loads.
-    else if (p.playing && el.paused && el.readyState >= 1 && decision !== 'track' && decision !== 'suspended') { void audio.play(); forced = 'play'; }
+    // Track changes already arrange autoplay. A failed current file waits for a local retry (D337).
+    else if (p.playing && el.paused && !el.error && el.readyState >= 1 && decision !== 'track' && decision !== 'suspended') { void audio.play(); forced = 'play'; }
     const sample = decision === 'suspended' ? entering : decision !== 'steady';
     if (sample || forced !== 'none' || now - this.lastSampleAt >= 5000) {
       this.lastSampleAt = now;

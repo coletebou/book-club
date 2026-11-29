@@ -91,6 +91,17 @@ describe('party audio sync', () => {
     expect(audio.play).toHaveBeenCalledOnce();
   });
 
+  it('keeps a failed file for manual retry and follows the room to another file', () => {
+    const audio = local();
+    Object.assign(audio.element!, { readyState: 2, error: { code: 2, message: 'Network error' } });
+    const sync = new PartyAudioSync();
+    sync.apply({ ...party, position: 30, playing: true }, audio, vi.fn(), 0, 0);
+    expect(audio.play).not.toHaveBeenCalled();
+    expect(audio.seek).not.toHaveBeenCalled();
+    sync.apply({ ...party, track: 1, position: 5, playing: true }, audio, vi.fn(), 0, 0);
+    expect(audio.setTrack).toHaveBeenCalledWith(1, 5, true);
+  });
+
   it('never restarts or chases a locally held player, but still follows a shared pause', () => {
     const audio = local();
     Object.assign(audio, { held: true });
