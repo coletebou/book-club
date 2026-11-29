@@ -66,6 +66,7 @@ export class KeptQueues {
   private loaded = false;
   private dirty = false;
   private generation = 0;
+  private restoreAccount: string | null = null;
   /** The file's writes and its removal, one after another, so a late write never undoes a removal. */
   private ops: Promise<unknown> = Promise.resolve();
   constructor(private readonly file: KeptQueueFile, private readonly onChange: () => void = () => {}) {
@@ -91,7 +92,16 @@ export class KeptQueues {
     this.loading = this.file.read().then(
       (json) => {
         if (this.cleared) return;
-        const stored = parseKeptQueues(json);
+        const restored = parseKeptQueues(json);
+        const account = this.restoreAccount;
+        const stored = account === null ? restored : restored.filter((q) => q.userId === account);
+        if (stored.length !== restored.length) {
+          if (stored.length === 0 && this.list.length === 0) {
+            this.clear();
+            return;
+          }
+          this.dirty = true;
+        }
         const newest = this.list[0] ?? stored[0];
         const fresh = this.list.map((q) => withBookmark(q, stored.find((saved) => saved.bookId === q.bookId)));
         // A queue kept while reading wins, including its account, over the saved copy.
@@ -132,6 +142,13 @@ export class KeptQueues {
 
   get(bookId: string): KeptQueue | undefined {
     return this.list.find((q) => q.bookId === bookId);
+  }
+
+  /** A confirmed account also scopes the disk read if device storage is still locked (D284). */
+  retainAccount(userId: string): void {
+    this.restoreAccount = userId;
+    const current = this.list[0];
+    if (current && current.userId !== userId) this.clear();
   }
 
   keep(queue: KeptQueue): void {
@@ -176,6 +193,7 @@ export class KeptQueues {
     this.cleared = true;
     this.generation++;
     this.dirty = false;
+    this.restoreAccount = null;
     const had = this.list.length > 0;
     this.list = [];
     void this.run(() => this.file.remove().catch(() => this.file.write('[]')));

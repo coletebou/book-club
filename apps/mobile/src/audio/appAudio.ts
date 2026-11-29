@@ -159,7 +159,6 @@ function clearAccountPlayback(): void {
   cal.cancel();
   engine.forgetAccount();
   mediaTickets.clear();
-  queues.clear();
   void clearKept().catch(() => undefined);
 }
 
@@ -198,6 +197,7 @@ export const extras = new NativeExtras(BookClubNative, activity, SERVER_URL, (cl
   car?.setSignedOut(cleared);
   if (cleared) {
     clearAccountPlayback();
+    queues.clear();
     void reactions.clear().catch(() => undefined);
   } else if (becameSignedIn) {
     cancelCalStatusCheck();
@@ -205,19 +205,19 @@ export const extras = new NativeExtras(BookClubNative, activity, SERVER_URL, (cl
   }
   car?.refresh();
 }, recheckCalConsent, (userId, previous) => {
-  if (userId !== null && previous?.userId !== userId) {
-    // Hide the old snapshot until the new account's publication is ready (D284).
-    signedOut = true;
-    car?.setSignedOut(true);
-    if (previous?.reported || (engine.drivenByCar() && engine.carAccount() !== userId)) {
-      clearAccountPlayback();
-    } else {
-      cancelCalStatusCheck();
-      setCalAvailability(false);
-      // On the first report a new page may already have opened its audiobook (D284).
-      const kept = queues.all()[0];
-      if (kept && kept.userId !== userId) queues.clear();
+  if (userId !== null) {
+    if (previous?.userId !== userId) {
+      // Hide the old snapshot until the new account's publication is ready (D284).
+      signedOut = true;
+      car?.setSignedOut(true);
+      if (previous?.reported || (engine.drivenByCar() && engine.carAccount() !== userId)) {
+        clearAccountPlayback();
+      } else {
+        cancelCalStatusCheck();
+        setCalAvailability(false);
+      }
     }
+    queues.retainAccount(userId);
   }
   void reactions.refreshSession(userId ?? undefined);
 });
