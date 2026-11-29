@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { THREAD_TITLE_MAX, threadTitle } from '../src/cal/store';
+import { logCost, THREAD_TITLE_MAX, threadTitle } from '../src/cal/store';
 import { createBook } from '../src/repos/books';
 import { pauseFakeCalReply } from './cal-test-support';
 import { type Client, type TestApp, allowCal, closeApp, joinClub, makeTestApp, setupOwner } from './helpers';
@@ -240,6 +240,34 @@ it('refuses a rate-limited typed question before saving it', async () => {
     const rejected = await owner.post(`${history}/messages`, { text: 'When should we meet?' });
     expect(rejected.statusCode).toBe(429);
     expect(rejected.json()).toMatchObject({ error: { code: 'rate_limited', message: "You've asked Cal a lot in the last minute. Try again shortly." } });
+    expect(await owner.json<ThreadDetail>(owner.get(history), 200)).toEqual(before);
+  } finally {
+    await closeApp(app);
+  }
+});
+
+it.each([
+  { cap: 'club', clubLimit: '1', instanceLimit: '2', notice: 'This club has reached its Cal budget' },
+  { cap: 'instance', clubLimit: '2', instanceLimit: '1', notice: "Cal has reached this month's budget for every club" },
+])('refuses a typed question before saving it when the $cap spend cap is reached', async ({ clubLimit, instanceLimit, notice }) => {
+  const app = await makeTestApp({
+    CAL_TEST_FAKE_MODEL: 'true',
+    CAL_EMBEDDING_PROVIDER: 'fake',
+    CAL_MONTHLY_SPEND_CAP_USD: clubLimit,
+    CAL_INSTANCE_MONTHLY_SPEND_CAP_USD: instanceLimit,
+  });
+  try {
+    const { owner, club } = await setupOwner(app, 'Alice', 'Rabbit Hole');
+    await allowCal(owner);
+    const thread = await owner.json<ThreadSummary>(owner.post(`/api/clubs/${club.id}/cal/conversations`, {}), 201);
+    const history = `/api/cal/conversations/${thread.id}`;
+    const before = await owner.json<ThreadDetail>(owner.get(history), 200);
+    expect(before.messages).toEqual([]);
+    logCost(app.ctx.db, { clubId: club.id, userId: null, kind: 'chat', provider: 'fake', model: 'fake', inputUnits: 1, outputUnits: 1, costUsd: 1 });
+
+    const rejected = await owner.post(`${history}/messages`, { text: 'When should we meet?' });
+    expect(rejected.statusCode).toBe(402);
+    expect(rejected.json()).toMatchObject({ error: { code: 'spend_cap', message: expect.stringContaining(notice) } });
     expect(await owner.json<ThreadDetail>(owner.get(history), 200)).toEqual(before);
   } finally {
     await closeApp(app);
