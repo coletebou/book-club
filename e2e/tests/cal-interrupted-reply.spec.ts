@@ -3,8 +3,21 @@ import { PASSWORD, allowCal, browserAs, makeClub } from '../helpers/api';
 
 const messagesEndpoint = '**/api/cal/conversations/*/messages';
 
-for (const existing of [false, true]) {
-  test(`Cal keeps a rate-limited question in ${existing ? 'an existing chat' : 'a new chat'}`, async ({ browser, browserName }) => {
+const rateLimit = { name: 'a rate-limited question', status: 429, code: 'rate_limited', message: "You've asked Cal a lot in the last minute. Try again shortly." };
+const spendCap = {
+  name: 'a question refused by the spend cap',
+  status: 402,
+  code: 'spend_cap',
+  message: 'This club has reached its Cal budget for this month. Ask the club owner to raise CAL_MONTHLY_SPEND_CAP_USD.',
+};
+
+for (const { refusal, existing } of [
+  { refusal: rateLimit, existing: false },
+  { refusal: rateLimit, existing: true },
+  { refusal: spendCap, existing: false },
+  { refusal: spendCap, existing: true },
+]) {
+  test(`Cal keeps ${refusal.name} in ${existing ? 'an existing chat' : 'a new chat'}`, async ({ browser, browserName }) => {
     const club = await makeClub();
     await allowCal(club.owner);
     if (existing) {
@@ -22,10 +35,9 @@ for (const existing of [false, true]) {
       page.on('request', (request) => {
         if (request.method() === 'POST' && /\/api\/cal\/conversations\/[^/]+\/messages$/.test(new URL(request.url()).pathname)) attempts += 1;
       });
-      const refusal = "You've asked Cal a lot in the last minute. Try again shortly.";
       await page.route(messagesEndpoint, (route) => route.fulfill({
-        status: 429,
-        json: { error: { code: 'rate_limited', message: refusal } },
+        status: refusal.status,
+        json: { error: { code: refusal.code, message: refusal.message } },
       }), { times: 1 });
 
       await page.goto(`/clubs/${club.id}`);
@@ -38,7 +50,7 @@ for (const existing of [false, true]) {
       const question = 'When should we meet?';
       await input.fill(question);
       await send.click();
-      await expect(page.getByRole('dialog', { name: 'Ask Cal' })).toContainText(refusal);
+      await expect(page.getByRole('dialog', { name: 'Ask Cal' })).toContainText(refusal.message);
       await expect(input).toHaveValue(question);
       await expect(questions).toHaveCount(existing ? 1 : 0);
       expect(attempts).toBe(1);

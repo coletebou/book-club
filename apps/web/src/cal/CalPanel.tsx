@@ -431,7 +431,8 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
       },
       onError: (message, code) => {
         // D263: these HTTP refusals happen before Cal saves the question.
-        const rejectedBeforeSave = code === 'cal_reply_pending' || code === 'cal_empty_reply_pending' || code === 'rate_limited';
+        const rejectedBeforeSave = code === 'cal_reply_pending' || code === 'cal_empty_reply_pending'
+          || code === 'rate_limited' || code === 'spend_cap';
         const sameSession = getPageUser() === userId && getPageUserGeneration() === accountGeneration;
         const latestDraftSend = !draftKey || pendingCalSubmissions.get(draftKey) === submission;
         if (rejectedBeforeSave && sameSession && latestDraftSend && pendingCalSubmissions.get(threadId) === submission) {
