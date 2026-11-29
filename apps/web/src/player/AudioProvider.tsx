@@ -1029,6 +1029,17 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     };
     partyCommandRef.current = sendShared;
     const shared = partyTransport(ctl, () => partyRef.current, sendShared, intendedPlaying);
+    const playRoomHere = async () => {
+      expirePartySleep();
+      const room = partyRef.current;
+      if (!room || !needsRoomPlayTap()) return;
+      if (a()?.error) {
+        // D337: Catch up to the room before replaying the failed file in this tap.
+        const duration = (stateRef.current.edition?.tracks[room.track]?.durationMs ?? 0) / 1000;
+        const expected = projectPosition(room, Date.now());
+        loadTrack(room.track, duration > 0 ? Math.min(expected, duration) : expected, true);
+      } else await ctl.play();
+    };
     const wakeFromSleep = () => {
       expirePartySleep();
       const p = partyRef.current;
@@ -1042,23 +1053,23 @@ export function AudioProvider({ children }: { children: ReactNode }) {
         if (p.settings.hostOnlyControls && p.hostId !== selfId) return Promise.resolve();
         return shared.play();
       }
+      const el = a();
+      // D336, D337: Sync can start a ready file or load the next one. Retry the current
+      // file in this gesture when sync would wait for metadata or an error to clear.
+      if (stateRef.current.track === p.track && el && (el.error || el.readyState < 1) && needsRoomPlayTap()) {
+        return playRoomHere();
+      }
       syncParty(p, ctl);
       return Promise.resolve();
     };
     return {
       ...ctl, ...shared,
-      async play() { await (wakeFromSleep() ?? shared.play()); },
-      async playRoomHere() {
+      async play() {
         expirePartySleep();
-        const room = partyRef.current;
-        if (!room || !needsRoomPlayTap()) return;
-        if (a()?.error) {
-          // D337: Catch up to the room before replaying the failed file in this tap.
-          const duration = (stateRef.current.edition?.tracks[room.track]?.durationMs ?? 0) / 1000;
-          const expected = projectPosition(room, Date.now());
-          loadTrack(room.track, duration > 0 ? Math.min(expected, duration) : expected, true);
-        } else await ctl.play();
+        if (needsRoomPlayTap()) return playRoomHere();
+        await (wakeFromSleep() ?? shared.play());
       },
+      playRoomHere,
       pause() { if (!isPartySleeping()) shared.pause(); },
       toggle() { if (!wakeFromSleep()) shared.toggle(); },
       get state() { return stateRef.current; },
