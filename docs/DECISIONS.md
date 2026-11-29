@@ -8132,3 +8132,18 @@ second transport failure returns to the composer.
 
 **Rejected.** Generating a fresh client ID for an automatic retry can store the same message
 twice. Retrying after the page session ends can send a draft the member already left behind.
+## D318. Download the PDF worker while the reader fetches the file
+
+**Decision.** Start the existing PDF file request, then emit a module preload for the
+versioned worker. It runs only after the PDF reader mounts. The reader still passes the
+complete file to pdf.js and saves the same response for offline use (D102, D242, D246).
+
+**Rejected.** Warming it in the app shell would spend the worker bytes on EPUB and audio
+only devices. Taking ownership of worker creation in the React component would add a
+separate lifecycle to PDF loading, retry and cancellation.
+
+**Consequences.** Six quiet production pairs at 150 ms network latency move median
+paint of saved page 13 from 3,084 to 2,840.5 ms. The PDF body finishes at median 2,625.5 ms
+(previously 2,438.5) while the worker transfer overlaps it. Each open transfers 307,891
+worker bytes. The browser check holds the file response, waits for the worker request,
+then releases the file and checks the saved page and a page turn.
