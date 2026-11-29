@@ -8160,3 +8160,13 @@ sleep and interruptions keep their precedence.
 
 **Rejected.** Replaying the failed file from the old local position makes the guest hear a different
 passage until room sync can catch up. A shared seek would also move listeners who have the file.
+
+## D338. Wait for a playback action after the browser requires a gesture
+
+After a browser gesture refusal, room sync continues following the shared position with local
+audio paused, including across a room file change. Play on this device or a deliberate local
+sleep wake supplies the playback gesture (D322, D336).
+If metadata for the selected file arrives later, it keeps the browser’s refusal in effect.
+
+**Rejected.** Repeating autoplay can start narration when a listener opens Speed or taps another
+unrelated control that the browser counts as a gesture.

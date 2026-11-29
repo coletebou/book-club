@@ -695,6 +695,7 @@ together; an optional Live Activity and iOS widgets.
 | PL82 | Phone Play and Pause reflect room authority and preserve local sleep wake (D335) | `AudioProvider.tsx`, `PlayPauseButton.tsx`, `ReaderDock.tsx`, `MiniPlayer.tsx` | `e2e/tests/reader-party.spec.ts` checks guest transport on both player surfaces and the footers, local wake, and a server-acknowledged Play after host handoff |
 | PL83 | A browser can start local room playback in a tap after a gesture refusal (D336) | `AudioProvider.tsx`, `PlayPauseButton.tsx`, `ReaderDock.tsx`, `MiniPlayer.tsx`, `useReaderAudio.ts` | `e2e/tests/reader-party.spec.ts` refuses autoplay for a host-only guest, then verifies in-tap playback, retained keyboard focus and the absence of a shared control request |
 | PL84 | A guest can retry a failed room file at the shared clock (D337) | `AudioProvider.tsx`, `party-sync.ts` | `e2e/tests/reader-party.spec.ts` aborts the guest file request, advances the host’s place, then verifies the first audio time against the projected clock and no shared command. `party-transport.test.ts` covers an error after metadata and a later room file change |
+| PL85 | Local room audio waits for a playback action after gesture refusal (D338) | `AudioProvider.tsx`, `party-sync.ts` | `e2e/tests/reader-party.spec.ts` verifies that opening Speed leaves the browser quiet through sync and delayed metadata, and that a subsequent Play or sleep wake starts it. `party-transport.test.ts` checks that a room file change prepares audio while paused |
 
 ## Multi-track time skips (D292)
 
