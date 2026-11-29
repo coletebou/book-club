@@ -53,6 +53,31 @@ function audioPlayer() {
   };
 }
 
+const QUEUE_FILE = 'file:///private/bookclub-kept-queues.json';
+const SHARED_BOOK = {
+  bookId: 'shared-book', clubId: 'shared-club', clubName: 'Book Club', title: 'Shared book', author: 'Author',
+  coverUrl: 'https://books.test/cover', t: 0.12, percent: 12, label: 'Chapter 1',
+  format: 'audio', finished: false, at: 1_000, stop: null,
+};
+
+function savedQueueFile(userId: string) {
+  const url = 'https://books.test/saved-audio.m4a';
+  const queue = { bookId: SHARED_BOOK.bookId, editionId: 'edition-saved', userId, title: SHARED_BOOK.title,
+    author: SHARED_BOOK.author, artworkUrl: null, at: 999, tracks: [{ url, title: 'Chapter 1' }],
+    bookmark: { trackUrl: url, ms: 12_000 } };
+  const original = JSON.stringify([queue]);
+  let stored: string | null = original;
+  vi.mocked(FileSystem.getInfoAsync).mockImplementation(async (uri) => uri === QUEUE_FILE && stored !== null
+    ? { exists: true, uri, isDirectory: false, size: stored.length, modificationTime: 1 }
+    : { exists: false, uri, isDirectory: false });
+  vi.mocked(FileSystem.readAsStringAsync).mockImplementation(async () => stored ?? '');
+  vi.mocked(FileSystem.writeAsStringAsync).mockImplementation(async (uri, json) => {
+    if (uri === QUEUE_FILE) stored = json;
+  });
+  mocks.removeFile.mockImplementation(async (uri) => { if (uri === QUEUE_FILE) stored = null; });
+  return { original, contents: () => stored };
+}
+
 describe('CarPlay Cal controls in the app shell', () => {
   beforeEach(() => {
     vi.resetModules();
@@ -353,22 +378,32 @@ describe('CarPlay Cal controls in the app shell', () => {
     expect(mocks.fetch.mock.calls.filter(([input]) => String(input).endsWith('/api/cal/spoken/status'))).toHaveLength(2);
   });
 
-  it('keeps a previous account’s saved queue and bookmark out of the cold CarPlay model', async () => {
-    const book = {
-      bookId: 'shared-book', clubId: 'shared-club', clubName: 'Book Club', title: 'Shared book', author: 'Author',
-      coverUrl: 'https://books.test/cover', t: 0.12, percent: 12, label: 'Chapter 1',
-      format: 'audio', finished: false, at: 1_000, stop: null,
-    };
-    const url = 'https://books.test/old-audio.m4a';
+  it('restores the saved queue, bookmark and publication on a same-account cold restart', async () => {
+    const file = savedQueueFile('current-reader');
+    const snapshot = { generatedAt: 1_000, current: SHARED_BOOK, others: [] };
+    mocks.widgetJson = JSON.stringify({ ...snapshot, userId: 'current-reader' });
+    mocks.setWidgetSnapshot.mockImplementation(async (json) => { mocks.widgetJson = json; });
+    const { extras } = await import('./appAudio');
+    await vi.advanceTimersByTimeAsync(0);
+    const model = () => JSON.parse(mocks.setCarPlayModel.mock.calls.at(-1)![0]) as CarPlayModel;
+    expect(model().books).toEqual([expect.objectContaining({ playable: true })]);
+    expect(model().chapters?.rows[0]).toMatchObject({ id: 'bookmark:shared-book', title: 'Bookmark', detail: 'Chapter 1' });
+
+    const refreshed = { ...snapshot, generatedAt: 2_000 };
+    extras.handle(JSON.stringify({ type: 'widgets', signedIn: true, userId: 'current-reader', snapshot: refreshed }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.widgetJson).toBe(JSON.stringify({ ...refreshed, userId: 'current-reader' }));
+    expect(model().continue).toMatchObject({ coverBookId: 'shared-book' });
+    expect(model().chapters?.rows[0]?.id).toBe('bookmark:shared-book');
+    expect(file.contents()).toBe(file.original);
+    expect(mocks.removeFile).not.toHaveBeenCalledWith(QUEUE_FILE, { idempotent: true });
+  });
+
+  it('hides and removes a previous account’s saved queue and bookmark on a cold launch', async () => {
+    const book = SHARED_BOOK;
+    const file = savedQueueFile('old-reader');
     mocks.widgetJson = JSON.stringify({ userId: 'new-reader', generatedAt: 1_000, current: book, others: [] });
-    vi.mocked(FileSystem.getInfoAsync).mockImplementation(async (uri) => uri.endsWith('bookclub-kept-queues.json')
-      ? { exists: true, uri, isDirectory: false, size: 1, modificationTime: 1 }
-      : { exists: false, uri, isDirectory: false });
-    vi.mocked(FileSystem.readAsStringAsync).mockResolvedValue(JSON.stringify([{
-      bookId: book.bookId, editionId: 'edition-old', userId: 'old-reader', title: book.title,
-      author: book.author, artworkUrl: null, at: 999, tracks: [{ url, title: 'Chapter 1' }],
-      bookmark: { trackUrl: url, ms: 12_000 },
-    }]));
+    mocks.setWidgetSnapshot.mockImplementation(async (json) => { mocks.widgetJson = json; });
 
     const { engine, extras } = await import('./appAudio');
     await vi.advanceTimersByTimeAsync(0);
@@ -380,6 +415,12 @@ describe('CarPlay Cal controls in the app shell', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.createPlayer).not.toHaveBeenCalled();
 
+    extras.handle(JSON.stringify({ type: 'widgets', signedIn: true, userId: 'new-reader',
+      snapshot: { generatedAt: 1_500, current: book, others: [] } }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(file.contents()).toBeNull();
+    expect(mocks.removeFile).toHaveBeenCalledWith(QUEUE_FILE, { idempotent: true });
+
     engine.handle(JSON.stringify({ type: 'queue', queue: {
       bookId: book.bookId, editionId: 'edition-new', userId: 'new-reader', advance: true,
       tracks: [{ url: 'https://books.test/new-audio.m4a', title: 'Chapter 1' }],
@@ -388,7 +429,7 @@ describe('CarPlay Cal controls in the app shell', () => {
     expect(model().continue).toMatchObject({ coverBookId: 'shared-book' });
     expect(model().chapters?.rows.map(({ title }) => title)).toEqual(['Chapter 1']);
 
-    // The first page report in this run uses the persisted owner to detect another account change.
+    // Another account switch clears the new queue before its publication is ready.
     let publish!: () => void;
     mocks.setWidgetSnapshot.mockImplementation(async (json) => {
       await new Promise<void>((resolve) => { publish = resolve; });
@@ -403,6 +444,30 @@ describe('CarPlay Cal controls in the app shell', () => {
     expect(model().books).toEqual([expect.objectContaining({ playable: false })]);
   });
 
+  it('removes a previous account’s queue when a locked file becomes readable after identification', async () => {
+    const file = savedQueueFile('old-reader');
+    vi.mocked(FileSystem.readAsStringAsync).mockRejectedValueOnce(new Error('file is protected'));
+    mocks.widgetJson = JSON.stringify({ userId: 'new-reader', generatedAt: 1_000, current: SHARED_BOOK, others: [] });
+    mocks.setWidgetSnapshot.mockImplementation(async (json) => { mocks.widgetJson = json; });
+    mocks.fetch.mockResolvedValue(Response.json({ enabled: false }));
+    const { extras } = await import('./appAudio');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.mocked(FileSystem.readAsStringAsync)).toHaveBeenCalledWith(QUEUE_FILE);
+
+    extras.handle(JSON.stringify({ type: 'widgets', signedIn: true, userId: 'new-reader',
+      snapshot: { generatedAt: 2_000, current: SHARED_BOOK, others: [] } }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(file.contents()).toBe(file.original);
+
+    mocks.carCommand!({ id: 'connected' });
+    await vi.advanceTimersByTimeAsync(0);
+    const model = JSON.parse(mocks.setCarPlayModel.mock.calls.at(-1)![0]) as CarPlayModel;
+    expect(model.books).toEqual([expect.objectContaining({ playable: false })]);
+    expect(model.chapters).toBeNull();
+    expect(file.contents()).toBeNull();
+    expect(mocks.removeFile).toHaveBeenCalledWith(QUEUE_FILE, { idempotent: true });
+  });
+
   it.each([
     { previous: undefined, fromCar: false },
     { previous: 'old-reader', fromCar: false },
@@ -413,21 +478,24 @@ describe('CarPlay Cal controls in the app shell', () => {
       coverUrl: 'https://books.test/cover', t: 0.12, percent: 12, label: 'Chapter 1',
       format: 'audio', finished: false, at: 1_000, stop: null,
     };
+    const file = savedQueueFile('current-reader');
     mocks.widgetJson = JSON.stringify({ userId: previous, generatedAt: 1_000, current: book, others: [] });
     mocks.fetch.mockResolvedValue(new Response(null, { status: 204 }));
     const player = audioPlayer();
     mocks.createPlayer.mockReturnValue(player);
     const { engine, extras } = await import('./appAudio');
-    const url = 'https://books.test/current.m4a';
-    const queue = { bookId: book.bookId, editionId: 'edition-now', userId: fromCar ? 'old-reader' : 'current-reader',
+    const url = 'https://books.test/saved-audio.m4a';
+    const queue = { bookId: book.bookId, editionId: 'edition-saved', userId: 'current-reader',
       advance: true, tracks: [{ url, title: 'Chapter 1' }] };
-    engine.handle(JSON.stringify({ type: 'queue', queue }));
-    const started = fromCar ? engine.playFromCar(queue, { title: 'Chapter 1' }, 0, 0) : null;
-    if (!fromCar) engine.handle(JSON.stringify({ type: 'load', url }));
+    const started = fromCar ? engine.playFromCar({ ...queue, userId: 'old-reader' }, { title: 'Chapter 1' }, 0, 0) : null;
+    if (!fromCar) {
+      engine.handle(JSON.stringify({ type: 'queue', queue }));
+      engine.handle(JSON.stringify({ type: 'load', url }));
+    }
     await vi.advanceTimersByTimeAsync(0);
     player.addListener.mock.calls[0]![1]({ isLoaded: true, playing: true, currentTime: 12, duration: 60, playbackRate: 1 } as AudioStatus);
     if (started) await expect(started).resolves.toBe(true);
-    expect(engine.livePlace()).toMatchObject({ userId: queue.userId });
+    expect(engine.livePlace()).toMatchObject({ userId: fromCar ? 'old-reader' : 'current-reader' });
 
     let publish!: () => void;
     mocks.setWidgetSnapshot.mockImplementation(async (json) => {
@@ -445,6 +513,11 @@ describe('CarPlay Cal controls in the app shell', () => {
 
     publish();
     await vi.advanceTimersByTimeAsync(0);
-    expect(model().books).toEqual([expect.objectContaining({ playable: !fromCar })]);
+    expect(model().books).toEqual([expect.objectContaining({ playable: true })]);
+    expect(model().chapters?.rows[0]?.id).toBe('bookmark:shared-book');
+    expect(mocks.removeFile).not.toHaveBeenCalledWith(QUEUE_FILE, { idempotent: true });
+    expect(JSON.parse(file.contents() ?? 'null')).toMatchObject([{
+      userId: 'current-reader', bookmark: { trackUrl: url, ms: 12_000 },
+    }]);
   });
 });
