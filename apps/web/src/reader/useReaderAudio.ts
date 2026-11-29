@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router';
 import { type BookDetail, type Edition, type Locator } from '@bookclub/shared';
 import { audiobookFor, needsStartTap, playFrom } from '../lib/two-formats';
 import { allowAudioOnly } from '../player/allow-audio-only';
-import { useAudio } from '../player/AudioProvider';
+import { useAudio, useAudioNowPlaying } from '../player/AudioProvider';
 import { useReaderAudioState } from './ReaderAudioScope';
 import { tOf, translatePlace } from './position';
 
@@ -32,6 +32,7 @@ export interface PageOnScreen {
 export function useReaderAudio(book: BookDetail, edition: Edition, page: PageOnScreen | null, along: string | null, flush?: () => Promise<unknown>) {
   const audio = useAudio();
   const { matching: state, playing } = useReaderAudioState();
+  const { inParty } = useAudioNowPlaying();
   const navigate = useNavigate();
   const docked = !!state?.edition;
   const audiobook = audiobookFor(book.editions, edition);
@@ -120,5 +121,6 @@ export function useReaderAudio(book: BookDetail, edition: Edition, page: PageOnS
     if (asked && playing) setAsked(false);
   }, [asked, playing]);
 
-  return { play, listen, stop, openPlayer, docked, audiobook, startTap: !!state && needsStartTap(docked, state, asked) };
+  // A joined room offers a local browser start through its own transport (D336).
+  return { play, listen, stop, openPlayer, docked, audiobook, startTap: !inParty && !!state && needsStartTap(docked, state, asked) };
 }
