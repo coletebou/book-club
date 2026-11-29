@@ -28,6 +28,7 @@ function controls(reactions: ReactionOutbox, sheets = true) {
     sleepTimer: vi.fn<() => { at: number | null; trackEnd: boolean }>(() => ({ at: null, trackEnd: false })),
     playFromCar: vi.fn(),
     isPlayingCarBook: vi.fn(() => false),
+    cancelCarStartForOtherBook: vi.fn(),
     carDisconnected: vi.fn(),
     keptPlace: vi.fn(async () => null),
   };

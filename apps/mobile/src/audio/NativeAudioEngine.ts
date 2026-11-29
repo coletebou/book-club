@@ -390,6 +390,11 @@ export class NativeAudioEngine {
     }, CAR_START_TIMEOUT_MS);
   }
 
+  /** A different book is being selected while this one is still starting (D241). */
+  cancelCarStartForOtherBook(bookId: string): void {
+    if (this.carStart && this.queue?.bookId !== bookId) this.restorePageAfterCarFailure();
+  }
+
   private failCarStart(): void {
     if (this.carStart) this.restorePageAfterCarFailure();
   }
@@ -409,7 +414,7 @@ export class NativeAudioEngine {
     this.endCar(false);
     if (restore) {
       this.metadata = previous.metadata;
-      if (previous.playing && resumePrevious) this.resume();
+      if (previous.playing && resumePrevious && !this.clearElapsedSleep()) this.resume();
       if (sameBookPlace) this.send(JSON.stringify({ type: 'advanced', url: previous.url, handoff: previous.position, at: this.now() }));
       const token = this.loadSequencer.begin();
       void this.load(previous.url, false, previous.position, false, sameBookPlace ? 'page' : false, token).catch(() => {

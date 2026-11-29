@@ -554,6 +554,7 @@ describe('streaming with a media ticket (D219, mocked Expo modules)', () => {
         engine: {
           playFromCar: engine.playFromCar.bind(engine),
           isPlayingCarBook: engine.isPlayingCarBook.bind(engine),
+          cancelCarStartForOtherBook: engine.cancelCarStartForOtherBook.bind(engine),
           carDisconnected: engine.carDisconnected.bind(engine),
           keptPlace: engine.keptPlace.bind(engine),
           ...(warm ? { prewarmCarStart: engine.prewarmCarStart.bind(engine) } : {}),
@@ -742,6 +743,63 @@ describe('CarPlay drives the player (D221)', () => {
     listener()(status({ playing: true, currentTime: 19 }));
     expect(engine.livePlace()).toMatchObject({ bookId: 'b1', playing: true });
     expect(engine.isPlayingCarBook(carQueue)).toBe(false);
+  });
+
+  it.each(['lookup', 'seek', 'playing'] as const)('selects the newer car book while the previous source is in %s', async (phase) => {
+    const books = ['book01', 'book02'].map((bookId) => ({
+      bookId, clubId: 'club01', clubName: 'Book Club', title: bookId, author: 'Ursula', coverUrl: 'https://books.test/cover',
+      t: 0, percent: 0, label: 'Chapter', format: 'audio', finished: false, at: 1, stop: null,
+    }));
+    const queues = books.map(({ bookId, title, author }, index) => ({
+      bookId, title, author, editionId: `edition-${bookId}`, userId: 'reader-a', artworkUrl: null, at: 1,
+      tracks: [{ url: index === 0 ? T0 : T1, title: 'Chapter' }],
+      ...(index === 0 && phase === 'seek' && { chapters: [{ track: 0, ms: 40_000, title: 'The Middle' }] }),
+    }));
+    let releasePlace!: (place: null) => void;
+    const serverPlace = vi.fn(() => new Promise<null>((resolve) => { releasePlace = resolve; }));
+    const driver = new CarPlayDriver({
+      engine, serverPlace,
+      native: { setCarPlayModel: vi.fn(), widgetSnapshot: () => JSON.stringify({ generatedAt: 1, current: books[0], others: [books[1]] }) },
+      queues: new KeptQueues({ read: async () => JSON.stringify(queues), write: async () => {}, remove: async () => {} }),
+    });
+    let finishEarlier = () => {};
+    if (phase === 'lookup') mocks.list.mockImplementationOnce(() => new Promise<string[]>((resolve) => { finishEarlier = () => resolve([]); }));
+    if (phase === 'seek') mocks.player.seekTo.mockImplementationOnce((seconds: number) => new Promise<void>((resolve) => {
+      finishEarlier = () => { mocks.player.currentTime = seconds; resolve(); };
+    }));
+
+    const first = driver.command(phase === 'seek' ? 'chapter-at:book01:0:40000' : 'chapter:book01:0');
+    try {
+      if (phase === 'lookup') await vi.waitFor(() => expect(mocks.list).toHaveBeenCalledOnce());
+      if (phase === 'seek') await vi.waitFor(() => expect(mocks.player.seekTo).toHaveBeenCalledWith(40, 0, 0));
+      if (phase === 'playing') {
+        await vi.waitFor(() => expect(mocks.player.play).toHaveBeenCalledOnce());
+        mocks.player.playing = true;
+        listener()(status({ playing: true }));
+        await first;
+      }
+
+      const second = driver.command('book:book02');
+      await vi.waitFor(() => expect(serverPlace).toHaveBeenCalledExactlyOnceWith('book02'));
+      finishEarlier();
+      await tick(); await tick();
+      expect(mocks.player.play).toHaveBeenCalledTimes(phase === 'playing' ? 1 : 0);
+      if (phase === 'playing') expect(mocks.player.remove).not.toHaveBeenCalled();
+      await first;
+
+      releasePlace(null);
+      await vi.waitFor(() => expect(mocks.create).toHaveBeenLastCalledWith({ uri: T1 }));
+      expect(mocks.player.play).toHaveBeenCalledTimes(phase === 'playing' ? 2 : 1);
+      mocks.player.currentTime = 0;
+      mocks.player.playing = true;
+      listener()(status({ playing: true, currentTime: 0 }));
+      await second;
+      expect(engine.livePlace()).toMatchObject({ bookId: 'book02', playing: true });
+      expect(driver.model().nav?.to).toBe('nowPlaying');
+    } finally {
+      driver.cancelPending();
+      engine.forgetAccount();
+    }
   });
 
   it('shows the chapter at the car start position and retitles the same player across embedded markers', async () => {
@@ -1627,7 +1685,10 @@ describe('CarPlay drives the player (D221)', () => {
     expect(engine.drivenByCar()).toBe(false);
   });
 
-  it('restores the already playing page when CarPlay disconnects during a pending start', async () => {
+  it.each(['disconnect', 'superseded after sleep expires'] as const)('restores the page after a pending car start is canceled by %s', async (reason) => {
+    let now = 1_000;
+    engine = new NativeAudioEngine(() => {}, { now: () => now });
+    const expired = reason === 'superseded after sleep expires';
     const phoneTrack = 'https://books.test/media/editions/phone-edition/tracks/0';
     const phoneQueue = { ...carQueue, editionId: 'phone-edition', tracks: [{ url: phoneTrack, title: 'Earlier chapter' }] };
     mocks.list.mockResolvedValue([]);
@@ -1638,18 +1699,29 @@ describe('CarPlay drives the player (D221)', () => {
     mocks.player.currentTime = 31.5;
     listener()(status({ playing: true, currentTime: 31.5 }));
     const plays = mocks.player.play.mock.calls.length;
+    if (expired) engine.setSleepTimer(5_000);
     let finishLookup!: (entries: string[]) => void;
     mocks.list.mockReturnValueOnce(new Promise<string[]>((resolve) => { finishLookup = resolve; }));
     const opening = engine.playFromCar(carQueue, meta, 0, 0);
 
-    engine.carDisconnected();
+    if (expired) {
+      now = 5_001;
+      engine.cancelCarStartForOtherBook('another-book');
+    } else {
+      engine.carDisconnected();
+    }
     await expect(opening).resolves.toBe(false);
     finishLookup([]);
     await tick(); await tick();
     expect(engine.drivenByCar()).toBe(false);
     expect(mocks.create.mock.calls).toEqual([[{ uri: phoneTrack }], [{ uri: phoneTrack }]]);
     expect(mocks.player.seekTo).toHaveBeenLastCalledWith(31.5);
-    expect(mocks.player.play).toHaveBeenCalledTimes(plays + 1);
+    expect(mocks.player.play).toHaveBeenCalledTimes(expired ? plays : plays + 1);
+    if (expired) {
+      expect(engine.sleepTimer().at).toBeNull();
+      send({ type: 'play' });
+      expect(mocks.player.play).toHaveBeenCalledTimes(plays + 1);
+    }
   });
 
   it('returns a failed car start when a passive page load takes over its player', async () => {
