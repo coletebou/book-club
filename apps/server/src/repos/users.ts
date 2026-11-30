@@ -129,8 +129,8 @@ export function ensureAgentUser(db: Db, input: { handle: string; displayName: st
   return userById(db, id)!;
 }
 
-export function createLocalUser(db: Db, input: { displayName: string; email: string; passwordHash: string }): UserRow {
-  const id = newId();
+export function createLocalUser(db: Db, input: { displayName: string; email: string; passwordHash: string; id?: string }): UserRow {
+  const id = input.id ?? newId();
   db.exec('INSERT INTO users (id, display_name, email, password_hash, created_at) VALUES (?, ?, ?, ?, ?)', [
     id,
     input.displayName,

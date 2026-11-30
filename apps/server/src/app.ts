@@ -7,6 +7,7 @@ import { registerAuth } from './auth/plugin';
 import { registerMediaTickets } from './auth/media-tickets';
 import { proxyKeyGuard } from './auth/proxy-key';
 import { calRoutes } from './routes/cal';
+import { adminCalRoutes } from './routes/admin-cal';
 import { calVoiceRoutes } from './routes/cal-voice';
 import { carCalRoutes } from './routes/car-cal';
 import { dictationRoutes } from './routes/dictation';
@@ -241,6 +242,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   privacyRoutes(app, ctx);
   wsRoutes(app, ctx);
   calRoutes(app, ctx);
+  adminCalRoutes(app, ctx);
   calVoiceRoutes(app, ctx);
   dictationRoutes(app, ctx);
   searchRoutes(app, ctx);

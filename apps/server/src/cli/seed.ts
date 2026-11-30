@@ -138,7 +138,10 @@ export async function seedDemoIfEmpty(ctx: AppContext, assetsRoot = ctx.config.D
   }
   const passwordHash = await hashPassword(DEMO_PASSWORD);
   const users = {} as Record<(typeof DEMO_USERS)[number]['key'], UserRow>;
-  for (const u of DEMO_USERS) users[u.key] = createLocalUser(ctx.db, { displayName: u.name, email: u.email, passwordHash });
+  for (const u of DEMO_USERS) {
+    // The local demo Compose stack can allowlist its owner without granting admin to club owners.
+    users[u.key] = createLocalUser(ctx.db, { displayName: u.name, email: u.email, passwordHash, ...(u.key === 'cole' ? { id: 'demo-cole' } : {}) });
+  }
   const club = createClub(ctx.db, { name: 'The Rabbit Hole Society', description: 'Reading Alice together, one chapter at a time.', ownerId: users.cole.id });
   for (const key of ['ana', 'ben', 'cleo'] as const) addMember(ctx.db, club.id, users[key].id);
 

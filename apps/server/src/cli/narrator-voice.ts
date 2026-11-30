@@ -7,6 +7,7 @@ import { parseFile } from 'music-metadata';
 import { type AppContext } from '../context';
 import { bookById, editionFiles, editionsForBook } from '../repos/books';
 import { ElevenLabsVoiceDesign, type DesignedPreview } from '../cal/voice/elevenlabs';
+import { calBackendConfig } from '../cal/backend';
 import {
   NarratorSettingsSchema,
   RATE_MAX,
@@ -154,7 +155,7 @@ export async function narratorVoiceCommand(ctx: AppContext, argv: readonly strin
     case 'say': {
       const bookId = requireBook(ctx, values.book);
       if (!values.text) throw new Error('say needs --text');
-      const tts = ttsProviderFor(ctx.config);
+      const tts = ttsProviderFor(calBackendConfig(ctx));
       if (!tts) throw new Error('text-to-speech is not configured on this server');
       const voice = replyVoiceFor(ctx, tts, bookId);
       let cached = false;

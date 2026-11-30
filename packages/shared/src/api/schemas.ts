@@ -86,6 +86,8 @@ export const SessionInfoSchema = z.object({
    * `SessionInfo` fixtures keep compiling); a missing value reads as off, same as `false`.
    */
   openSignup: z.boolean().optional(),
+  /** Presentation only. Admin API routes always check the current session on the server. */
+  instanceAdmin: z.boolean().optional(),
 });
 export type SessionInfo = z.infer<typeof SessionInfoSchema>;
 

@@ -3,6 +3,7 @@ import { CAL_AGENT_HANDLE, type ChatAgentAvatar, type ChatAgentView } from '@boo
 import { type FastifyBaseLogger } from 'fastify';
 import { RateLimiter } from '../auth/ratelimit';
 import { type ChatModel } from '../cal/anthropic';
+import { calBackendConfig } from '../cal/backend';
 import { type ChatAgentConfig, type Config } from '../config';
 import { type Db } from '../db/db';
 import { ensureAgentUser } from '../repos/users';
@@ -76,11 +77,11 @@ export class ChatAgents {
   retryDelaysMs: readonly number[] = [1000, 4000];
 
   constructor(
-    db: Db,
-    config: Config,
+    private readonly db: Db,
+    private readonly config: Config,
     private readonly log: FastifyBaseLogger,
   ) {
-    if (calEnabled(config)) {
+    if (calEnabled(config) || config.CAL_ANTHROPIC_DIRECT_API_KEY) {
       const row = ensureAgentUser(db, { handle: CAL_AGENT_HANDLE, displayName: 'Cal' });
       this.agents.push({ handle: CAL_AGENT_HANDLE, displayName: row.display_name, userId: row.id, kind: 'cal', about: CAL_ABOUT, avatar: null });
     }
@@ -100,7 +101,7 @@ export class ChatAgents {
 
   /** Whether an agent can be @-mentioned in a club. Cal, when set up, is in every club, as his panel is. */
   enabledIn(agent: ChatAgent, clubId: string): boolean {
-    if (agent.kind === 'cal') return true;
+    if (agent.kind === 'cal') return calEnabled(calBackendConfig({ db: this.db, config: this.config }));
     const clubs = this.webhooks.get(agent.handle)?.clubs;
     return clubs === '*' || (clubs?.has(clubId) ?? false);
   }

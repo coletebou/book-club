@@ -1,4 +1,5 @@
 import { type FastifyInstance } from 'fastify';
+import { calBackendConfig } from '../cal/backend';
 import { type AppContext } from '../context';
 import { compressBytes, MIN_COMPRESS_BYTES, preferredEncoding } from '../lib/compress';
 import { type Block, type PrivacyPolicy, type Rich, SOURCE_URL, buildPrivacyPolicy } from '../services/privacy-policy';
@@ -97,7 +98,7 @@ export function privacyRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.get('/privacy', async (request, reply) => {
     // The same origin the share cards use: PUBLIC_ORIGIN, or the Host it came on only when that is exactly an origin.
     const origin = safeOrigin(ctx, request);
-    const html = Buffer.from(renderPrivacyPolicy(buildPrivacyPolicy(ctx.config, origin), origin), 'utf8');
+    const html = Buffer.from(renderPrivacyPolicy(buildPrivacyPolicy(calBackendConfig(ctx), origin), origin), 'utf8');
     reply.header('Content-Type', 'text/html; charset=utf-8');
     // What it says follows this server's settings, which a deploy can change: never kept stale.
     reply.header('Cache-Control', 'no-cache');

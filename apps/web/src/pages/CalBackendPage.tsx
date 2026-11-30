@@ -1,0 +1,157 @@
+import { calEffortDisabledReason, inheritedCalDirectModelDisabledReason, type CalBackendChoice, type CalBackendField, type CalBackendPatch, type CalBackendStatus, type CalBackendValue } from '@bookclub/shared';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useId, useState } from 'react';
+import { Link } from 'react-router';
+import { Field, FormError, fieldErrors } from '../components/Form';
+import { useToast } from '../components/Toasts';
+import { api } from '../lib/api';
+import { useSession } from '../lib/queries';
+
+const LABELS: Readonly<Record<string, string>> = {
+  elevenlabs: 'ElevenLabs',
+  openai: 'OpenAI',
+  'anthropic-direct': 'Anthropic direct',
+  'anthropic-gateway': 'Anthropic gateway',
+  gemini: 'Google Gemini',
+};
+
+function labelFor(value: string | boolean): string {
+  if (typeof value === 'boolean') return value ? 'On' : 'Off';
+  return LABELS[value] ?? value;
+}
+
+function effectiveLabel(value: CalBackendValue<string | boolean>): string {
+  return `Effective: ${labelFor(value.value)} (${value.source === 'env' ? 'environment' : 'stored'})`;
+}
+
+function Picker<T extends string | boolean>({ label, effective, value, options, onChange, unavailable = [] }: {
+  label: string;
+  effective: CalBackendValue<string | boolean>;
+  value: T | null | undefined;
+  options: readonly CalBackendChoice<T>[];
+  onChange: (choice: T | null) => void;
+  unavailable?: readonly string[];
+}) {
+  const id = useId();
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <select id={id} aria-describedby={`${id}-effective`} value={value == null ? '' : String(value)} onChange={(event) => {
+        const selected = options.find((option) => String(option.value) === event.target.value);
+        onChange(selected?.value ?? null);
+      }}>
+        <option value="">Use environment default</option>
+        {options.map((option) => (
+          <option key={String(option.value)} value={String(option.value)} disabled={option.disabledReason !== null}>
+            {labelFor(option.value)}{option.disabledReason && ` • ${option.disabledReason}`}
+          </option>
+        ))}
+        {unavailable.map((name) => <option key={name} value={name} disabled>{name} • Not built</option>)}
+      </select>
+      <span className="hint" id={`${id}-effective`}>{effectiveLabel(effective)}</span>
+    </div>
+  );
+}
+
+function availableWhen<T extends string | boolean>(options: readonly CalBackendChoice<T>[], reason: string | null, onlyOn = false) {
+  return options.map((option) => ({
+    ...option,
+    disabledReason: option.disabledReason ?? (!onlyOn || option.value === true ? reason : null),
+  }));
+}
+
+function CalBackendForm({ status, onSaved }: { status: CalBackendStatus; onSaved: (status: CalBackendStatus) => void }) {
+  const [edits, setEdits] = useState<CalBackendPatch>({});
+  const toast = useToast();
+  const save = useMutation({
+    mutationFn: api.updateCalBackend,
+    onSuccess: (next) => {
+      onSaved(next);
+      setEdits({});
+      toast.show('Cal backend saved.');
+    },
+  });
+  const selection = { ...status.stored, ...edits };
+  const change = <K extends CalBackendField>(key: K, choice: CalBackendPatch[K]) => setEdits((before) => ({ ...before, [key]: choice }));
+  const dirty = Object.keys(edits).some((key) => (selection[key as CalBackendField] ?? null) !== (status.stored[key as CalBackendField] ?? null));
+  const { effective, defaults, options } = status;
+  const requestedRuntime = options.runtime.find((option) => option.value === selection.runtime);
+  const directModelConflict = requestedRuntime?.value === 'anthropic-direct' && defaults.runtime.value === 'anthropic-gateway' && !selection.model
+    ? inheritedCalDirectModelDisabledReason(defaults.model.value)
+    : null;
+  const runtime = requestedRuntime?.disabledReason === null && !directModelConflict ? requestedRuntime.value : defaults.runtime.value;
+  const gateway = runtime === 'anthropic-gateway';
+  const runtimeDisabled = options.runtime.find((option) => option.value === runtime)?.disabledReason ?? null;
+  const modelRuntimeDisabled = requestedRuntime?.disabledReason === null ? null : runtimeDisabled;
+  const model = selection.model ?? defaults.model.value;
+  const efforts = availableWhen(options.effort, runtimeDisabled).map((option) => ({
+    ...option,
+    disabledReason: option.disabledReason ?? calEffortDisabledReason(model, option.value),
+  }));
+  const solConfigured = options.solFallback.some((option) => option.value && option.disabledReason === null);
+  const solOn = gateway && solConfigured && (selection.solFallback ?? defaults.solFallback.value);
+  const webUnavailable = runtimeDisabled ?? (gateway ? status.gatewayWebSearchDisabledReason : null);
+  const changingRuntimeOrSol = 'runtime' in edits || 'solFallback' in edits;
+  const runtimeConflict = ('runtime' in edits || 'model' in edits) ? directModelConflict : null;
+  const routingConflict = solConfigured && !gateway && selection.solFallback === true && changingRuntimeOrSol
+    ? 'Turn off Sol fallback to use Anthropic direct.'
+    : solOn && !webUnavailable && (selection.webSearch ?? defaults.webSearch.value) && (changingRuntimeOrSol || 'webSearch' in edits)
+      ? 'Turn off web search to use Sol fallback.' : null;
+  const conflict = runtimeConflict ?? routingConflict;
+  return (
+    <form className="card form" onSubmit={(event) => {
+      event.preventDefault();
+      if (dirty && !conflict && !save.isPending) save.mutate(edits);
+    }}>
+      <FormError error={save.error} />
+      <fieldset className="form" disabled={save.isPending}>
+        <legend>Speech</legend>
+        <Picker label="Speech to text" effective={effective.stt} value={selection.stt} options={options.stt} unavailable={status.unavailableVoiceBackends} onChange={(v) => change('stt', v)} />
+        <Picker label="Text to speech" effective={effective.tts} value={selection.tts} options={options.tts} unavailable={status.unavailableVoiceBackends} onChange={(v) => change('tts', v)} />
+        <Field label="ElevenLabs voice ID" value={selection.elevenLabsVoiceId ?? ''} disabled={status.elevenLabsVoiceDisabledReason !== null}
+          placeholder={defaults.elevenLabsVoiceId.value} maxLength={128} autoComplete="off" autoCapitalize="none" spellCheck={false}
+          onChange={(event) => change('elevenLabsVoiceId', event.target.value.trim() || null)}
+          error={fieldErrors(save.error).elevenLabsVoiceId}
+          hint={[effectiveLabel(effective.elevenLabsVoiceId), status.elevenLabsVoiceDisabledReason].filter(Boolean).join(' · ')} />
+      </fieldset>
+      <fieldset className="form" disabled={save.isPending}>
+        <legend>Model</legend>
+        <Picker label="Anthropic runtime" effective={effective.runtime} value={selection.runtime} options={options.runtime} onChange={(v) => change('runtime', v)} />
+        <Picker label="Cal model" effective={effective.model} value={selection.model} options={availableWhen(options.model, modelRuntimeDisabled)} onChange={(v) => change('model', v)} />
+        <Picker label="Effort" effective={effective.effort} value={selection.effort} options={efforts} onChange={(v) => change('effort', v)} />
+        <Picker label="Sol fallback" effective={effective.solFallback} value={selection.solFallback} options={availableWhen(options.solFallback, gateway ? runtimeDisabled : 'Requires the Anthropic gateway', true)} onChange={(v) => change('solFallback', v)} />
+        <Picker label="Web search" effective={effective.webSearch} value={selection.webSearch} options={availableWhen(options.webSearch, webUnavailable ?? (solOn ? 'Requires Sol fallback to be off' : null), true)} onChange={(v) => change('webSearch', v)} />
+      </fieldset>
+      <p className="muted small">Embedding provider: {labelFor(status.embedding.value)} (environment). Changing it requires a reindex.</p>
+      {conflict && <p className="form-error" role="alert">{conflict}</p>}
+      <button className="btn" type="submit" disabled={!dirty || !!conflict || save.isPending}>Save</button>
+    </form>
+  );
+}
+
+export default function CalBackendPage() {
+  const session = useSession();
+  const queryClient = useQueryClient();
+  const queryKey = ['admin-cal-backend', session.data?.user?.id] as const;
+  const backend = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => api.calBackend(signal),
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    networkMode: 'always',
+    gcTime: 0,
+    retry: false,
+  });
+  return (
+    <div className="stack-lg settings">
+      <Link to="/settings">Settings</Link>
+      <h1>Cal backend</h1>
+      {backend.isPending || backend.isFetching ? <p role="status">Loading Cal backend…</p> : backend.isError ? (
+        <FormError error={backend.error} />
+      ) : (
+        <CalBackendForm status={backend.data} onSaved={(next) => queryClient.setQueryData(queryKey, next)} />
+      )}
+    </div>
+  );
+}

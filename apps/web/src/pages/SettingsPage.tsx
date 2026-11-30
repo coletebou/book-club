@@ -76,6 +76,12 @@ export function SettingsPage() {
   return (
     <div className="stack-lg settings">
       <h1>Settings</h1>
+      {session.data?.instanceAdmin && (
+        <section className="card stack" aria-labelledby="admin-title">
+          <h2 id="admin-title">Admin</h2>
+          <Link className="btn" to="/admin/cal-backend">Cal backend</Link>
+        </section>
+      )}
       <Appearance />
       <ListeningSettingsCard />
       <LiveActivity />

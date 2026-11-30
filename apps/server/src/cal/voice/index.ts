@@ -30,7 +30,7 @@ function uncachedTtsProviderFor(config: Config): TtsProvider | null {
   }
 }
 
-/** One provider per server (the voice route asks on every connection), so the cache's pruning clock is shared. */
+/** One provider per resolved configuration, so its cache's pruning clock is shared across turns. */
 const ttsProviders = new WeakMap<Config, TtsProvider | null>();
 
 /** The server's text-to-speech, behind the spoken-reply cache unless CAL_TTS_CACHE_MB is 0 (D223). */
@@ -42,7 +42,8 @@ export function ttsProviderFor(config: Config): TtsProvider | null {
       ? new CachedTtsProvider(inner, path.join(config.dataDir, 'derived', 'tts-cache'), {
           maxBytes: config.CAL_TTS_CACHE_MB * 1024 * 1024,
           maxAgeMs: config.CAL_TTS_CACHE_DAYS * 86_400_000,
-          calVoiceId: config.CAL_TTS_PROVIDER === 'elevenlabs' ? config.ELEVENLABS_VOICE_ID : config.CAL_TTS_PROVIDER,
+          // D346: the disk key already includes the provider, so select its actual voice here.
+          calVoiceId: inner instanceof OpenAiTtsProvider ? inner.voice : config.CAL_TTS_PROVIDER === 'elevenlabs' ? config.ELEVENLABS_VOICE_ID : 'fake',
         })
       : inner;
   ttsProviders.set(config, provider);

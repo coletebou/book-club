@@ -375,6 +375,30 @@ embeddings, STT and TTS keep their own providers. Mantle-prefixed model ids use 
 price for the spend caps. Web search is a separate setting; a gateway route that rejects the
 web-search tool needs it off, as above. Cal's own library tools remain available.
 
+**Cal backend administration (D346).** Set `BOOKCLUB_INSTANCE_ADMIN_USER_IDS` in
+`deploy/.env` to a comma-separated list of exact account IDs. An account's ID appears in its
+authenticated `/api/session` response. An empty list grants no access. Restart through the
+normal deploy when the allowlist or credentials change. On the running application, an
+allowlisted account can open **Settings → Cal backend** to switch among configured services.
+Saved choices take effect on subsequent requests without a server restart or iOS update.
+Selecting **Use environment default** removes an override. The page shows the current
+effective values and their sources. Changes and their actor are recorded in SQLite.
+
+To offer Anthropic direct alongside an explicit gateway, set a separate public Anthropic key
+in `BOOKCLUB_CAL_ANTHROPIC_DIRECT_API_KEY`. The gateway keeps
+`BOOKCLUB_ANTHROPIC_API_KEY` and its own tenant and authentication. With the default public
+Anthropic endpoint, `BOOKCLUB_ANTHROPIC_API_KEY` is sufficient. If the dedicated key is
+configured, direct uses it after the gateway is removed as well.
+
+Set `BOOKCLUB_CAL_GATEWAY_WEB_SEARCH=true` only if a custom gateway supports the managed web
+tool. An explicit `BOOKCLUB_CAL_WEB_SEARCH=true` also declares that capability unless the
+gateway setting overrides it. [Bedrock Mantle's Messages endpoint does not support the managed
+web tool](https://platform.claude.com/docs/en/build-with-claude/claude-in-amazon-bedrock#feature-support).
+Sol is a fallback for the configured scoped gateway, with web search off. Effort pickers follow
+the [model's supported levels](https://platform.claude.com/docs/en/build-with-claude/effort#effort-levels).
+The consent screen follows the live recipient configuration. The embedding provider remains an
+environment setting that needs a reindex.
+
 Optional Mantle Sol fallback (chat and the voice brain, not embeddings/STT/TTS), on the same
 gateway origin:
 
