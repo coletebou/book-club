@@ -8325,3 +8325,14 @@ approximate seek when available (D190). The handler reads current room membershi
 **Rejected.** Applying the intermediate position to the local element makes a guest hear a
 different part of the audiobook until the next room sync. Sending every update would advance
 the shared clock through all intermediate positions during a drag.
+
+## D344. Refresh saved Cal messages after a broken text reply
+
+After a broken reply stream, the Cal panel offers a read of the open conversation through its
+existing private history route. The member can repeat the read if the answer is still being
+saved. A failed refresh keeps the current messages and the option to try again. Refreshing
+leaves any new draft intact.
+
+**Rejected.** Resending would ask Cal twice when the first question reached the server.
+Automatically deciding whether the submitted question was saved from the displayed text
+would be ambiguous if the member had asked the same thing before.
