@@ -8325,3 +8325,15 @@ approximate seek when available (D190). The handler reads current room membershi
 **Rejected.** Applying the intermediate position to the local element makes a guest hear a
 different part of the audiobook until the next room sync. Sending every update would advance
 the shared clock through all intermediate positions during a drag.
+
+## D325. Look in the audiobook's edition cache first
+
+For an audiobook track, the service worker first checks the existing cache named for its
+edition. Offline saves and playback prefetches already write the track there. The worker
+uses the full request URL. The named hit takes precedence over a duplicate in another cache,
+and a miss keeps the existing search across edition caches.
+The range response and the authenticated network fallback use the same paths as before.
+
+**Rejected.** Opening and checking every earlier edition cache before the expected one made
+warm offline seeks slower as the number of downloaded editions grew. Changing stored keys
+would require migrating saved downloads.

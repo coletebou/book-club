@@ -853,3 +853,9 @@ together; an optional Live Activity and iOS widgets.
 | ID | Requirement | Code | Verification |
 |---|---|---|---|
 | PL90 | A Media Session drag keeps the local and shared room place until release. The final seek follows room permissions | `apps/web/src/player/useMediaSession.ts` | `AudioProvider.test.tsx` (registered handler, host-only refusal, one final command in an open room, solo preview after leaving) |
+
+### Kept audiobook track lookup (D325)
+
+| Req | Behaviour | Code | Proof |
+|---|---|---|---|
+| PERF31 | Offline audiobook tracks check their edition cache first and continue to work if saved under a different key. | `apps/web/src/sw.ts`, `lib/offline.ts`, `player/AudioProvider.tsx` | `e2e/perf/offline-install.spec.ts` verifies exact Range bytes with zero and 32 earlier caches, a legacy key and a query string. A duplicate in an earlier cache verifies the named edition wins. |
