@@ -10,6 +10,8 @@ import type {
   BookSummary,
   BlockedMember,
   CalendarFeed,
+  CalBackendPatch,
+  CalBackendStatus,
   ChatAgentList,
   ChatDnd,
   MeetupQuestionList,
@@ -185,6 +187,8 @@ const patch = <T>(url: string, body: unknown) => request<T>('PATCH', url, body);
 const del = (url: string) => request<void>('DELETE', url);
 
 export const api = {
+  calBackend: (signal: AbortSignal) => request<CalBackendStatus>('POST', '/api/admin/cal-backend/status', undefined, pageUser, { signal }),
+  updateCalBackend: (edits: CalBackendPatch) => patch<CalBackendStatus>('/api/admin/cal-backend', edits),
   clubSearch: (clubId: string, query: string, signal: AbortSignal) =>
     request<ClubSearchResponse>('POST', `/api/clubs/${encodeURIComponent(clubId)}/search`, { query }, pageUser, { signal }),
   reportContent: (clubId: string, body: CreateReportBody) => post<void>(`/api/clubs/${clubId}/reports`, body),

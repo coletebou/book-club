@@ -3,6 +3,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { type Config } from '../config';
 import { type AppContext } from '../context';
 import { bookById } from '../repos/books';
+import { calBackendConfig } from './backend';
 import { type EmbeddingsProvider } from './embeddings';
 import { CalGate } from './gating';
 import { abortable } from './reply-lifetime';
@@ -86,6 +87,7 @@ export interface ChatModel {
 
 export interface ChatDeps {
   readonly ctx: AppContext;
+  readonly config?: Config;
   readonly embeddings: EmbeddingsProvider | null;
   /** Overrides the real Anthropic client (tests only); defaults to `clientFor(ctx.config).messages`. */
   readonly model?: ChatModel;
@@ -160,15 +162,16 @@ export function clientFor(config: Config): Anthropic | null {
  * (D162: a marker naming anything else is silently dropped, never trusted).
  */
 export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<ChatResult> {
-  const chatModel: ChatModel | null = deps.model ?? clientFor(deps.ctx.config)?.messages ?? null;
+  const config = deps.config ?? calBackendConfig(deps.ctx);
+  const chatModel: ChatModel | null = deps.model ?? clientFor(config)?.messages ?? null;
   if (!chatModel) throw new Error('Cal has no ANTHROPIC_API_KEY configured.');
-  let model = deps.ctx.config.CAL_MODEL;
+  let model = config.CAL_MODEL;
   let activeModel = chatModel;
   let visibleText = false;
   let usedSol = false;
   let primaryStreamStarted = false;
-  const fallback = deps.ctx.config.CAL_SOL_BASE_URL ? deps.fallbackModel ?? solModel(deps.ctx.config) : null;
-  const web = deps.ctx.config.CAL_WEB_SEARCH && (req.sources?.web ?? true);
+  const fallback = config.CAL_SOL_BASE_URL ? deps.fallbackModel ?? solModel(config) : null;
+  const web = config.CAL_WEB_SEARCH && (req.sources?.web ?? true);
   const shelf = req.sources?.shelf ?? true;
   // Nothing to search (General in the club's chat): no search tools to call for nothing.
   const library = shelf || !req.books || req.books.length > 0;
@@ -203,7 +206,7 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
       const call = async () => {
         req.checkConsent?.();
         const budget = req.maxOutputTokens === undefined
-          ? { max_tokens: 16000, thinking: { type: 'adaptive' as const }, output_config: { effort: deps.ctx.config.CAL_EFFORT } }
+          ? { max_tokens: 16000, thinking: { type: 'adaptive' as const }, output_config: { effort: config.CAL_EFFORT } }
           : { max_tokens: req.maxOutputTokens };
         const params = { model, ...budget, system, messages, tools };
         const stream = req.signal ? activeModel.stream(params, { signal: req.signal }) : activeModel.stream(params);
@@ -238,7 +241,7 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
         if (!fallback || usedSol || turn !== 0 || visibleText || primaryStreamStarted || req.signal?.aborted || !transientModelFailure(error)) throw error;
         activeModel = fallback;
         usedSol = true;
-        model = deps.ctx.config.CAL_SOL_MODEL;
+        model = config.CAL_SOL_MODEL;
         response = await call();
       }
       inputTokens += response.usage.input_tokens;
@@ -281,7 +284,7 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
           model,
           inputUnits: inputTokens,
           outputUnits: outputTokens,
-          costUsd: usedSol ? (inputTokens * deps.ctx.config.CAL_SOL_INPUT_USD_PER_MILLION! + outputTokens * deps.ctx.config.CAL_SOL_OUTPUT_USD_PER_MILLION!) / 1_000_000 : estimateChatCostUsd(model, inputTokens, outputTokens),
+          costUsd: usedSol ? (inputTokens * config.CAL_SOL_INPUT_USD_PER_MILLION! + outputTokens * config.CAL_SOL_OUTPUT_USD_PER_MILLION!) / 1_000_000 : estimateChatCostUsd(model, inputTokens, outputTokens),
         });
       } catch {
         deps.ctx.log.error('Could not record Cal model usage');

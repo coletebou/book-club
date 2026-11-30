@@ -10,6 +10,7 @@ import { type ChatAgent } from '../services/chat-agents';
 import { gateFor } from '../services/gating';
 import { runChatTurn } from './anthropic';
 import { calConsentFor, requireCalConsent, requireClubCalConsent } from './consent';
+import { calBackendConfig } from './backend';
 import { embeddingsProviderFor } from './embeddings';
 import { DeterministicFakeChatModel } from './fake-model';
 import { CAL_TEXT_TURN_DEADLINE_MS } from './reply-lifetime';
@@ -74,22 +75,23 @@ export function askCalInChat(ctx: AppContext, cal: ChatAgent, message: ChatMessa
 async function answer(ctx: AppContext, cal: ChatAgent, message: ChatMessageWithAuthor, notice: (text: string) => void): Promise<void> {
   // Deleted before he could begin: nothing to answer, nothing to say about it.
   if (chatMessageById(ctx.db, message.id)?.deleted_at !== null) return;
-  if (!calConsentFor(ctx, message.user_id).allowed) return;
+  const config = calBackendConfig(ctx);
+  if (!calConsentFor(ctx, message.user_id, config).allowed) return;
   const stopTyping = typing(ctx, cal, message);
   try {
     const book = message.book_id ? bookById(ctx.db, message.book_id) : undefined;
     const readBefore = book ? furthestRead(ctx, message.user_id, book) : 0;
     const turn = turnFor(ctx, cal, message, book, readBefore);
-    const model = ctx.agents.calModel?.() ?? (ctx.config.CAL_TEST_FAKE_MODEL ? new DeterministicFakeChatModel(ctx.config.CAL_TEST_FAKE_MODEL_DELAY_MS) : undefined);
+    const model = ctx.agents.calModel?.() ?? (config.CAL_TEST_FAKE_MODEL ? new DeterministicFakeChatModel(config.CAL_TEST_FAKE_MODEL_DELAY_MS) : undefined);
     const signal = AbortSignal.any([AbortSignal.timeout(CAL_TEXT_TURN_DEADLINE_MS), ctx.agents.shutdown]);
     const result = await runChatTurn(
-      { ctx, embeddings: embeddingsProviderFor(ctx.config), model },
+      { ctx, config, embeddings: embeddingsProviderFor(config), model },
       {
         clubId: message.club_id,
         userId: message.user_id,
         checkConsent: () => {
-          requireClubCalConsent(ctx, message.club_id, message.user_id);
-          for (const id of turn.contributors) requireCalConsent(ctx, id);
+          requireClubCalConsent(ctx, message.club_id, message.user_id, config);
+          for (const id of turn.contributors) requireCalConsent(ctx, id, config);
         },
         // A shared channel never lifts the gate (D162's standing setting is for his own panel).
         wholeSeries: false,

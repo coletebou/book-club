@@ -8436,3 +8436,39 @@ nil, and React Native ignores the argument there. The scene never unwraps the de
 **Rejected.** Unwrapping the default with `??` ended every release build the moment a car
 connected, since Swift imports the unannotated default as implicitly unwrapped. Omitting the
 host start would leave a car-first launch with no player.
+
+## D346. Instance administrators can change Cal's backend while the server is running
+
+The operator supplies exact session account IDs in `BOOKCLUB_INSTANCE_ADMIN_USER_IDS`. Club
+ownership conveys no instance authority. The session flag only controls link visibility.
+Every admin URL checks the current authenticated account. The private status read uses POST
+because installed service workers may still cache GET responses for offline reading.
+
+Migration 038 stores one SQLite override document and an append-only audit of changes, their
+effective values, the actor, and UTC time. The write and audit share a transaction. Each
+choice can return to its environment default. The API lists readiness and the names of
+missing variables. Credentials and endpoint addresses stay in the server configuration.
+
+Cal resolves a snapshot at the start of each typed or spoken turn and at each standalone
+speech request. The next turn can choose a different backend on the same connection. Each
+provider dispatch still checks the current consent against that snapshot (D272). Existing
+spend, spoiler and CarPlay limits continue to apply. The audio cache distinguishes provider,
+model, output format and the chosen voice (D223). Embeddings stay configured by the operator
+because an index must be rebuilt before changing the embedding provider.
+
+The gateway keeps its configured authentication, tenant and model ID convention. Anthropic
+direct prefers its separate credential even after the operator removes the gateway URL.
+An explicit public Anthropic URL counts as direct. A gateway-only model alias requires
+selecting a compatible model before switching to direct.
+Sol fallback requires the scoped gateway and web search off, the existing restrictions for
+the fallback transport. A custom gateway must advertise compatibility through server config
+before the admin enables managed web search. Native Bedrock Mantle endpoints always keep
+that tool off. Effort overrides follow the selected model's supported levels. An override
+whose dependency disappears stops applying until that dependency returns or the override is
+cleared. Prepared car answers and meet-up suggestions keep their existing answer budgets
+and tool limits.
+
+**Rejected.** Restarting the process for each choice slows down a routine switch. Sending a
+gateway credential to direct Anthropic crosses its configured scope. Letting members choose
+arbitrary URLs or embedding providers could send private data to another service or break
+existing search indexes.

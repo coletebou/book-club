@@ -1,6 +1,7 @@
 import { type FastifyInstance } from 'fastify';
 import { CAL_HANDS_FREE_MAX_MS, CAL_HANDS_FREE_MAX_TURNS, TurnBuffer } from '@bookclub/shared';
 import { originAllowed } from '../auth/plugin';
+import { calBackendConfig } from '../cal/backend';
 import { calConsentFor } from '../cal/consent';
 import { CAL_REPLY_PENDING, calRepliesFor } from '../cal/reply-lifetime';
 import { calBudgetSpent, conversationById, settingsFor } from '../cal/store';
@@ -8,6 +9,7 @@ import { runVoiceTurn } from '../cal/voice/pipeline';
 import { voiceRateLimiterFor } from '../cal/voice/transcription';
 import { sttProviderFor, ttsProviderFor } from '../cal/voice';
 import { type AppContext } from '../context';
+import { type Config } from '../config';
 import { requireMember } from '../auth/access';
 import { resolveSession } from '../repos/sessions';
 import { calEnabled } from '../services/chat-agents';
@@ -64,10 +66,9 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
     if (origin !== undefined && !originAllowed(ctx, request, origin)) return socket.close(4003, 'origin not allowed');
     const token = request.sessionToken;
     if (!request.user || !token) return socket.close(4001, 'sign in');
-    if (!calEnabled(ctx.config)) return socket.close(4004, 'cal is not set up on this server');
-    const stt = sttProviderFor(ctx.config);
-    const tts = ttsProviderFor(ctx.config);
-    if (!stt || !tts) return socket.close(4004, 'voice is not configured on this server');
+    const initialBackend = calBackendConfig(ctx);
+    if (!calEnabled(initialBackend)) return socket.close(4004, 'cal is not set up on this server');
+    if (!sttProviderFor(initialBackend) || !ttsProviderFor(initialBackend)) return socket.close(4004, 'voice is not configured on this server');
 
     const { clubId, conversationId } = request.query;
     if (!clubId || !conversationId) return socket.close(4000, 'clubId and conversationId are required');
@@ -95,7 +96,7 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
       socket.close(4010, 'hands-free session limit');
     };
 
-    const canSend = (): boolean => {
+    const canSend = (config?: Config): boolean => {
       if (socket.readyState !== socket.OPEN) return false;
       // A hands-free conversation can stay open across sign-out or a club removal.
       if (resolveSession(ctx.db, token, ctx.config.SESSION_DAYS)?.user.id !== userId) {
@@ -110,7 +111,7 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
         socket.close(4003, 'not a member of this club');
         return false;
       }
-      if (!calConsentFor(ctx, userId).allowed) {
+      if (!calConsentFor(ctx, userId, config).allowed) {
         abort?.abort();
         socket.close(4003, 'AI access disabled');
         return false;
@@ -121,8 +122,8 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
       }
       return true;
     };
-    const send = (data: unknown) => {
-      if (canSend()) socket.send(JSON.stringify(data));
+    const send = (data: unknown, config?: Config) => {
+      if (canSend(config)) socket.send(JSON.stringify(data));
     };
 
     const endSpeech = (controller: AbortController) => {
@@ -153,6 +154,13 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
         send({ type: 'error', message: CAL_REPLY_PENDING });
         return;
       }
+      const config = calBackendConfig(ctx);
+      const stt = sttProviderFor(config);
+      const tts = ttsProviderFor(config);
+      if (!calEnabled(config) || !stt || !tts) {
+        socket.close(4004, 'voice is not configured on this server');
+        return;
+      }
       const bounded = handsFreeDeadline !== undefined;
       if (bounded && handsFreeTurns >= CAL_HANDS_FREE_MAX_TURNS) {
         stopAtLimit();
@@ -174,10 +182,11 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
       const releaseReply = replies.track(conversationId, controller.signal);
       abort = controller;
       const sendTurn = (data: unknown) => {
-        if (!controller.signal.aborted) send(data);
+        if (!controller.signal.aborted) send(data, config);
       };
       void runVoiceTurn({
         ctx,
+        config,
         stt,
         tts,
         clubId,
@@ -189,7 +198,7 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
         handsFree: clip.handsFree,
         signal: controller.signal,
         verifyAccess: () => {
-          if (!canSend()) controller.abort();
+          if (!canSend(config)) controller.abort();
         },
         onTranscript: (text) => sendTurn({ type: 'transcript', text }),
         onTextDelta: (text) => sendTurn({ type: 'textDelta', text }),
@@ -198,7 +207,7 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
           sendTurn({ type: 'speakingStart', voice, mimeType: tts.outputMimeType });
         },
         onAudioChunk: (chunk) => {
-          if (!controller.signal.aborted && canSend()) socket.send(chunk);
+          if (!controller.signal.aborted && canSend(config)) socket.send(chunk);
         },
         onSpeakingEnd: () => endSpeech(controller),
       }).then((result) => {
