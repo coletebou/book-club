@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { CARPLAY_ROLE, CARPLAY_SCENE_DELEGATE, withCarPlayAppDelegate, withCarPlayScene, withOneWindow } from '../plugins/with-carplay';
 
@@ -45,6 +46,15 @@ describe('CarPlay in the app’s Info.plist and config (D221)', () => {
     expect(out).toContain('override func createRootViewController() -> UIViewController {\n    BookClubPhoneViewController()');
     expect(withCarPlayAppDelegate(out)).toBe(out);
     expect(() => withCarPlayAppDelegate('class AppDelegate {}')).toThrow(/SDK 58 bundleURL/);
+  });
+
+  it('never unwraps React Native’s release dev-menu default when a car starts JavaScript (D345)', () => {
+    // Release React Native returns nil from +defaultConfiguration; Swift imports it implicitly unwrapped.
+    const swift = readFileSync(new URL('../plugins/carplay/BookClubCarPlaySceneDelegate.swift', import.meta.url), 'utf8');
+    expect(swift).not.toMatch(/\?\?\s*RCTDevMenuConfiguration\.default\(\)/);
+    expect(swift).toContain('devMenuConfiguration: Self.devMenuConfiguration(factory.devMenuConfiguration)');
+    expect(swift).toContain('let fallback: RCTDevMenuConfiguration? = RCTDevMenuConfiguration.default()');
+    expect(swift).toContain('return fallback ?? RCTDevMenuConfiguration()');
   });
 
   it('fails loudly on an app that is not scene-based, rather than make a manifest up', () => {
