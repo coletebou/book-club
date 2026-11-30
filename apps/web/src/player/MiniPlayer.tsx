@@ -37,6 +37,7 @@ export const MiniPlayer = memo(function MiniPlayer({ footer = false, onPlay }: {
     void audio
       .saveNow({ waitForOutbox: false })
       .catch(() => undefined)
+      // oxlint-disable-next-line typescript/no-misused-promises -- finally() waits for the promise its callback returns; typescript-eslint exempts finally, oxlint does not (D231)
       .finally(() => navigate(listen));
   };
   if (footer) {
