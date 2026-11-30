@@ -194,7 +194,7 @@ describe('tap a car question and hear the answer', () => {
     await driven.command('voice:unavailable');
     await answer;
     expect(effects).toEqual(['pause', 'resume']);
-    expect(driven.model().nav).toMatchObject({ to: 'voice', voice: { state: 'thinking' } });
+    expect(driven.model().nav?.to).toBe('dismiss');
   });
 
   it.each([

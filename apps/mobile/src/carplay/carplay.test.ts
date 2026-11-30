@@ -438,6 +438,8 @@ describe('a tap in the car (D221)', () => {
     const { driver, nav, native } = setup();
     driver.voiceMessage('Listening place has not synced');
     driver.dismiss();
+    await driver.command('continue');
+    expect(nav()?.to).toBe('nowPlaying');
     const dismissCount = native.setCarPlayModel.mock.calls.length;
     await driver.command('voice:shown');
     expect(nav()?.to).toBe('dismiss');
