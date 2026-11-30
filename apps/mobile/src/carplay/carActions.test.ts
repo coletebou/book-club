@@ -18,7 +18,7 @@ function file() {
   };
 }
 
-function controls(reactions: ReactionOutbox, sheets = true) {
+function controls(reactions: ReactionOutbox, sheets = true, now = () => 60_000) {
   const engine = {
     hasAudiobookSource: vi.fn(() => true),
     livePlace: vi.fn(() => ({ userId: ENTRY.userId, bookId: ENTRY.bookId, editionId: ENTRY.editionId, locator: ENTRY.locator, trackUrl: `${URL}/media/editions/edition-a/tracks/2`, playing: true })),
@@ -37,7 +37,7 @@ function controls(reactions: ReactionOutbox, sheets = true) {
   const driver = new CarPlayDriver({
     native: { setCarPlayModel: vi.fn(), widgetSnapshot: () => null },
     queues, engine, serverPlace: async () => null,
-    onControl: (id, car) => carControl(id, car, { engine, reactions, cal, sheets, newId: () => ENTRY.clientId, now: () => 60_000 }),
+    onControl: (id, car) => carControl(id, car, { engine, reactions, cal, sheets, newId: () => ENTRY.clientId, now }),
   });
   driver.setControls(CAR_CONTROLS);
   return { engine, driver, cal };
@@ -139,7 +139,7 @@ describe('Now Playing from the car', () => {
     await vi.waitFor(() => expect(disk.write).toHaveBeenCalledOnce());
     await driver.command('control:sleep');
     const sleep = driver.model().nav;
-    expect(sleep).toMatchObject({ to: 'message', message: 'Sleep timer set for 30 minutes' });
+    expect(sleep).toMatchObject({ to: 'message', message: 'Playback stops in 30 minutes' });
     finish();
     await saved;
     expect(driver.model().nav).toEqual(sleep);
@@ -171,11 +171,46 @@ describe('Now Playing from the car', () => {
     expect(engine.setRate).toHaveBeenLastCalledWith(1, 'car');
     await driver.command('control:sleep');
     const nav = driver.model().nav;
-    expect(nav?.to === 'sheet' && nav.actions.map(({ title }) => title)).toEqual(['15 minutes', '30 minutes', '45 minutes', '60 minutes', 'Off', 'Cancel']);
+    expect(nav).toMatchObject({ to: 'sheet', message: 'Sleep timer' });
+    expect(nav?.to === 'sheet' && nav.actions).toEqual([
+      { id: 'sleep:off', title: 'Turn off sleep timer' },
+      { id: 'sleep:15', title: '15 minutes' }, { id: 'sleep:30', title: '30 minutes' },
+      { id: 'sleep:45', title: '45 minutes' }, { id: 'sleep:60', title: '60 minutes' },
+      { id: 'cancel', title: 'Cancel' },
+    ]);
     await driver.command('control:sleep:30');
     expect(engine.setSleepTimer).toHaveBeenLastCalledWith(1_860_000);
+    expect(driver.model().nav).toMatchObject({ to: 'message', message: 'Playback stops in 30 minutes' });
     await driver.command('control:sleep:off');
     expect(engine.setSleepTimer).toHaveBeenLastCalledWith(null);
+    expect(driver.model().nav).toMatchObject({ to: 'message', message: 'Sleep timer off' });
+  });
+
+  it('updates the minutes left whenever the driver reopens Sleep', async () => {
+    const outbox = new ReactionOutbox({ serverUrl: URL, file: file(), fetch: vi.fn() });
+    let now = 60_000;
+    const { driver, engine } = controls(outbox, true, () => now);
+    const at = now + 22 * 60_000 + 10_000;
+    engine.sleepTimer.mockReturnValue({ at, trackEnd: false });
+    await driver.command('control:sleep');
+    expect(driver.model().nav).toMatchObject({ to: 'sheet', message: 'Sleep timer: 23 min left' });
+
+    now += 5 * 60_000;
+    await driver.command('control:sleep');
+    expect(driver.model().nav).toMatchObject({ to: 'sheet', message: 'Sleep timer: 18 min left' });
+    now = at;
+    await driver.command('control:sleep');
+    expect(driver.model().nav).toMatchObject({ to: 'sheet', message: 'Sleep timer' });
+  });
+
+  it('shows a chapter-end timer and leaves it unchanged on Cancel', async () => {
+    const outbox = new ReactionOutbox({ serverUrl: URL, file: file(), fetch: vi.fn() });
+    const { driver, engine } = controls(outbox);
+    engine.sleepTimer.mockReturnValue({ at: null, trackEnd: true });
+    await driver.command('control:sleep');
+    expect(driver.model().nav).toMatchObject({ to: 'sheet', message: 'Sleep timer: until end of chapter' });
+    await driver.command('control:cancel');
+    expect(engine.setSleepTimer).not.toHaveBeenCalled();
   });
 
   it('keeps speed and sleep inactive when there is no audiobook source', async () => {

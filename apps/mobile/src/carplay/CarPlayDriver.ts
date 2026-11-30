@@ -78,6 +78,7 @@ export interface CarPlayDriverDeps {
  * CarPlay's Up Next button opening the book's chapters.
  */
 export const DEFAULT_CAR_CONTROLS: CarControls = { buttons: [], upNext: 'Chapters' };
+const MESSAGE_MS = 3_000;
 
 /** A step of the car's navigation without its `seq`, which the driver numbers. */
 type Step = CarNav extends infer N ? (N extends CarNav ? Omit<N, 'seq'> : never) : never;
@@ -86,7 +87,9 @@ export class CarPlayDriver {
   private nowPlaying: CarNowPlaying | null = null;
   private chaptersOf: string | null = null;
   private nav: CarPlayModel['nav'] = null;
+  private modal: Step['to'] | null = null;
   private controls: CarControls | null = DEFAULT_CAR_CONTROLS;
+  private messageTimer: ReturnType<typeof setTimeout> | null = null;
   private sheetFallback: string | null = null;
   private signedOut = false;
   private seq = 0;
@@ -153,9 +156,21 @@ export class CarPlayDriver {
     this.step(to === 'message' ? { to, ...(message ? { message } : {}) } : { to });
   }
 
-  private step(nav: Step): void {
+  private step(nav: Step, transient = nav.to === 'message'): void {
+    // Now Playing and Chapters navigate under a presented modal (D232).
+    if (nav.to !== 'nowPlaying' && nav.to !== 'chapters') {
+      this.modal = nav.to;
+      if (this.messageTimer !== null) clearTimeout(this.messageTimer);
+      this.messageTimer = null;
+    }
     if (nav.to !== 'sheet') this.sheetFallback = null;
     this.nav = { seq: ++this.seq, ...nav } as CarNav;
+    if (transient) {
+      const timer = setTimeout(() => {
+        if (this.messageTimer === timer) this.dismiss();
+      }, MESSAGE_MS);
+      this.messageTimer = timer;
+    }
     this.refresh();
   }
 
@@ -197,6 +212,11 @@ export class CarPlayDriver {
     this.step({ to: 'voice', voice });
   }
 
+  /** Show a final Cal status without requiring an OK tap. */
+  voiceMessage(title: string): void {
+    this.step({ to: 'voice', voice: { state: 'final', states: [{ id: 'final', title, symbol: 'exclamationmark.triangle' }] } }, true);
+  }
+
   /** Takes down the sheet, message or voice screen that is up, if one is. */
   dismiss(): void {
     this.step({ to: 'dismiss' });
@@ -218,6 +238,7 @@ export class CarPlayDriver {
       // A tap still being answered (its place being asked of the server) must not start playing now.
       this.cancelPending();
       this.sheetFallback = null;
+      if (this.messageTimer !== null) this.dismiss();
       this.deps.engine.carDisconnected();
       return;
     }
@@ -233,7 +254,14 @@ export class CarPlayDriver {
       this.sheetFallback = null;
       return this.deps.onControl?.(cmd.id, this);
     }
-    if (cmd.kind === 'voice') return this.deps.onVoice?.(cmd.event, this);
+    if (cmd.kind === 'voice') {
+      // CarPlay presents asynchronously. Close a voice screen that finished appearing
+      // after the dismissal, as long as no other navigation has replaced it.
+      if ((cmd.event === 'shown' && this.modal === 'dismiss') || (cmd.event === 'unavailable' && this.modal === 'voice')) {
+        this.dismiss();
+      }
+      return this.deps.onVoice?.(cmd.event, this);
+    }
     if (cmd.kind === 'sheet') {
       const fallback = this.sheetFallback;
       this.sheetFallback = null;

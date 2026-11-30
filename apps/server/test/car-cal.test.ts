@@ -107,6 +107,25 @@ describe('Cal’s spoken answers for CarPlay', () => {
     expect(Buffer.from(answer.audioBase64, 'base64').toString()).toContain('voice:cal');
   });
 
+  it('accepts a Cal retry only while the observed progress is still current', async () => {
+    const member = await reader();
+    const progress = `/api/books/${bookId}/progress`;
+    const firstAt = Date.now() - 100;
+    const first = { editionId, locator: at(0.55), readSpans: [], at: firstAt };
+    const retry = (ifPlaceAt: number | null, at: number) => member.put(`${progress}/cal-retry`, { ...first, ifPlaceAt, at });
+    await member.json(retry(null, firstAt), 200);
+    await member.json(retry(firstAt, firstAt + 1), 200);
+
+    const later = { ...first, locator: at(0.70), at: firstAt + 2 };
+    await member.json(member.put(progress, later), 200);
+    for (const observed of [null, firstAt + 1]) {
+      const { error } = await member.json<{ error: { code: string } }>(retry(observed, firstAt + 3), 409);
+      expect(error.code).toBe('place_unavailable');
+    }
+    const { mine } = await member.json<{ mine: unknown }>(member.get(progress), 200);
+    expect(mine).toMatchObject({ locator: later.locator, at: later.at });
+  });
+
   it('uses the comment gate for the club’s notes and leaves hidden text out of the answer', async () => {
     for (const [position, text] of [[0.11, 'The scarf was blue.'], [0.25, 'The copper key was a decoy.']] as const) {
       await owner.json(owner.post(`/api/books/${bookId}/comments`, { editionId, locator: at(position), text, aboutHere: true }), 201);

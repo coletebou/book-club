@@ -160,6 +160,21 @@ describe('confirming progress before a car question', () => {
     expect(bodies()).toEqual([expect.objectContaining({ locator: at(0, 40_000), readSpans: [{ from: at(0, 0), to: at(0, 5_000) }] })]);
   });
 
+  it('guards a Cal retry without keeping a remote locator as the local listening place', async () => {
+    background = false;
+    const local = at(0, 40_000);
+    const remote = at(0, 40_500);
+    const signal = new AbortController().signal;
+    keeper.observe(local, true, 1);
+    await expect(keeper.flush(target, local, 1, signal)).resolves.toBe(true);
+    fetch.mockResolvedValueOnce({ ok: false, status: 409 });
+
+    await expect(keeper.flush(target, remote, 1, signal, 999_990)).resolves.toBe(false);
+    expect(fetch.mock.calls[1]?.[0]).toBe('https://books.example/api/books/b1/progress/cal-retry');
+    expect(bodies()[1]).toMatchObject({ locator: remote, ifPlaceAt: 999_990 });
+    expect(keeper.kept()?.locator).toEqual(local);
+  });
+
   it('cancels a flush immediately without aborting an earlier background save', async () => {
     let finish!: () => void;
     fetch.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve({ ok: true, status: 200 }); }));
