@@ -34,8 +34,19 @@ class BookClubCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDeleg
     factory.rootViewFactory.initializeReactHost(
       launchOptions: nil,
       bundleConfiguration: factory.bundleConfiguration,
-      devMenuConfiguration: factory.devMenuConfiguration ?? RCTDevMenuConfiguration.default()
+      devMenuConfiguration: Self.devMenuConfiguration(factory.devMenuConfiguration)
     )
+  }
+
+  /**
+   * D345: a release build has no dev menu, so React Native's `defaultConfiguration` returns nil there,
+   * and its unannotated header gives Swift an implicitly unwrapped value: unwrapping it ended the app
+   * each time a car connected. Release React Native ignores this argument, so an empty one stands in.
+   */
+  static func devMenuConfiguration(_ configured: RCTDevMenuConfiguration?) -> RCTDevMenuConfiguration {
+    if let configured { return configured }
+    let fallback: RCTDevMenuConfiguration? = RCTDevMenuConfiguration.default()
+    return fallback ?? RCTDevMenuConfiguration()
   }
 }
 

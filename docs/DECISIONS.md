@@ -8340,6 +8340,7 @@ The range response and the authenticated network fallback use the same paths as 
 **Rejected.** Opening and checking every earlier edition cache before the expected one made
 warm offline seeks slower as the number of downloaded editions grew. Changing stored keys
 would require migrating saved downloads.
+
 ## D344. Refresh saved Cal messages after a broken text reply
 
 After a broken reply stream, the Cal panel offers a read of the open conversation through its
@@ -8418,3 +8419,13 @@ peak to about 930 MB in a trial. `oxlint` and `oxlint-tsgolint` are bumped toget
 rules use TypeScript 7's checker, the same as `tsrs` (D230).
 
 **Ships via.** CI and tooling only. Code changes are comments and one test's type assertion.
+
+## D345. Never unwrap React Native's dev-menu default when a car starts JavaScript
+
+When a car connects, the CarPlay scene passes the factory's dev-menu configuration, then React
+Native's default, then an empty configuration. A release build has no dev menu: its default is
+nil, and React Native ignores the argument there. The scene never unwraps the default.
+
+**Rejected.** Unwrapping the default with `??` ended every release build the moment a car
+connected, since Swift imports the unannotated default as implicitly unwrapped. Omitting the
+host start would leave a car-first launch with no player.
