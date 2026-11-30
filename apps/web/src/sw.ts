@@ -91,6 +91,13 @@ function offlineJson(message: string): Response {
 
 async function fromEditionCaches(request: Request): Promise<Response | undefined> {
   const names = (await caches.keys()).filter((n) => n.startsWith(EDITION_CACHE_PREFIX));
+  // D325. Downloaded audio tracks use their edition's own cache.
+  const edition = /^\/media\/editions\/([A-Za-z0-9_-]+)\/tracks\/\d+$/.exec(new URL(request.url).pathname)?.[1];
+  const audioCache = edition ? `${EDITION_CACHE_PREFIX}${edition}` : undefined;
+  if (audioCache && names.includes(audioCache)) {
+    const direct = await caches.match(request.url, { cacheName: audioCache, ignoreVary: true });
+    if (direct) return direct;
+  }
   for (const name of names) {
     const cache = await caches.open(name);
     const hit = await cache.match(request.url, { ignoreVary: true });
