@@ -126,6 +126,33 @@ describe('Cal’s spoken answers for CarPlay', () => {
     expect(mine).toMatchObject({ locator: later.locator, at: later.at });
   });
 
+  it('requires an authenticated member and a progress precondition for a Cal retry', async () => {
+    const route = `/api/books/${bookId}/progress/cal-retry`;
+    const body = { editionId, locator: at(0.55), readSpans: [], at: Date.now() };
+    expect((await app.client().put(route, { ...body, ifPlaceAt: null })).statusCode).toBe(401);
+    const out = await outsider(app, owner, 'Retry Outsider');
+    expect((await out.put(route, { ...body, ifPlaceAt: null })).statusCode).toBe(404);
+    const member = await reader();
+    expect((await member.put(route, body)).statusCode).toBe(400);
+  });
+
+  it('refuses a guarded retry whose timestamp cannot replace the saved place', async () => {
+    const member = await reader();
+    const progress = `/api/books/${bookId}/progress`;
+    const first = { editionId, locator: at(0.55), readSpans: [], at: Date.now() };
+    await member.json(member.put(progress, first), 200);
+    for (const proposedAt of [first.at, first.at - 1]) {
+      const refused = await member.put(`${progress}/cal-retry`, {
+        ...first, locator: at(0.70), readSpans: [{ from: at(0.60), to: at(0.70) }],
+        at: proposedAt, ifPlaceAt: first.at,
+      });
+      expect(refused.statusCode, refused.body).toBe(409);
+      expect(refused.json()).toMatchObject({ error: { code: 'place_unavailable' } });
+    }
+    const { mine } = await member.json<{ mine: unknown }>(member.get(progress), 200);
+    expect(mine).toMatchObject({ locator: first.locator, at: first.at, readRanges: [] });
+  });
+
   it('uses the comment gate for the club’s notes and leaves hidden text out of the answer', async () => {
     for (const [position, text] of [[0.11, 'The scarf was blue.'], [0.25, 'The copper key was a decoy.']] as const) {
       await owner.json(owner.post(`/api/books/${bookId}/comments`, { editionId, locator: at(position), text, aboutHere: true }), 201);
@@ -228,12 +255,16 @@ describe('Cal’s spoken answers for CarPlay', () => {
     }
   });
 
-  it('charges stale places against a smaller car allowance without closing the remaining shared slots', async () => {
+  it('keeps stale places out of both allowances and still enforces the smaller car allowance', async () => {
     const member = await reader();
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 7; i++) {
       const stale = await ask(member);
       expect(stale.statusCode).toBe(409);
       expect(stale.json()).toMatchObject({ error: { code: 'place_unavailable' } });
+    }
+    await savedProgress(member);
+    for (let i = 0; i < 4; i++) {
+      expect((await ask(member)).statusCode).toBe(200);
     }
     expect((await ask(member)).statusCode).toBe(429);
     const thread = await member.json<{ id: string }>(member.post(`/api/clubs/${club.id}/cal/conversations`, { bookId }), 201);

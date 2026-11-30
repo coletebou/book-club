@@ -87,7 +87,7 @@ export class CarPlayDriver {
   private nowPlaying: CarNowPlaying | null = null;
   private chaptersOf: string | null = null;
   private nav: CarPlayModel['nav'] = null;
-  private modal: Step['to'] | null = null;
+  private modal: Step | null = null;
   private controls: CarControls | null = DEFAULT_CAR_CONTROLS;
   private messageTimer: ReturnType<typeof setTimeout> | null = null;
   private sheetFallback: string | null = null;
@@ -159,7 +159,7 @@ export class CarPlayDriver {
   private step(nav: Step, transient = nav.to === 'message'): void {
     // Now Playing and Chapters navigate under a presented modal (D232).
     if (nav.to !== 'nowPlaying' && nav.to !== 'chapters') {
-      this.modal = nav.to;
+      this.modal = nav;
       if (this.messageTimer !== null) clearTimeout(this.messageTimer);
       this.messageTimer = null;
     }
@@ -257,8 +257,13 @@ export class CarPlayDriver {
     if (cmd.kind === 'voice') {
       // CarPlay presents asynchronously. Close a voice screen that finished appearing
       // after the dismissal, as long as no other navigation has replaced it.
-      if ((cmd.event === 'shown' && this.modal === 'dismiss') || (cmd.event === 'unavailable' && this.modal === 'voice')) {
+      if (cmd.event === 'shown' && this.modal?.to === 'dismiss') {
         this.dismiss();
+      } else if (cmd.event === 'unavailable' && this.modal?.to === 'voice') {
+        const { state, states } = this.modal.voice;
+        const title = state === 'final' ? states[0]?.title : undefined;
+        if (title) this.message(title);
+        else this.dismiss();
       }
       return this.deps.onVoice?.(cmd.event, this);
     }

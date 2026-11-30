@@ -6691,20 +6691,19 @@ While the voice screen is available it shows preparation, speaking and Cancel. W
 the answer still plays and Ask Cal cancels an active request. Without action sheets, Ask Cal starts
 a recap directly, React saves a heart, and Sleep toggles a 30-minute timer. With a sheet, Sleep
 shows the active deadline or chapter-end setting and puts Turn off first. Car messages close after
-three seconds if they are still showing. A Cal failure uses the final voice state when available;
-it never asks the driver to confirm an alert.
+three seconds if they are still showing. A Cal failure uses the final voice state when available.
+On an older system it uses the same three-second message.
 
 Pause narration and await a successful progress save before asking the server. The request names the
 saved position and account. The server checks membership and compares the request to the saved place.
 If the server reports `place_unavailable`, read the saved position. Retry from that exact place
 when it is on the same edition and track within one second of the tap in either direction. If
-the conflict persists, confirm one more save at the retry position, or at the original position
-if the lookup confirmed there is no saved progress. A dedicated progress retry checks the
-observed timestamp or absence in the same transaction as the write, so it cannot replace a save
-that landed after the lookup. An older server can refuse the new route without taking the write.
-Retry a successful save once within the same transport deadline. Leave a distant or unverified
-place alone. The server still requires the exact saved locator and applies the listening gate to
-every passage.
+the conflict persists, read the saved position one more time and apply the same bound. The car
+only attempts a guarded write if the lookup confirmed that there is no saved progress. The retry
+route checks the observed absence or timestamp and requires a newer write in the same transaction.
+A failed guarded write leaves the normal save schedule intact. An older server can refuse the
+retry route without taking the write. Retry a successful write within the same transport deadline.
+The server still requires the exact saved locator and applies the listening gate to every passage.
 For book questions, it reads the transcript at its original audio timestamps. The recent passages
 must be covered by the listener's recorded audiobook ranges and pass the existing Cal gate on the
 current alignment. Search index timestamps can still reflect the previous alignment. Uncertain
@@ -6724,7 +6723,7 @@ or failure, using its usage snapshot or an estimate when the provider omits it. 
 shares text-to-speech, cost logs and monthly caps with the other Cal routes. Text, WebSocket voice
 and prepared car questions share the same per-person allowance, replacing D168's separate text
 and voice limits. A member can use at most four of those slots per minute for car questions.
-Count a stale place against both allowances before looking up its passages.
+Count the attempt against both allowances once the saved place matches, before loading any passages.
 
 The car asks for the audio alone. Servers also keep the original answer field for installed
 updates that never requested audio-only delivery. The same availability check serves the

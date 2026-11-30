@@ -175,6 +175,61 @@ describe('confirming progress before a car question', () => {
     expect(keeper.kept()?.locator).toEqual(local);
   });
 
+  it('lets a queued save finish before a guarded retry that fails', async () => {
+    let first!: () => void;
+    fetch
+      .mockImplementationOnce(() => new Promise((resolve) => { first = () => resolve({ ok: true, status: 200 }); }))
+      .mockResolvedValueOnce({ ok: true, status: 200 })
+      .mockResolvedValueOnce({ ok: false, status: 409 });
+    keeper.backgrounded();
+    play(0, 0, 31);
+    keeper.observe(at(0, 31_000), false, 1);
+    const pending = keeper.flush(target, at(0, 31_000), 1, new AbortController().signal, null);
+    first();
+
+    await expect(pending).resolves.toBe(false);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      'https://books.example/api/books/b1/progress',
+      'https://books.example/api/books/b1/progress',
+      'https://books.example/api/books/b1/progress/cal-retry',
+    ]);
+    expect(bodies().map((body) => body.locator)).toEqual([at(0, 30_000), at(0, 31_000), at(0, 31_000)]);
+  });
+
+  it('keeps the normal save deadline after a guarded retry fails', async () => {
+    keeper.backgrounded();
+    keeper.observe(at(0, 0), true, 1);
+    now += BACKGROUND_SAVE_MS - 1;
+    fetch.mockResolvedValueOnce({ ok: false, status: 409 });
+    await expect(keeper.flush(target, at(0, 0), 1, new AbortController().signal, null)).resolves.toBe(false);
+
+    now++;
+    keeper.observe(at(0, BACKGROUND_SAVE_MS), true, 1);
+    await tick();
+    expect(fetch.mock.calls[1]?.[0]).toBe('https://books.example/api/books/b1/progress');
+    expect(bodies()[1]?.locator).toEqual(at(0, BACKGROUND_SAVE_MS));
+  });
+
+  it('keeps a later background save deadline when a guarded retry succeeds', async () => {
+    let finish!: () => void;
+    fetch.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve({ ok: true, status: 200 }); }));
+    keeper.backgrounded();
+    keeper.observe(at(0, 0), true, 1);
+    const pending = keeper.flush(target, at(0, 0), 1, new AbortController().signal, null);
+    now += 5_000;
+    keeper.backgrounded();
+    finish();
+    await expect(pending).resolves.toBe(true);
+
+    now += BACKGROUND_SAVE_MS - 5_000;
+    keeper.observe(at(0, BACKGROUND_SAVE_MS), true, 1);
+    expect(fetch).toHaveBeenCalledOnce();
+    now += 5_000;
+    keeper.observe(at(0, BACKGROUND_SAVE_MS + 5_000), true, 1);
+    await tick();
+    expect(fetch.mock.calls[1]?.[0]).toBe('https://books.example/api/books/b1/progress');
+  });
+
   it('cancels a flush immediately without aborting an earlier background save', async () => {
     let finish!: () => void;
     fetch.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve({ ok: true, status: 200 }); }));

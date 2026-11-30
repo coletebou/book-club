@@ -67,10 +67,10 @@ export function carCalRoutes(app: FastifyInstance, ctx: AppContext): void {
     if (spent) throw new HttpError(402, 'spend_cap', 'Cal has reached the monthly budget.');
     const now = Date.now();
     if (carLimiter.blocked(user.id, now) || limiter.blocked(user.id, now)) throw tooMany('Cal is busy. Try again shortly.');
-    carLimiter.record(user.id, now);
-    limiter.record(user.id, now);
     const source = sourceForCarQuestion(ctx, book, user.id, input);
     if (source.kind === 'place-unavailable') throw conflict('Listening place has not synced.', 'place_unavailable');
+    carLimiter.record(user.id, now);
+    limiter.record(user.id, now);
     const needsTranscript = input.question !== 'club';
     if (needsTranscript && readingTranscript) throw new HttpError(503, 'source_busy', 'Cal is busy. Try again shortly.');
 
