@@ -1,6 +1,6 @@
 import { type CalBackendStatus } from '@bookclub/shared';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as apiModule from '../lib/api';
@@ -42,6 +42,7 @@ function openPage(status: CalBackendStatus) {
   vi.mocked(apiModule.api.calBackend).mockResolvedValue(status);
   const queryClient = new QueryClient();
   render(<QueryClientProvider client={queryClient}><MemoryRouter><CalBackendPage /></MemoryRouter></QueryClientProvider>);
+  return queryClient;
 }
 
 it('explains unavailable credentials and unbuilt providers and shows configured choices and sources', async () => {
@@ -88,4 +89,75 @@ it('lets the admin choose a public model when the requested direct runtime is th
   expect(within(model).getByRole('option', { name: 'claude-opus-5-5' }).hasAttribute('disabled')).toBe(false);
   fireEvent.change(model, { target: { value: 'claude-opus-5-5' } });
   expect(save.hasAttribute('disabled')).toBe(false);
+});
+
+it('keeps unsaved settings during a background read and keeps the confirmed save when that read finishes', async () => {
+  const queryClient = openPage(fixture);
+  const source = await screen.findByRole('combobox', { name: 'Text to speech' });
+  fireEvent.change(source, { target: { value: 'elevenlabs' } });
+  const save = screen.getByRole('button', { name: 'Save' });
+  expect(save.hasAttribute('disabled')).toBe(false);
+  let finishRead!: (value: CalBackendStatus) => void;
+  const oldStatus = new Promise<CalBackendStatus>((resolve) => { finishRead = resolve; });
+  let started!: () => void;
+  const startedRead = new Promise<void>((resolve) => { started = resolve; });
+  vi.mocked(apiModule.api.calBackend).mockImplementationOnce(() => {
+    started();
+    return oldStatus;
+  });
+  const updated: CalBackendStatus = {
+    ...fixture,
+    stored: { ...fixture.stored, tts: 'elevenlabs' },
+    effective: { ...fixture.effective, tts: { value: 'elevenlabs', source: 'stored' } },
+  };
+  vi.mocked(apiModule.api.updateCalBackend).mockResolvedValueOnce(updated);
+  let refresh!: Promise<void>;
+  await act(async () => {
+    refresh = queryClient.refetchQueries({ type: 'all' });
+    await startedRead;
+  });
+  try {
+    expect(screen.getByRole('combobox', { name: 'Text to speech' })).toBe(source);
+    expect(save.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() => {
+      expect(vi.mocked(apiModule.api.updateCalBackend).mock.calls.at(-1)?.[0]).toEqual({ tts: 'elevenlabs' });
+      expect(screen.getAllByText('Effective: ElevenLabs (stored)')).toHaveLength(2);
+    });
+  } finally {
+    await act(async () => {
+      finishRead(fixture);
+      await refresh;
+    });
+  }
+  expect(screen.getAllByText('Effective: ElevenLabs (stored)')).toHaveLength(2);
+});
+
+it('keeps edits after a transient read failure and hides settings when access is denied', async () => {
+  const queryClient = openPage(fixture);
+  const source = await screen.findByRole('combobox', { name: 'Text to speech' });
+  fireEvent.change(source, { target: { value: 'elevenlabs' } });
+
+  vi.mocked(apiModule.api.calBackend).mockRejectedValueOnce(new apiModule.ApiError(503, 'unavailable', 'Cal backend temporarily unavailable.'));
+  await act(() => queryClient.refetchQueries({ type: 'all' }));
+  expect((await screen.findByRole('alert')).textContent).toBe('Cal backend temporarily unavailable.');
+  expect(screen.getByRole('combobox', { name: 'Text to speech' })).toBe(source);
+  expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(false);
+
+  vi.mocked(apiModule.api.calBackend).mockRejectedValueOnce(new apiModule.ApiError(403, 'forbidden', 'Instance administrator access is required.'));
+  await act(() => queryClient.refetchQueries({ type: 'all' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Save' })).toBeNull());
+  expect(screen.getByRole('alert').textContent).toBe('Instance administrator access is required.');
+
+  vi.mocked(apiModule.api.calBackend).mockRejectedValueOnce(new apiModule.ApiError(503, 'unavailable', 'Cal backend temporarily unavailable.'));
+  await act(async () => {
+    await queryClient.refetchQueries({ type: 'all' });
+    // Let Query notify its observers before checking which status is visible.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+  expect(screen.getByRole('alert').textContent).toBe('Instance administrator access is required.');
+
+  await act(() => queryClient.refetchQueries({ type: 'all' }));
+  expect(await screen.findByRole('button', { name: 'Save' })).toBeTruthy();
 });

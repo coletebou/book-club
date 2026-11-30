@@ -4,8 +4,10 @@ import { useId, useState } from 'react';
 import { Link } from 'react-router';
 import { Field, FormError, fieldErrors } from '../components/Form';
 import { useToast } from '../components/Toasts';
-import { api } from '../lib/api';
+import { ApiError, api } from '../lib/api';
 import { useSession } from '../lib/queries';
+
+type CalBackendRead = { settings: CalBackendStatus } | { denied: ApiError };
 
 const LABELS: Readonly<Record<string, string>> = {
   elevenlabs: 'ElevenLabs',
@@ -60,13 +62,13 @@ function availableWhen<T extends string | boolean>(options: readonly CalBackendC
   }));
 }
 
-function CalBackendForm({ status, onSaved }: { status: CalBackendStatus; onSaved: (status: CalBackendStatus) => void }) {
+function CalBackendForm({ status, onSaved }: { status: CalBackendStatus; onSaved: (status: CalBackendStatus) => Promise<void> }) {
   const [edits, setEdits] = useState<CalBackendPatch>({});
   const toast = useToast();
   const save = useMutation({
     mutationFn: api.updateCalBackend,
-    onSuccess: (next) => {
-      onSaved(next);
+    onSuccess: async (next) => {
+      await onSaved(next);
       setEdits({});
       toast.show('Cal backend saved.');
     },
@@ -135,7 +137,17 @@ export default function CalBackendPage() {
   const queryKey = ['admin-cal-backend', session.data?.user?.id] as const;
   const backend = useQuery({
     queryKey,
-    queryFn: ({ signal }) => api.calBackend(signal),
+    queryFn: async ({ signal }): Promise<CalBackendRead> => {
+      try {
+        return { settings: await api.calBackend(signal) };
+      } catch (error) {
+        if (error instanceof ApiError && (error.status === 401 || error.status === 403 || error.code === 'session_changed')) {
+          // Replace the last authorized settings so a later network error cannot reveal them.
+          return { denied: error };
+        }
+        throw error;
+      }
+    },
     refetchOnMount: 'always',
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -143,14 +155,23 @@ export default function CalBackendPage() {
     gcTime: 0,
     retry: false,
   });
+  const applySaved = async (next: CalBackendStatus) => {
+    // A status request started before the save can still contain the old overrides.
+    await queryClient.cancelQueries({ queryKey, exact: true });
+    queryClient.setQueryData(queryKey, (read: CalBackendRead | undefined): CalBackendRead | undefined =>
+      read && 'settings' in read ? { settings: next } : read);
+  };
   return (
     <div className="stack-lg settings">
       <Link to="/settings">Settings</Link>
       <h1>Cal backend</h1>
-      {backend.isPending || backend.isFetching ? <p role="status">Loading Cal backend…</p> : backend.isError ? (
-        <FormError error={backend.error} />
+      {backend.isPending || !backend.isFetchedAfterMount ? <p role="status">Loading Cal backend…</p> : !backend.data || 'denied' in backend.data ? (
+        <FormError error={backend.data?.denied ?? backend.error} />
       ) : (
-        <CalBackendForm status={backend.data} onSaved={(next) => queryClient.setQueryData(queryKey, next)} />
+        <>
+          <FormError error={backend.error} />
+          <CalBackendForm status={backend.data.settings} onSaved={applySaved} />
+        </>
       )}
     </div>
   );
