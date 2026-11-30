@@ -787,7 +787,10 @@ export function AudioProvider({ children }: { children: ReactNode }) {
         heardFrom.current = null;
         loadTrack(index, seconds, false);
       },
-      async saveNow({ confirm, waitForOutbox = true } = {}) {
+      async saveNow({
+        confirm,
+        waitForOutbox = true,
+      }: { confirm?: boolean; waitForOutbox?: boolean } = {}) {
         await report({ confirm });
         if (!confirm && waitForOutbox) await flushOutbox();
       },
