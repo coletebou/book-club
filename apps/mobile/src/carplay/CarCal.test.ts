@@ -110,21 +110,23 @@ describe('tap a car question and hear the answer', () => {
     expect(driven.model().nav).toMatchObject({ to: 'voice', voice: { states: [{ title: 'Listening place has not synced' }] } });
   });
 
-  it('re-flushes the eligible saved place once after a second conflict', async () => {
+  it('re-reads the saved place once when it moves between the lookup and the retry', async () => {
     const { driven, engine, request, effects } = setup();
     const saved = { ...here.locator, ms: 42_800 };
+    const later = { ...here.locator, ms: 43_200 };
     const fetch = vi.fn<typeof globalThis.fetch>()
       .mockResolvedValueOnce(Response.json({ error: { code: 'place_unavailable' } }, { status: 409 }))
       .mockResolvedValueOnce(Response.json({ mine: { editionId: here.editionId, locator: saved, at: 123_456 } }))
       .mockResolvedValueOnce(Response.json({ error: { code: 'place_unavailable' } }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ mine: { editionId: here.editionId, locator: later, at: 123_457 } }))
       .mockResolvedValueOnce(Response.json(reply));
     request.mockImplementation((place, question, signal, reflush) => requestCarCal('https://books.test', fetch, place, question, signal, reflush));
 
     await driven.command('control:cal:recap');
-    expect(engine.flushPlace).toHaveBeenCalledTimes(2);
-    expect(engine.flushPlace).toHaveBeenLastCalledWith({ ...here, locator: saved }, expect.any(AbortSignal), 123_456);
-    expect(fetch).toHaveBeenCalledTimes(4);
-    expect(JSON.parse(fetch.mock.calls[3]![1]?.body as string)).toMatchObject({ locator: saved });
+    expect(engine.flushPlace).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(['POST', 'GET', 'POST', 'GET', 'POST']);
+    expect(JSON.parse(fetch.mock.calls[2]![1]?.body as string)).toMatchObject({ locator: saved });
+    expect(JSON.parse(fetch.mock.calls[4]![1]?.body as string)).toMatchObject({ locator: later });
     expect(effects).toEqual(['pause', 'answer', 'resume']);
   });
 
@@ -171,34 +173,52 @@ describe('tap a car question and hear the answer', () => {
     expect(fetch.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(['POST', 'GET']);
   });
 
-  it('does not ask again when a competing save prevents the re-flush', async () => {
+  it('does not ask again when a competing save prevents the guarded first write', async () => {
     const { driven, engine, request, effects } = setup();
     const conflict = () => Response.json({ error: { code: 'place_unavailable' } }, { status: 409 });
     const fetch = vi.fn<typeof globalThis.fetch>()
       .mockResolvedValueOnce(conflict())
-      .mockResolvedValueOnce(Response.json({ mine: { editionId: here.editionId, locator: here.locator, at: 123_456 } }))
-      .mockResolvedValueOnce(conflict());
+      .mockResolvedValueOnce(Response.json({ mine: null }));
     engine.flushPlace.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     request.mockImplementation((place, question, signal, reflush) => requestCarCal('https://books.test', fetch, place, question, signal, reflush));
 
     await driven.command('control:cal:recap');
-    expect(engine.flushPlace).toHaveBeenLastCalledWith(here, expect.any(AbortSignal), 123_456);
-    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(engine.flushPlace).toHaveBeenLastCalledWith(here, expect.any(AbortSignal), null);
+    expect(fetch).toHaveBeenCalledTimes(2);
     expect(effects).toEqual(['pause', 'resume']);
   });
 
-  it('resumes without an alert when the voice template is unavailable', async () => {
+  it('resumes and shows an error that clears when the voice template is unavailable', async () => {
+    vi.useFakeTimers();
     const { driven, request, effects } = setup();
     request.mockRejectedValueOnce(new Error('Offline'));
     const answer = driven.command('control:cal:recap');
     await driven.command('voice:unavailable');
     await answer;
     expect(effects).toEqual(['pause', 'resume']);
+    expect(driven.model().nav).toMatchObject({ to: 'message', message: 'Cal could not answer' });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(driven.model().nav?.to).toBe('dismiss');
+  });
+
+  it('still shows a quick failure when the voice template reports unavailable after the turn ends', async () => {
+    vi.useFakeTimers();
+    const { driven, engine, effects, request } = setup();
+    engine.flushPlace.mockResolvedValueOnce(false);
+
+    await driven.command('control:cal:recap');
+    expect(request).not.toHaveBeenCalled();
+    expect(effects).toEqual(['pause', 'resume']);
+    expect(driven.model().nav).toMatchObject({ to: 'voice', voice: { state: 'final' } });
+
+    await driven.command('voice:unavailable');
+    expect(driven.model().nav).toMatchObject({ to: 'message', message: 'Listening place has not synced' });
+    await vi.advanceTimersByTimeAsync(3_000);
     expect(driven.model().nav?.to).toBe('dismiss');
   });
 
   it.each([
-    { code: 'place_unavailable', attempts: 4, flushes: 2, message: 'Listening place has not synced' },
+    { code: 'place_unavailable', attempts: 5, flushes: 1, message: 'Listening place has not synced' },
     { code: 'no_passages', attempts: 1, flushes: 1, message: 'No material to answer from here yet' },
     { code: 'session_changed', attempts: 1, flushes: 1, message: 'Sign-in required' },
   ])('limits retry when the server reports $code', async ({ code, attempts, flushes, message }) => {

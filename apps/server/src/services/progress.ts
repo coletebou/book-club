@@ -101,6 +101,9 @@ export function applyProgress(db: Db, userId: string, book: BookRow, edition: Ed
     // format says it (a reader opened at the narrator's place reports its page with the time the
     // narrator was there), and must not replace the narrator's own, to the millisecond, with that.
     const newer = !existing || at > existing.client_at;
+    if (ifPlaceAt !== undefined && !newer) {
+      throw conflict('The retry is not newer than the saved place.', 'place_unavailable');
+    }
     const chapters = bookChapters(book);
     const finishedNow = rangesFinished(after);
     const row: Omit<ProgressRow, 'updated_at' | 'unplaced_ranges_json'> = {

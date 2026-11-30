@@ -6,7 +6,7 @@ import { ONE_MOMENT_MP3 } from './oneMoment';
 
 type SpokenAudio = Pick<CarCalReply, 'mimeType' | 'audioBase64'>;
 type VoiceEvent = 'shown' | 'unavailable' | 'cancel' | 'closed';
-type RetryPlace = (here: LiveAudioPlace, signal: AbortSignal, ifPlaceAt: number | null) => Promise<boolean>;
+type RetryPlace = (here: LiveAudioPlace, signal: AbortSignal, ifPlaceAt: null) => Promise<boolean>;
 
 const STATES = [
   { id: 'thinking', title: 'Preparing answer', symbol: 'sparkles' },
@@ -103,9 +103,11 @@ export class CarCal {
       if (!signal.aborted) errorMessage = error instanceof CarCalError ? error.message : 'Cal could not answer';
     } finally {
       this.turn = null;
-      if (turn.screen !== 'unavailable') {
-        if (errorMessage) car.voiceMessage(errorMessage);
-        else car.dismiss();
+      if (errorMessage) {
+        if (turn.screen === 'unavailable') car.message(errorMessage);
+        else car.voiceMessage(errorMessage);
+      } else if (turn.screen !== 'unavailable') {
+        car.dismiss();
       }
     }
   }
@@ -150,31 +152,26 @@ export async function requestCarCal(
   try {
     let response = await send(here.locator);
     let conflict = await conflictCode(response);
-    if (conflict === 'place_unavailable' && !controller.signal.aborted) {
+    for (let retry = 0; retry < 2 && conflict === 'place_unavailable' && !controller.signal.aborted; retry++) {
       // Another save can be just ahead of or behind the tap. The server still requires
       // the exact saved locator and applies its spoiler gate at that locator (D245).
       const progress = await fetcher(`${bookUrl}/progress`, request)
-        .then(async (found) => found.ok ? await found.json() as { mine?: { editionId?: unknown; locator?: unknown; at?: unknown } | null } | null : null)
+        .then(async (found) => found.ok ? await found.json() as { mine?: { editionId?: unknown; locator?: unknown } | null } | null : null)
         .catch(() => null);
+      if (controller.signal.aborted) break;
+      if (progress?.mine === null) {
+        if (reflush && await reflush(here, controller.signal, null) && !controller.signal.aborted) {
+          response = await send(here.locator);
+          conflict = await conflictCode(response);
+        }
+        break;
+      }
       const saved = AudioLocatorSchema.safeParse(progress?.mine?.locator);
       const nearby = saved.success && progress?.mine?.editionId === here.editionId && saved.data.track === here.locator.track
         && Math.abs(here.locator.ms - saved.data.ms) <= MAX_PLACE_RETRY_DRIFT_MS;
-      if (nearby && !controller.signal.aborted) {
-        response = await send(saved.data);
-        conflict = await conflictCode(response);
-      }
-      // If the store still has no matching place, confirm one more save. Preserve any
-      // known place in a different chapter or edition, or outside the retry window.
-      const savedAt = progress?.mine?.at;
-      const knownSavedAt = nearby && typeof savedAt === 'number' && Number.isSafeInteger(savedAt) && savedAt >= 0;
-      const ifPlaceAt = progress?.mine === null ? null : knownSavedAt ? savedAt : undefined;
-      if (conflict === 'place_unavailable' && reflush && ifPlaceAt !== undefined && !controller.signal.aborted) {
-        const place = nearby ? { ...here, locator: saved.data } : here;
-        if (await reflush(place, controller.signal, ifPlaceAt) && !controller.signal.aborted) {
-          response = await send(place.locator);
-          conflict = await conflictCode(response);
-        }
-      }
+      if (!nearby) break;
+      response = await send(saved.data);
+      conflict = await conflictCode(response);
     }
     if (response.status === 401) throw new CarCalError('Sign-in required');
     if (response.status === 402) throw new CarCalError('Cal has reached the monthly budget');

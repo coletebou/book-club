@@ -246,9 +246,10 @@ export class BackgroundProgress {
   async flush(target: ProgressTarget, place: AudioPlace, rate: number, signal: AbortSignal, ifPlaceAt?: number | null): Promise<boolean> {
     if (signal.aborted || !sameTarget(this.target, target)) return false;
     const version = this.targetVersion;
-    // A Cal retry can use another device's saved position. It is not a new local observation.
-    if (ifPlaceAt === undefined) this.record(place, false, rate, false);
-    this.again = false; // This flush covers the save already requested for the same place.
+    if (ifPlaceAt === undefined) {
+      this.record(place, false, rate, false);
+      this.again = false; // This flush covers the save already requested for the same place.
+    }
     while (this.saving) {
       await waitForSave(this.saving, signal);
       if (signal.aborted || version !== this.targetVersion) return false;
@@ -261,8 +262,10 @@ export class BackgroundProgress {
     const version = this.targetVersion;
     const spans = this.spans;
     this.spans = [];
-    this.savedAt = this.deps.now();
-    const body = { editionId: target.editionId, locator: place, readSpans: spans, at: this.savedAt, ifPlaceAt };
+    const at = this.deps.now();
+    const previousSavedAt = this.savedAt;
+    if (ifPlaceAt === undefined) this.savedAt = at;
+    const body = { editionId: target.editionId, locator: place, readSpans: spans, at, ifPlaceAt };
     const endpoint = ifPlaceAt === undefined ? 'progress' : 'progress/cal-retry';
     const url = `${this.deps.serverUrl.replace(/\/$/, '')}/api/books/${encodeURIComponent(target.bookId)}/${endpoint}`;
     const headers: Record<string, string> = { 'content-type': 'application/json' };
@@ -279,7 +282,10 @@ export class BackgroundProgress {
       .then((res) => {
         // Refused for good (signed out, the book gone): nothing to keep. Otherwise keep the stretches for the next try.
         if (!res.ok && (res.status >= 500 || res.status === 429 || (ifPlaceAt !== undefined && res.status === 409))) retry();
-        return res.ok && !request.signal.aborted && version === this.targetVersion;
+        const saved = res.ok && !request.signal.aborted && version === this.targetVersion;
+        // A background transition can set a new save deadline while this write is in flight.
+        if (saved && ifPlaceAt !== undefined && this.savedAt === previousSavedAt) this.savedAt = at;
+        return saved;
       })
       .catch(() => {
         retry();
