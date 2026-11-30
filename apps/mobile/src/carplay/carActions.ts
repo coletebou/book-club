@@ -20,7 +20,7 @@ export function carControlsForCal(available: boolean): CarControls {
   return available ? CAR_CONTROLS : { ...CAR_CONTROLS, buttons: CAR_CONTROLS.buttons.filter(({ id }) => id !== 'cal') };
 }
 
-const CANCEL: CarAction = { id: 'cancel', title: 'Cancel', style: 'cancel' };
+const CANCEL: CarAction = { id: 'cancel', title: 'Cancel' };
 const REACTION_NAMES: Record<(typeof REACTIONS)[number], string> = {
   '😱': 'Shocked', '😢': 'Sad', '😡': 'Angry', '😂': 'Funny', '❤️': 'Love', '🤯': 'Mind blown',
 };
@@ -70,7 +70,7 @@ export async function carControl(id: string, car: CarPlayDriver, deps: CarAction
       { id: 'sleep:off', title: 'Turn off sleep timer' },
       ...SLEEP_MINUTES.map((minutes) => ({ id: `sleep:${minutes}`, title: `${minutes} minutes` })),
       // Draw Cancel as a regular action on CarPlay (D232).
-      { ...CANCEL, style: 'default' },
+      CANCEL,
     ], 'sleep:toggle');
   }
   if (id === 'sleep:toggle') {
@@ -96,7 +96,7 @@ export async function carControl(id: string, car: CarPlayDriver, deps: CarAction
   if (id === 'bookmark') return car.saveBookmark(here);
   if (id === 'react') {
     if (!deps.sheets) return carControl(QUICK_REACTION, car, deps);
-    return car.sheet('React to this moment', [...REACTION_CHOICES, CANCEL], QUICK_REACTION);
+    return car.sheet('React to this moment', [...REACTION_CHOICES, { ...CANCEL, style: 'cancel' }], QUICK_REACTION);
   }
   const quick = id === QUICK_REACTION;
   const reaction = quick ? '❤️' : REACTIONS[REACTION_CHOICES.findIndex((action) => action.id === id)];

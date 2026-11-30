@@ -171,12 +171,13 @@ describe('Now Playing from the car', () => {
     expect(engine.setRate).toHaveBeenLastCalledWith(1, 'car');
     await driver.command('control:sleep');
     const nav = driver.model().nav;
-    expect(nav).toMatchObject({ to: 'sheet', message: 'Sleep timer', actions: [
+    expect(nav).toMatchObject({ to: 'sheet', message: 'Sleep timer' });
+    expect(nav?.to === 'sheet' && nav.actions).toEqual([
       { id: 'sleep:off', title: 'Turn off sleep timer' },
       { id: 'sleep:15', title: '15 minutes' }, { id: 'sleep:30', title: '30 minutes' },
       { id: 'sleep:45', title: '45 minutes' }, { id: 'sleep:60', title: '60 minutes' },
-      { id: 'cancel', title: 'Cancel', style: 'default' },
-    ] });
+      { id: 'cancel', title: 'Cancel' },
+    ]);
     await driver.command('control:sleep:30');
     expect(engine.setSleepTimer).toHaveBeenLastCalledWith(1_860_000);
     expect(driver.model().nav).toMatchObject({ to: 'message', message: 'Playback stops in 30 minutes' });
