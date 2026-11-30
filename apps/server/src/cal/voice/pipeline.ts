@@ -1,10 +1,12 @@
 import { runChatTurn } from '../anthropic';
+import { calBackendConfig } from '../backend';
 import { requireClubCalConsent } from '../consent';
 import { DeterministicFakeChatModel } from '../fake-model';
 import { embeddingsProviderFor } from '../embeddings';
 import { conversationById, insertMessage, logCost, messageContent, messagesForConversation, renameConversation, settingsFor, threadTitle } from '../store';
 import { type CalContentPart } from '../types';
 import { type AppContext } from '../../context';
+import { type Config } from '../../config';
 import { bookById, bookChapters } from '../../repos/books';
 import { progressFor } from '../../repos/progress';
 import { chapterNameAt, formatPercent } from '@bookclub/shared';
@@ -16,6 +18,7 @@ import { CAL_VOICE, type SttProvider, type TtsProvider, type TtsVoice } from './
 
 export interface VoiceTurnInput {
   readonly ctx: AppContext;
+  readonly config?: Config;
   readonly stt: SttProvider;
   readonly tts: TtsProvider;
   readonly clubId: string;
@@ -85,11 +88,12 @@ type VoiceTurnResult =
   | { readonly outcome: 'answered'; readonly replyId: string };
 
 export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResult> {
+  const config = input.config ?? calBackendConfig(input.ctx);
   const verifyActive = () => {
     input.signal.throwIfAborted();
     input.verifyAccess?.();
     input.signal.throwIfAborted();
-    requireClubCalConsent(input.ctx, input.clubId, input.userId);
+    requireClubCalConsent(input.ctx, input.clubId, input.userId, config);
   };
   verifyActive();
   const transcript = await transcribeAndLog(input.ctx, { clubId: input.clubId, userId: input.userId }, input.stt, input.audio, input.mimeType);
@@ -109,7 +113,7 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
 
   const result = await runChatTurn(
     // The same test stand-in text chat uses (routes/cal.ts): with CAL_TEST_FAKE_MODEL, voice never calls Anthropic either.
-    { ctx: input.ctx, embeddings: embeddingsProviderFor(input.ctx.config), model: input.ctx.config.CAL_TEST_FAKE_MODEL ? new DeterministicFakeChatModel() : undefined },
+    { ctx: input.ctx, config, embeddings: embeddingsProviderFor(config), model: config.CAL_TEST_FAKE_MODEL ? new DeterministicFakeChatModel() : undefined },
     {
       clubId: input.clubId,
       userId: input.userId,

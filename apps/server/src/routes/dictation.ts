@@ -2,6 +2,7 @@ import { IdSchema } from '@bookclub/shared';
 import { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { requireMember } from '../auth/access';
 import { requireUser } from '../auth/plugin';
+import { calBackendConfig } from '../cal/backend';
 import { requireCalConsent, requireClubCalConsent } from '../cal/consent';
 import { calBudgetSpent } from '../cal/store';
 import { sttProviderFor } from '../cal/voice';
@@ -41,7 +42,6 @@ function requireBudget(ctx: AppContext, clubId: string): void {
 
 /** D233: turn a member's recording into an editable draft, with no conversation or saved clip. */
 export function dictationRoutes(app: FastifyInstance, ctx: AppContext): void {
-  const stt = sttProviderFor(ctx.config);
   const limiter = voiceRateLimiterFor(ctx);
   app.post<{ Params: { clubId: string } }>('/api/clubs/:clubId/dictation', {
     onError: async (request, reply) => {
@@ -53,8 +53,10 @@ export function dictationRoutes(app: FastifyInstance, ctx: AppContext): void {
     const user = requireUser(request);
     const clubId = parse(IdSchema, request.params.clubId);
     requireMember(ctx.db, clubId, user.id);
+    const config = calBackendConfig(ctx);
+    const stt = sttProviderFor(config);
     if (!stt) throw notFound('Dictation is unavailable on this server.');
-    requireCalConsent(ctx, user.id);
+    requireCalConsent(ctx, user.id, config);
     if (!ffmpegAvailable()) throw new HttpError(503, 'unavailable', 'Dictation is unavailable on this server.');
     if (!limiter.attempt(user.id)) throw tooMany('Too many voice requests. Try again in a minute.');
     requireBudget(ctx, clubId);
@@ -74,7 +76,7 @@ export function dictationRoutes(app: FastifyInstance, ctx: AppContext): void {
       throw err;
     });
     if (!decoded || disconnected.signal.aborted) return reply;
-    requireClubCalConsent(ctx, clubId, user.id);
+    requireClubCalConsent(ctx, clubId, user.id, config);
     requireBudget(ctx, clubId);
 
     try {

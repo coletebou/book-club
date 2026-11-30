@@ -7379,6 +7379,11 @@ least one current grant. Revocation stops future provider batches when the last 
 Each new provider request in a running turn checks membership and consent again. Automatic SDK
 retries are disabled so they cannot bypass those checks.
 
+Version 3 follows the disclosed recipients and the data each receives, including gateway hosts
+and whether Cal sends web search queries. Switching the model, effort or speech voice within
+the same disclosure keeps existing consent. On startup the server upgrades version 2 grants
+that match the active backend or an environment default with the same disclosure.
+
 ## D277. Let the browser defer Home covers outside the viewport
 
 **Decision.** Mark the shelf thumbnails on multi-club Home as lazy images. The browser can
@@ -8436,3 +8441,49 @@ nil, and React Native ignores the argument there. The scene never unwraps the de
 **Rejected.** Unwrapping the default with `??` ended every release build the moment a car
 connected, since Swift imports the unannotated default as implicitly unwrapped. Omitting the
 host start would leave a car-first launch with no player.
+
+## D346. Instance administrators can change Cal's backend while the server is running
+
+The operator supplies exact session account IDs in `BOOKCLUB_INSTANCE_ADMIN_USER_IDS`. Club
+ownership conveys no instance authority. The session flag only controls link visibility.
+Every admin URL checks the current authenticated account. The private status read uses POST
+because installed service workers may still cache GET responses for offline reading.
+
+Migration 038 stores one SQLite override document and an append-only audit of changes, their
+effective values, the actor, and UTC time. The write and audit share a transaction. Each
+choice can return to its environment default. The API lists readiness and the names of
+missing variables. Credentials and endpoint addresses stay in the server configuration.
+The admin sees the ten latest audit entries and a warning before a change to the consent
+disclosure. The form previews and saves against the same settings revision. If another admin
+saves first, the server rejects the stale request and the first admin can review their edits
+against the refreshed settings. An unusable stored override document logs a warning and falls
+back to the environment defaults.
+
+A switch in the effective model, effort or Anthropic runtime sends one bounded Messages API
+request with synthetic text and Cal's normal thinking settings. A provider error leaves the
+settings and audit untouched. The database write compares the override document with the one
+read before the probe so a concurrent save cannot commit a different, untested combination.
+
+Cal resolves a snapshot at the start of each typed or spoken turn and at each standalone
+speech request. The next turn can choose a different backend on the same connection. Each
+provider dispatch still checks the current consent against that snapshot (D272). Existing
+spend, spoiler and CarPlay limits continue to apply. The audio cache distinguishes provider,
+model, output format and the chosen voice (D223). Embeddings stay configured by the operator
+because an index must be rebuilt before changing the embedding provider.
+
+The gateway keeps its configured authentication, tenant and model ID convention. Anthropic
+direct prefers its separate credential even after the operator removes the gateway URL.
+An explicit public Anthropic URL counts as direct. A gateway-only model alias requires
+selecting a compatible model before switching to direct.
+Sol fallback requires the scoped gateway and web search off, the existing restrictions for
+the fallback transport. A custom gateway must advertise compatibility through server config
+before the admin enables managed web search. Native Bedrock Mantle endpoints always keep
+that tool off. Effort overrides follow the selected model's supported levels. An override
+whose dependency disappears stops applying until that dependency returns or the override is
+cleared. Prepared car answers and meet-up suggestions keep their existing answer budgets
+and tool limits.
+
+**Rejected.** Restarting the process for each choice slows down a routine switch. Sending a
+gateway credential to direct Anthropic crosses its configured scope. Letting members choose
+arbitrary URLs or embedding providers could send private data to another service or break
+existing search indexes.

@@ -860,3 +860,9 @@ together; an optional Live Activity and iOS widgets.
 | Req | Behaviour | Code | Proof |
 |---|---|---|---|
 | PERF31 | Offline audiobook tracks check their edition cache first and continue to work if saved under a different key. | `apps/web/src/sw.ts`, `lib/offline.ts`, `player/AudioProvider.tsx` | `e2e/perf/offline-install.spec.ts` verifies exact Range bytes with zero and 32 earlier caches, a legacy key and a query string. A duplicate in an earlier cache verifies the named edition wins. |
+
+## Cal backend administration (D346)
+
+| Req | Behaviour | Code | Proof |
+|---|---|---|---|
+| VO27 | A configured instance administrator can change Cal's speech or model choices for subsequent requests, see the effective settings and readiness, and reset an override to the environment. The server validates model switches and warns about changes to the consent disclosure. Each save is audited. | Migration 038, `auth/instance-admin.ts`, `routes/admin-cal.ts`, `cal/backend.ts`, `cal/anthropic.ts`, `cal/consent.ts`, provider callers, `CalBackendPage.tsx` | `admin-cal-backend.test.ts` checks access, live dispatch, unusable settings recovery, recipient-based consent, probe failures, cache separation, resets and audit. `CalBackendPage.test.tsx` verifies disabled options and the consent warning. `cal-backend-admin.spec.ts` checks Settings access, disabled options, a saved browser change and its audit entry. |

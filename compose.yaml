@@ -68,6 +68,8 @@ services:
       CAL_EMBEDDING_PROVIDER: fake
       CAL_STT_PROVIDER: fake
       CAL_TTS_PROVIDER: fake
+      # Only the demo instance gives its seeded owner access to the instance controls.
+      BOOKCLUB_INSTANCE_ADMIN_USER_IDS: demo-cole
       # An agent of another service in the club's chat (D205), played by the stand-in below
       # (tools/fake-agent), in every club: the demo's own token and secret, which the agent below
       # has too. A real deploy names its own agents and their clubs (docs/DEPLOY.md, CHAT_AGENTS).

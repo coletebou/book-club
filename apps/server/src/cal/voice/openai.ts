@@ -31,7 +31,7 @@ export class OpenAiTtsProvider implements TtsProvider {
 
   constructor(
     private readonly apiKey: string,
-    private readonly voice = 'alloy',
+    readonly voice = 'alloy',
   ) {}
 
   /** OpenAI has no narrator voices: a narrator's ElevenLabs voice is not one it can speak (D223). */

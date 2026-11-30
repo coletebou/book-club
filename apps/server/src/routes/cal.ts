@@ -6,6 +6,7 @@ import { requireUser } from '../auth/plugin';
 import { voiceRateLimiterFor } from '../cal/voice/transcription';
 import { runChatTurn } from '../cal/anthropic';
 import { calConsentFor, requireCalConsent, requireClubCalConsent } from '../cal/consent';
+import { calBackendConfig } from '../cal/backend';
 import { embeddingsProviderFor } from '../cal/embeddings';
 import { DeterministicFakeChatModel } from '../cal/fake-model';
 import { seriesProgress } from '../cal/gating';
@@ -74,19 +75,18 @@ function messageView(row: CalMessageRow) {
 export function calRoutes(app: FastifyInstance, ctx: AppContext): void {
   const rateLimiter = voiceRateLimiterFor(ctx);
 
-  const dictationEnabled = sttProviderFor(ctx.config) !== null && ffmpegAvailable();
-  const calEnabled = () => calConfigured(ctx.config);
-  const requireCal = () => {
-    if (!calEnabled()) throw notFound('Cal is not set up on this server.');
+  const requireCal = (config = calBackendConfig(ctx)) => {
+    if (!calConfigured(config)) throw notFound('Cal is not set up on this server.');
   };
 
   app.get<{ Params: { clubId: string } }>('/api/clubs/:clubId/cal/status', async (request, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const user = requireUser(request);
     requireMember(ctx.db, parse(IdSchema, request.params.clubId), user.id);
-    const consent = calConsentFor(ctx, user.id);
-    const dictationAvailable = dictationEnabled && consent.enabled;
-    return { enabled: calEnabled(), webSearch: ctx.config.CAL_WEB_SEARCH, dictationAvailable, dictation: dictationAvailable && consent.allowed };
+    const config = calBackendConfig(ctx);
+    const consent = calConsentFor(ctx, user.id, config);
+    const dictationAvailable = consent.enabled && sttProviderFor(config) !== null && ffmpegAvailable();
+    return { enabled: calConfigured(config), webSearch: config.CAL_WEB_SEARCH, dictationAvailable, dictation: dictationAvailable && consent.allowed };
   });
 
   /* Settings ----------------------------------------------------------------------------- */
@@ -245,11 +245,12 @@ export function calRoutes(app: FastifyInstance, ctx: AppContext): void {
 
   const replies = calRepliesFor(ctx);
   app.post<{ Params: { id: string } }>('/api/cal/conversations/:id/messages', async (request, reply) => {
-    requireCal();
+    const config = calBackendConfig(ctx);
+    requireCal(config);
     const user = requireUser(request);
     const conversation = requireConversation(request, user.id);
     requireMember(ctx.db, conversation.club_id, user.id);
-    requireCalConsent(ctx, user.id);
+    requireCalConsent(ctx, user.id, config);
     const body = parse(SendMessageSchema, request.body);
     if (replies.pending(conversation.id)) {
       const code = conversationHasMessages(ctx.db, conversation.id) ? 'cal_reply_pending' : 'cal_empty_reply_pending';
@@ -279,11 +280,11 @@ export function calRoutes(app: FastifyInstance, ctx: AppContext): void {
     try {
       const signal = AbortSignal.any([AbortSignal.timeout(CAL_TEXT_TURN_DEADLINE_MS), ctx.agents.shutdown]);
       const result = await runChatTurn(
-        { ctx, embeddings: embeddingsProviderFor(ctx.config), model: ctx.config.CAL_TEST_FAKE_MODEL ? new DeterministicFakeChatModel() : undefined },
+        { ctx, config, embeddings: embeddingsProviderFor(config), model: config.CAL_TEST_FAKE_MODEL ? new DeterministicFakeChatModel() : undefined },
         {
           clubId: conversation.club_id,
           userId: user.id,
-          checkConsent: () => requireClubCalConsent(ctx, conversation.club_id, user.id),
+          checkConsent: () => requireClubCalConsent(ctx, conversation.club_id, user.id, config),
           wholeSeries,
           contextLine: contextLine(user.id, conversation.book_id),
           history,

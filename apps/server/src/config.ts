@@ -243,6 +243,10 @@ const ConfigSchema = z.object({
    * ANTHROPIC_API_KEY, Cal is hidden entirely (no routes 404, the web app never shows him).
    */
   ANTHROPIC_API_KEY: z.preprocess(unsetIfEmpty, z.string().optional()),
+  /** Separate public Anthropic credential when ANTHROPIC_API_KEY is scoped to a gateway (D346). */
+  CAL_ANTHROPIC_DIRECT_API_KEY: z.preprocess(unsetIfEmpty, z.string().optional()),
+  /** Session user IDs permitted to manage instance settings (D346). Empty grants no access. */
+  BOOKCLUB_INSTANCE_ADMIN_USER_IDS: z.string().default('').transform((raw) => new Set(raw.split(',').map((id) => id.trim()).filter(Boolean))),
   /** Explicit server-side Anthropic-compatible endpoint; never set by a browser request. */
   ANTHROPIC_BASE_URL: httpAddress,
   ANTHROPIC_AUTH_MODE: z.enum(['api-key', 'bearer']).default('api-key'),
@@ -318,7 +322,9 @@ const ConfigSchema = z.object({
    */
   CLUB_PRO_URL: httpAddress,
   /** Anthropic's server-side web search tool, for "any question about anything" (off saves the cost). */
-  CAL_WEB_SEARCH: bool.default(true),
+  CAL_WEB_SEARCH: z.preprocess(unsetIfEmpty, bool.default(true)),
+  /** Declare support for the managed web tool on a custom Anthropic-compatible endpoint (D346). */
+  CAL_GATEWAY_WEB_SEARCH: z.preprocess(unsetIfEmpty, bool.optional()),
   /**
    * Test-only (never set in production): Cal answers through a deterministic fake model
    * (cal/fake-model.ts) instead of calling Anthropic. Lets the E2E suite exercise the real route,
@@ -546,6 +552,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const parsed = ConfigSchema.parse(env);
   return {
     ...parsed,
+    CAL_GATEWAY_WEB_SEARCH: parsed.CAL_GATEWAY_WEB_SEARCH ?? (!!env.CAL_WEB_SEARCH && parsed.CAL_WEB_SEARCH),
     dataDir: path.resolve(parsed.DATA_DIR),
     allowedOrigins: parsed.ALLOWED_ORIGINS.split(',')
       .map((s) => s.trim())

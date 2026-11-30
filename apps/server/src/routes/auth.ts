@@ -18,6 +18,7 @@ import {
 } from '@bookclub/shared';
 import { type FastifyInstance } from 'fastify';
 import { verifyAppleIdentityToken } from '../auth/apple';
+import { isInstanceAdmin } from '../auth/instance-admin';
 import { resolveExternalUser, takesSignIn, upsertUpstreamUser } from '../auth/external-identity';
 import {
   GOOGLE_COOKIE,
@@ -93,6 +94,7 @@ export function authRoutes(app: FastifyInstance, ctx: AppContext): void {
     // D211: the landing page's "Start a club" and /start read this to know whether the instance
     // takes a stranger with no invite at all, from the same public config as the sign-in providers.
     openSignup: ctx.config.OPEN_SIGNUP,
+    ...(request.user && isInstanceAdmin(ctx.config, request.user.id) ? { instanceAdmin: true } : {}),
     // Home can use the same membership-scoped list as GET /api/clubs without a second request (D238).
     ...(request.query.home === '1' && request.user ? { homeClubs: withUpNext(ctx.db, clubsForUser(ctx.db, request.user.id)) } : {}),
   }));

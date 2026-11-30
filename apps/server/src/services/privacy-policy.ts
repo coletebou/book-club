@@ -1,6 +1,6 @@
 import { type Config } from '../config';
 import { embeddingsProviderFor } from '../cal/embeddings';
-import { sttProviderFor, ttsProviderFor } from '../cal/voice';
+import { speechProviderAvailable } from '../cal/voice';
 import { calEnabled } from './chat-agents';
 
 /**
@@ -84,8 +84,8 @@ function servicesOf(config: Config) {
   const calModel = Boolean(config.ANTHROPIC_API_KEY) && !config.CAL_TEST_FAKE_MODEL;
   // Background book embeddings require a current grant from a club member (cal/indexer.ts).
   const embeddings = cal && config.CAL_EMBEDDING_PROVIDER !== 'fake' && embeddingsProviderFor(config) ? config.CAL_EMBEDDING_PROVIDER : null;
-  const stt = config.CAL_STT_PROVIDER !== 'fake' && sttProviderFor(config) ? config.CAL_STT_PROVIDER : null;
-  const tts = cal && config.CAL_TTS_PROVIDER !== 'fake' && ttsProviderFor(config) ? config.CAL_TTS_PROVIDER : null;
+  const stt = config.CAL_STT_PROVIDER !== 'fake' && speechProviderAvailable(config, config.CAL_STT_PROVIDER) ? config.CAL_STT_PROVIDER : null;
+  const tts = cal && config.CAL_TTS_PROVIDER !== 'fake' && speechProviderAvailable(config, config.CAL_TTS_PROVIDER) ? config.CAL_TTS_PROVIDER : null;
   return {
     cal,
     calModel,
@@ -165,6 +165,16 @@ export function calConsentProviders(config: Config): string[] | null {
   if (services.calGateway && isClaudeModel(config.CAL_MODEL)) names.push('Anthropic');
   if (services.calFallback) names.push('OpenAI');
   return [...new Set(names)];
+}
+
+/** D272: the consent fingerprint follows the disclosure's recipients and the data they receive. */
+export function calDisclosureDetails(config: Config) {
+  const services = servicesOf(config);
+  return {
+    rows: calProviderRows(config, services).map(({ name, receives }) => ({ name, receives })),
+    modelGateway: services.calGateway && config.ANTHROPIC_BASE_URL ? hostOf(config.ANTHROPIC_BASE_URL) : null,
+    solGateway: services.calFallback && config.CAL_SOL_BASE_URL ? hostOf(config.CAL_SOL_BASE_URL) : null,
+  };
 }
 
 /** The table of everyone who receives something, in the order a reader meets them. */
