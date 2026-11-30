@@ -104,7 +104,7 @@ async function serverPlace(bookId: string): Promise<ServerPlace | null | undefin
 const reactions = new ReactionOutbox({ serverUrl: SERVER_URL, file: reactionFile, fetch: (url, init) => fetch(url, init) });
 const cal = new CarCal({
   engine,
-  request: (here, question, signal) => requestCarCal(SERVER_URL, (url, init) => fetch(url, init), here, question, signal),
+  request: (here, question, signal, reflush) => requestCarCal(SERVER_URL, (url, init) => fetch(url, init), here, question, signal, reflush),
   playAudio: playSpokenFile,
 });
 const sheets = Platform.OS === 'ios' && Number.parseInt(String(Platform.Version), 10) >= 17;

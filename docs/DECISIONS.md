@@ -6689,14 +6689,19 @@ physical head unit is still needed for the locked startup path.
 the people in this scene, or what the club said around this part. No in-app recording occurs.
 While the voice screen is available it shows preparation, speaking and Cancel. Without the screen
 the answer still plays and Ask Cal cancels an active request. Without action sheets, Ask Cal starts
-a recap directly, React saves a heart, and Sleep toggles a 30-minute timer.
+a recap directly, React saves a heart, and Sleep toggles a 30-minute timer. With a sheet, Sleep
+shows the active deadline or chapter-end setting and puts Turn off first. Car messages close after
+three seconds if they are still showing. A Cal failure uses the final voice state when available;
+it never asks the driver to confirm an alert.
 
 Pause narration and await a successful progress save before asking the server. The request names the
 saved position and account. The server checks membership and compares the request to the saved place.
-If a concurrent save changes it, the car reads the saved position without changing it. Retry once
-within the original transport deadline only when that position is on the same track and between
-one millisecond and one second behind the tap. An unchanged position uses one car attempt. The
-server still requires the exact saved locator and applies the listening gate to every passage.
+If the server reports `place_unavailable`, read the saved position. Retry from that exact place
+when it is on the same edition and track within one second of the tap in either direction. If
+the conflict persists, confirm one more save at the retry position, or at the original position
+if the lookup confirmed there is no saved progress. Retry a successful save once within the same
+transport deadline. Leave a distant or unverified place alone. The server still requires the
+exact saved locator and applies the listening gate to every passage.
 For book questions, it reads the transcript at its original audio timestamps. The recent passages
 must be covered by the listener's recorded audiobook ranges and pass the existing Cal gate on the
 current alignment. Search index timestamps can still reflect the previous alignment. Uncertain

@@ -376,6 +376,28 @@ describe('a tap in the car (D221)', () => {
     expect(nav()?.to).toBe('nowPlaying');
   });
 
+  it('dismisses only the current car message after its own three seconds', () => {
+    vi.useFakeTimers();
+    try {
+      const { driver, nav } = setup();
+      driver.message('First message');
+      vi.advanceTimersByTime(2_999);
+      expect(nav()).toMatchObject({ to: 'message', message: 'First message' });
+      driver.message('New message');
+      vi.advanceTimersByTime(1);
+      expect(nav()).toMatchObject({ to: 'message', message: 'New message' });
+      vi.advanceTimersByTime(2_999);
+      expect(nav()?.to).toBe('dismiss');
+
+      driver.message('Another message');
+      driver.sheet('Sleep timer', [{ id: 'sleep:off', title: 'Turn off sleep timer' }]);
+      vi.advanceTimersByTime(3_000);
+      expect(nav()).toMatchObject({ to: 'sheet', message: 'Sleep timer' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('continues the book on the tapped row when a newer book becomes active', async () => {
     const { driver, engine, queues, serverPlace } = setup();
     await queues.ready;

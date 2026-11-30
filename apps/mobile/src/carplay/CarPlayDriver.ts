@@ -78,6 +78,7 @@ export interface CarPlayDriverDeps {
  * CarPlay's Up Next button opening the book's chapters.
  */
 export const DEFAULT_CAR_CONTROLS: CarControls = { buttons: [], upNext: 'Chapters' };
+const MESSAGE_MS = 3_000;
 
 /** A step of the car's navigation without its `seq`, which the driver numbers. */
 type Step = CarNav extends infer N ? (N extends CarNav ? Omit<N, 'seq'> : never) : never;
@@ -87,6 +88,7 @@ export class CarPlayDriver {
   private chaptersOf: string | null = null;
   private nav: CarPlayModel['nav'] = null;
   private controls: CarControls | null = DEFAULT_CAR_CONTROLS;
+  private messageTimer: ReturnType<typeof setTimeout> | null = null;
   private sheetFallback: string | null = null;
   private signedOut = false;
   private seq = 0;
@@ -153,9 +155,18 @@ export class CarPlayDriver {
     this.step(to === 'message' ? { to, ...(message ? { message } : {}) } : { to });
   }
 
-  private step(nav: Step): void {
+  private step(nav: Step, transient = nav.to === 'message'): void {
+    if (this.messageTimer !== null) clearTimeout(this.messageTimer);
+    this.messageTimer = null;
     if (nav.to !== 'sheet') this.sheetFallback = null;
-    this.nav = { seq: ++this.seq, ...nav } as CarNav;
+    const current = { seq: ++this.seq, ...nav } as CarNav;
+    this.nav = current;
+    if (transient) {
+      this.messageTimer = setTimeout(() => {
+        this.messageTimer = null;
+        if (this.nav === current) this.dismiss();
+      }, MESSAGE_MS);
+    }
     this.refresh();
   }
 
@@ -197,6 +208,11 @@ export class CarPlayDriver {
     this.step({ to: 'voice', voice });
   }
 
+  /** Show a final Cal status without requiring an OK tap. */
+  voiceMessage(title: string): void {
+    this.step({ to: 'voice', voice: { state: 'final', states: [{ id: 'final', title, symbol: 'exclamationmark.triangle' }] } }, true);
+  }
+
   /** Takes down the sheet, message or voice screen that is up, if one is. */
   dismiss(): void {
     this.step({ to: 'dismiss' });
@@ -218,6 +234,7 @@ export class CarPlayDriver {
       // A tap still being answered (its place being asked of the server) must not start playing now.
       this.cancelPending();
       this.sheetFallback = null;
+      if (this.messageTimer !== null) this.dismiss();
       this.deps.engine.carDisconnected();
       return;
     }
