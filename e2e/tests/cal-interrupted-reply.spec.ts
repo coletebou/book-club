@@ -3,6 +3,83 @@ import { PASSWORD, allowCal, browserAs, makeClub } from '../helpers/api';
 
 const messagesEndpoint = '**/api/cal/conversations/*/messages';
 
+for (const committed of [true, false]) {
+  test(`Cal refreshes saved chat after an interrupted reply ${committed ? 'with a saved answer' : 'before the server received it'}`, async ({ browser, browserName }, testInfo) => {
+    const club = await makeClub();
+    await allowCal(club.owner);
+    const context = await browserAs(browser, club.owner, { ...(browserName === 'webkit' ? devices['iPhone 15'] : {}), serviceWorkers: 'block' });
+    try {
+      const page = await context.newPage();
+      const question = 'When is our first meeting?';
+      let threadId: string | undefined;
+      let sends = 0;
+      page.on('request', (request) => {
+        if (request.method() === 'POST' && /\/api\/cal\/conversations\/[^/]+\/messages$/.test(request.url())) sends += 1;
+      });
+      await page.route(messagesEndpoint, async (route) => {
+        threadId = new URL(route.request().url()).pathname.split('/').at(-2);
+        if (!committed) return route.abort();
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        expect(await response.text()).toContain('event: done');
+        await route.fulfill({ status: 200, contentType: 'text/event-stream', body: 'event: delta\ndata: {"text":"Partial reply"}\n\n' });
+      }, { times: 1 });
+
+      await page.goto(`/clubs/${club.id}`);
+      await page.getByTestId('cal-launcher').click();
+      const dialog = page.getByRole('dialog', { name: 'Ask Cal' });
+      const input = page.getByTestId('cal-input');
+      await expect(page.getByTestId('cal-new-chat')).toBeEnabled();
+      if (committed) {
+        // The first history list can arrive before the new thread is visible there.
+        let initialList = true;
+        await page.route(`**/api/clubs/${club.id}/cal/conversations`, (route) => {
+          if (initialList && route.request().method() === 'GET') {
+            initialList = false;
+            return route.fulfill({ json: [] });
+          }
+          return route.continue();
+        });
+      }
+      await input.fill(question);
+      await page.getByTestId('cal-send').click();
+      await expect(dialog).toContainText('The connection to Cal was interrupted.');
+      const detail = `/api/cal/conversations/${threadId}`;
+      const saved = await club.owner.api.get(detail);
+      expect(saved.status()).toBe(200);
+      const { messages } = await saved.json() as { messages: { role: string }[] };
+      expect(messages.map((message) => message.role)).toEqual(committed ? ['user', 'assistant'] : []);
+
+      const refresh = dialog.getByRole('button', { name: 'Refresh saved chat' });
+      await expect(refresh).toBeEnabled();
+      const draft = 'Where should I bring the book?';
+      await input.fill(draft);
+      if (committed) {
+        await page.route(`**${detail}`, (route) => route.fulfill({ status: 503 }), { times: 1 });
+        await refresh.click();
+        await expect(page.getByText('Could not refresh this chat. Try again in a moment.')).toBeVisible();
+        await expect(dialog).toContainText('The connection to Cal was interrupted.');
+        await expect(input).toHaveValue(draft);
+      }
+      const refreshed = page.waitForResponse((response) => new URL(response.url()).pathname === detail && response.request().method() === 'GET');
+      await refresh.click();
+      expect((await refreshed).status()).toBe(200);
+      await expect(dialog).not.toContainText('The connection to Cal was interrupted.');
+      await expect(input).toHaveValue(draft);
+      if (committed) {
+        await expect(page.getByTestId('cal-thread-current')).toHaveText(question);
+        await expect(page.getByTestId('cal-message-user')).toHaveText(question);
+        await expect(input).toHaveValue(draft);
+      } else await expect(page.getByTestId('cal-message-user')).toHaveCount(0);
+      await expect(page.getByTestId('cal-message-assistant').filter({ hasText: 'Let me check the shelf.' })).toHaveCount(committed ? 1 : 0);
+      expect(sends).toBe(1);
+      if (committed) await testInfo.attach('Saved Cal answer and unsent draft after refresh', { body: await dialog.screenshot(), contentType: 'image/png' });
+    } finally {
+      await context.close();
+    }
+  });
+}
+
 const rateLimit = { name: 'a rate-limited question', status: 429, code: 'rate_limited', message: "You've asked Cal a lot in the last minute. Try again shortly." };
 const spendCap = {
   name: 'a question refused by the spend cap',
@@ -300,6 +377,9 @@ for (const interruption of ['before the response', 'during the reply', 'before i
           answerConflict();
           await expect(dialog).toContainText('Cal is still answering in this chat.');
           await expect(input).toHaveValue(nextQuestion);
+        }
+        if (interruption === 'during the reply') {
+          await expect(dialog.getByRole('button', { name: 'Refresh saved chat' })).toBeEnabled();
         }
         if (interruption === 'before its thread is listed') {
           await expect(thread).toHaveText('New chat');

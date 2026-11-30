@@ -8337,3 +8337,13 @@ The range response and the authenticated network fallback use the same paths as 
 **Rejected.** Opening and checking every earlier edition cache before the expected one made
 warm offline seeks slower as the number of downloaded editions grew. Changing stored keys
 would require migrating saved downloads.
+## D344. Refresh saved Cal messages after a broken text reply
+
+After a broken reply stream, the Cal panel offers a read of the open conversation through its
+existing private history route. The member can repeat the read if the answer is still being
+saved. A failed refresh keeps the current messages and the option to try again. Refreshing
+leaves any new draft intact.
+
+**Rejected.** Resending would ask Cal twice when the first question reached the server.
+Automatically deciding whether the submitted question was saved from the displayed text
+would be ambiguous if the member had asked the same thing before.
