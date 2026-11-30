@@ -60,7 +60,18 @@ export async function carControl(id: string, car: CarPlayDriver, deps: CarAction
   }
   if (id === 'sleep') {
     if (!deps.sheets) return carControl('sleep:toggle', car, deps);
-    return car.sheet('Sleep timer', [...SLEEP_MINUTES.map((minutes) => ({ id: `sleep:${minutes}`, title: `${minutes} minutes` })), { id: 'sleep:off', title: 'Off' }, CANCEL], 'sleep:toggle');
+    const timer = engine.sleepTimer();
+    const now = deps.now();
+    const remaining = (timer.at ?? now) - now;
+    let title = 'Sleep timer';
+    if (timer.trackEnd) title += ': until end of chapter';
+    else if (remaining > 0) title += `: ${Math.ceil(remaining / 60_000)} min left`;
+    return car.sheet(title, [
+      { id: 'sleep:off', title: 'Turn off sleep timer' },
+      ...SLEEP_MINUTES.map((minutes) => ({ id: `sleep:${minutes}`, title: `${minutes} minutes` })),
+      // Draw Cancel as a regular action on CarPlay (D232).
+      { ...CANCEL, style: 'default' },
+    ], 'sleep:toggle');
   }
   if (id === 'sleep:toggle') {
     const timer = engine.sleepTimer();
@@ -74,7 +85,7 @@ export async function carControl(id: string, car: CarPlayDriver, deps: CarAction
   const minutes = SLEEP_MINUTES.find((minutes) => id === `sleep:${minutes}`);
   if (minutes) {
     engine.setSleepTimer(deps.now() + minutes * 60_000);
-    car.message(`Sleep timer set for ${minutes} minutes`);
+    car.message(`Playback stops in ${minutes} minutes`);
     return;
   }
   const here = engine.livePlace();

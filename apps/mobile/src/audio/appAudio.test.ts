@@ -176,7 +176,7 @@ describe('CarPlay Cal controls in the app shell', () => {
     await vi.advanceTimersByTimeAsync(0);
     const nav = () => JSON.parse(mocks.setCarPlayModel.mock.calls.at(-1)![0]).nav;
     if (sheetUnavailable) {
-      expect(nav()).toMatchObject({ to: 'sheet', message: 'Sleep timer' });
+      expect(nav()).toMatchObject({ to: 'sheet', message: 'Sleep timer: until end of chapter' });
       mocks.carCommand!({ id: 'sheet:unavailable' });
       await vi.advanceTimersByTimeAsync(0);
     }
@@ -212,7 +212,7 @@ describe('CarPlay Cal controls in the app shell', () => {
     mocks.carCommand!({ id: 'control:sleep' });
     await vi.advanceTimersByTimeAsync(0);
     const nav = () => JSON.parse(mocks.setCarPlayModel.mock.calls.at(-1)![0]).nav;
-    expect(nav()).toMatchObject({ to: 'sheet', message: 'Sleep timer' });
+    expect(nav()).toMatchObject({ to: 'sheet', message: 'Sleep timer: 1 min left' });
 
     reportFirst({ ...playing, didJustFinish: true, playing: false, currentTime: 60 });
     await vi.advanceTimersByTimeAsync(0);
