@@ -1,3 +1,4 @@
+import type * as SecondaryPages from './pages/SecondaryPages';
 import { QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, Suspense, lazy, useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, NavLink, Outlet, Route, Routes, useLocation } from 'react-router';
@@ -31,7 +32,7 @@ const ChatPage = lazy(() => import('./live/ChatPage'));
 const NextBookPage = lazy(() => import('./pages/NextBookPage').then((m) => ({ default: m.NextBookPage })));
 
 // Keep one shared chunk for these routes so cold Home and the library skip their code (D275).
-function secondaryPage(name: keyof typeof import('./pages/SecondaryPages'), loadingLabel = 'Opening Book Club') {
+function secondaryPage(name: keyof typeof SecondaryPages, loadingLabel = 'Opening Book Club') {
   const Page = lazy(() => import('./pages/SecondaryPages').then((pages) => ({ default: pages[name] })));
   return (
     <Suspense fallback={<Splash label={loadingLabel} />}>

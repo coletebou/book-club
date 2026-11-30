@@ -173,7 +173,7 @@ describe('Cal’s spoken answers for CarPlay', () => {
     const audioOnly = { ...question(), audioOnly: true };
     const response = await ask(member, audioOnly);
     expect(response.statusCode, response.body).toBe(200);
-    expect(response.json()).toEqual({ mimeType: 'audio/wav', audioBase64: expect.any(String) });
+    expect(response.json()).toEqual({ mimeType: 'audio/wav', audioBase64: (expect.any(String) as unknown) });
     expect(CarCalReplySchema.parse(response.json()).audioBase64.length).toBeGreaterThan(4);
     const older = await ask(member);
     expect(older.statusCode).toBe(200);
@@ -198,12 +198,12 @@ describe('Cal’s spoken answers for CarPlay', () => {
           socket.send(JSON.stringify({ type: 'end' }));
         });
         socket.on('message', (data, binary) => {
-          if (!binary) resolve(JSON.parse(String(data)));
+          if (!binary) resolve(JSON.parse(Buffer.isBuffer(data) ? data.toString() : Buffer.from(data as ArrayBuffer).toString()) as unknown);
         });
         socket.once('error', reject);
         socket.once('close', () => reject(new Error('Voice socket closed')));
       });
-      expect(blocked).toMatchObject({ type: 'error', message: expect.stringContaining('last minute') });
+      expect(blocked).toMatchObject({ type: 'error', message: (expect.stringContaining('last minute') as unknown) });
     } finally {
       socket.close();
     }

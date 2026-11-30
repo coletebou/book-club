@@ -109,7 +109,7 @@ test.describe('listening speed', () => {
       let saveHeld = false;
       await page.route('**/api/me/listening', async (route) => {
         const req = route.request();
-        if (req.method() === 'PUT' && req.postDataJSON().defaultRate === 1.25) {
+        if (req.method() === 'PUT' && (req.postDataJSON() as { defaultRate?: number }).defaultRate === 1.25) {
           const response = await route.fetch();
           saveHeld = true;
           await holdSave;
@@ -128,9 +128,9 @@ test.describe('listening speed', () => {
         await expect(settings.getByRole('radio', { name: '1.5 times' })).toBeChecked();
         await expect(status).toHaveText('Saved. New audiobooks start at 1.5×.');
         const olderSave = page.waitForResponse((res) => res.url().endsWith('/api/me/listening') &&
-          res.request().method() === 'PUT' && res.request().postDataJSON().defaultRate === 1.25);
+          res.request().method() === 'PUT' && (res.request().postDataJSON() as { defaultRate?: number }).defaultRate === 1.25);
         releaseSave();
-        expect((await (await olderSave).json()).defaultRate).toBe(1.25);
+        expect(((await (await olderSave).json()) as { defaultRate?: number }).defaultRate).toBe(1.25);
       } finally {
         releaseSave();
       }

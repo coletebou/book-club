@@ -13,7 +13,7 @@ test('a one-club member sees their library while the club list is still refreshi
   const context = await browser.newContext({ baseURL, storageState: await api.storageState(), serviceWorkers: 'block' });
   const allowClubList = holdRequest();
   try {
-    const clubs: ClubSummary[] = await (await api.get('/api/clubs')).json();
+    const clubs: ClubSummary[] = (await (await api.get('/api/clubs')).json()) as ClubSummary[];
     expect(clubs).toHaveLength(1);
     const club = clubs[0]!;
     const booksPath = `/api/clubs/${club.id}/books`;

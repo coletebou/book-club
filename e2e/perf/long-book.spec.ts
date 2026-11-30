@@ -64,7 +64,7 @@ async function pageCountFingerprints(page: Page, publication: Publication) {
   const prefix = `${publication.editionId}|`;
   const entries = await page.evaluate((prefix) => new Promise<StoredPageCount[]>((resolve, reject) => {
     const open = indexedDB.open('bookclub');
-    open.onerror = () => reject(open.error);
+    open.onerror = () => reject(open.error ?? new Error('Could not open the database'));
     open.onsuccess = () => {
       const database = open.result;
       try {
@@ -76,11 +76,11 @@ async function pageCountFingerprints(page: Page, publication: Publication) {
         };
         transaction.onabort = () => {
           database.close();
-          reject(transaction.error);
+          reject(transaction.error ?? new Error('The transaction aborted'));
         };
       } catch (error) {
         database.close();
-        reject(error);
+        reject(error instanceof Error ? error : new Error(String(error)));
       }
     };
   }), prefix);

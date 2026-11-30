@@ -17,7 +17,7 @@ try {
   const { SYNTHETIC_DIR, audioFolder, browserAs, makeClub, uploadBook } = await import('../helpers/api');
   const { id, owner, members } = await makeClub(['Ben']);
   const book = await uploadBook(owner, id, 'audio', audioFolder(process.env.LIBRIVOX_DIR ?? SYNTHETIC_DIR), { title: 'Player note marks', author: 'Fixture' });
-  const edition = book.editions[0]!;
+  const edition = book.editions[0];
   const db = app.ctx.db;
   const timeline = editionTimeline(editionById(db, edition.id)!)!;
   const visibleNotes = 500;
@@ -25,10 +25,10 @@ try {
     const createdAt = Date.now();
     for (let index = 0; index <= visibleNotes; index++) {
       const held = index === visibleNotes;
-      const locator = { kind: 'audio' as const, track: 0, ms: Math.round(edition.tracks[0]!.durationMs * (0.55 + index / 1600)) };
+      const locator = { kind: 'audio' as const, track: 0, ms: Math.round(edition.tracks[0].durationMs * (0.55 + index / 1600)) };
       const horizon = { kind: 'audio' as const, track: 1, ms: 3000 };
       const noteId = insertComment(db, {
-        bookId: book.id, userId: held ? members.Ben!.id : owner.id, editionId: edition.id,
+        bookId: book.id, userId: held ? members.Ben.id : owner.id, editionId: edition.id,
         kind: 'audio', locator, endLocator: null, t: locatorToT(timeline, locator), endT: null, quote: null,
         text: held ? 'Unheard chapter note' : `Player note ${index + 1}`, reaction: null, clientId: null,
         horizon: held ? { editionId: edition.id, locator: horizon, t: locatorToT(timeline, horizon) } : null,
@@ -101,7 +101,7 @@ try {
       rendererTaskMs: start !== undefined && end !== undefined ? Math.round((end - start) * 1000) : null,
     }));
   } finally {
-    await Promise.all([browser.close(), owner.api.dispose(), members.Ben!.api.dispose()]);
+    await Promise.all([browser.close(), owner.api.dispose(), members.Ben.api.dispose()]);
   }
 } finally {
   await app.close();

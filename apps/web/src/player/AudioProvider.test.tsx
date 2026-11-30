@@ -124,7 +124,7 @@ async function mountBrowserRoom(hostOnlyControls: boolean, failure: 'gesture' | 
     fileError = { code: 2, message: 'Network error' };
     fireEvent.error(media);
   }
-  act(() => qc.setQueryData(keys.party('book'), room));
+  void act(() => qc.setQueryData(keys.party('book'), room));
   await screen.findByRole('button', { name: 'Play on this device' });
   load.mockClear();
   play.mockClear();
@@ -151,7 +151,7 @@ it.each([
   fireEvent.click(screen.getByText('Load two tracks'));
   status();
   nativeEvent('play', 20);
-  expect(commands).toContainEqual(expect.objectContaining({ type: 'queue', queue: expect.objectContaining({ acceptsHandoff: true }) }));
+  expect(commands).toContainEqual(expect.objectContaining({ type: 'queue', queue: (expect.objectContaining({ acceptsHandoff: true }) as unknown) }));
   vi.mocked(saveProgress).mockClear();
   commands.length = 0;
   act(() => {
@@ -190,7 +190,7 @@ it('offers a passive open for CarPlay adoption when a different book was already
     { type: 'pause' },
     {
       type: 'load', url: new URL('/track/1', location.href).href,
-      handoffQueue: expect.objectContaining({ bookId: 'handoff-book', editionId: 'two-tracks', userId: 'self' }),
+      handoffQueue: (expect.objectContaining({ bookId: 'handoff-book', editionId: 'two-tracks', userId: 'self' }) as unknown),
     },
   ]);
 });
@@ -342,7 +342,7 @@ describe('AudioProvider party transport integration', () => {
     }
     expect(fastSeek).not.toHaveBeenCalled();
 
-    act(() => qc.setQueryData(keys.party('book'), null));
+    void act(() => qc.setQueryData(keys.party('book'), null));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Play on this device' })).toBeNull());
     expect(actions.get('seekto')).toBe(seek);
     act(() => seek!({ action: 'seekto', seekTime: 31, fastSeek: true }));
@@ -395,7 +395,7 @@ describe('AudioProvider party transport integration', () => {
 
   it('keeps the blocked player quiet when a local Pause queues before shared Play is accepted', async () => {
     const { actions, control, play, room } = await mountBrowserRoom(false);
-    act(() => qc.setQueryData(keys.party('book'), { ...room, playing: false }));
+    void act(() => qc.setQueryData(keys.party('book'), { ...room, playing: false }));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Play on this device' })).toBeNull());
     let accept!: (room: PartyState) => void;
     control.mockReturnValueOnce(new Promise((resolve) => { accept = resolve; }));
@@ -440,11 +440,11 @@ describe('AudioProvider party transport integration', () => {
     fireEvent.click(voiceNote);
     await screen.findByRole('button', { name: 'Play on this device' });
     play.mockClear();
-    act(() => qc.setQueryData(keys.party('book'), { ...room, playing: false }));
+    void act(() => qc.setQueryData(keys.party('book'), { ...room, playing: false }));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Play on this device' })).toBeNull());
     fireEvent.click(localPlay);
     expect(play).not.toHaveBeenCalled();
-    act(() => qc.setQueryData(keys.party('book'), room));
+    void act(() => qc.setQueryData(keys.party('book'), room));
     await screen.findByRole('button', { name: 'Play on this device' });
     play.mockClear();
     fireEvent.click(localPlay);
@@ -887,7 +887,7 @@ describe('the lock screen and the iOS app’s own queue (D190, D181)', () => {
     const deadline = of<{ at: number }>('sleep').at(-1)!.at;
     fireEvent.click(screen.getByText('Sleep at track end'));
     expect(of('queue').at(-1)).toMatchObject({ queue: { advance: false } });
-    expect(of('sleep').at(-1)).toEqual({ type: 'sleep', at: null, trackEnd: true, sleepCommandId: expect.any(String) });
+    expect(of('sleep').at(-1)).toEqual({ type: 'sleep', at: null, trackEnd: true, sleepCommandId: (expect.any(String) as unknown) });
 
     commands.length = 0;
     nativeStatus('timeupdate', { sleepUntil: deadline, currentTime: 12, paused: false });
@@ -932,7 +932,7 @@ describe('the lock screen and the iOS app’s own queue (D190, D181)', () => {
     fireEvent.click(screen.getByText('Sleep 30'));
     commands.length = 0;
     fireEvent.click(screen.getByText('Stop'));
-    expect(of('sleep')).toEqual([{ type: 'sleep', at: null, sleepCommandId: expect.any(String) }]);
+    expect(of('sleep')).toEqual([{ type: 'sleep', at: null, sleepCommandId: (expect.any(String) as unknown) }]);
     expect(of('unload')).toHaveLength(1);
   });
 

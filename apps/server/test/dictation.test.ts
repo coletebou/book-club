@@ -1,3 +1,4 @@
+import type * as ChildProcessModule from 'node:child_process';
 import { type ChildProcess, execFile, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
@@ -17,7 +18,7 @@ const tone = readFileSync(path.join(FIXTURES, 'audio/voice-tone.wav'));
 const boundary = 'dictation-test-boundary';
 
 vi.mock('node:child_process', async (importOriginal) => {
-  const original = await importOriginal<typeof import('node:child_process')>();
+  const original = await importOriginal<typeof ChildProcessModule>();
   return { ...original, execFile: vi.fn(original.execFile) };
 });
 
@@ -214,8 +215,8 @@ describe('dictation', () => {
       socket.send(JSON.stringify({ type: 'start', mimeType: 'audio/wav' }));
       socket.send(tone);
       socket.send(JSON.stringify({ type: 'end' }));
-      const [event] = await next;
-      expect(JSON.parse(String(event))).toMatchObject({ type: 'error', message: expect.stringContaining('last minute') });
+      const [event] = (await next) as [Buffer];
+      expect(JSON.parse(event.toString()) as unknown).toMatchObject({ type: 'error', message: (expect.stringContaining('last minute') as unknown) });
     } finally {
       socket.terminate();
     }
@@ -303,7 +304,7 @@ describe('dictation', () => {
       const done = args.at(-1) as (err: Error, stdout: Buffer, stderr: Buffer) => void;
       queueMicrotask(() => done(Object.assign(new Error('decoder timeout'), { killed: true }), Buffer.alloc(0), Buffer.alloc(0)));
       return { kill: vi.fn() } as unknown as ChildProcess;
-    }) as typeof execFile);
+    }));
     const timedOut = await dictate(owner, clubId);
     expect(timedOut.statusCode).toBe(503);
     expect(timedOut.json()).toMatchObject({ error: { code: 'decoder_timeout' } });
@@ -358,7 +359,7 @@ describe('dictation', () => {
       const realFetch = globalThis.fetch;
       const sent: RequestInit[] = [];
       vi.spyOn(globalThis, 'fetch').mockImplementation((input, options) => {
-        const url = String(input);
+        const url = input instanceof Request ? input.url : String(input);
         if (url.startsWith(`${openai.baseUrl}/`)) return realFetch(input, options);
         expect(url).toBe('https://api.openai.com/v1/audio/transcriptions');
         sent.push(options ?? {});

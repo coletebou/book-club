@@ -34,7 +34,7 @@ it('cites the chapter opening at its original place without quoting the EPUB con
     expect((await ask()).some(({ quote }) => quote.includes('Alice was beginning'))).toBe(false);
     await readEpubTo(owner, book, 0.03);
     const [citation] = await ask();
-    expect(citation).toMatchObject({ chapterTitle: 'Chapter 1', quote: expect.stringContaining('Alice was beginning') });
+    expect(citation).toMatchObject({ chapterTitle: 'Chapter 1', quote: (expect.stringContaining('Alice was beginning') as unknown) });
     expect(citation?.quote).not.toContain('Alice’s Evidence');
     expect(citation?.t).toBeGreaterThanOrEqual(chapter.t);
     // The chapter heading can leave a leading newline at that position in the EPUB.

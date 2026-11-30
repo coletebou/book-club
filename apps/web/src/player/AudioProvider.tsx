@@ -99,7 +99,7 @@ export interface AudioController {
   playRoomHere(): Promise<void>;
   pause(): void;
   toggle(): void;
-  seek(seconds: number): void;
+  seek: (seconds: number) => void;
   seekBy(delta: number): void;
   setTrack(index: number, seconds?: number, autoplay?: boolean): void;
   /**

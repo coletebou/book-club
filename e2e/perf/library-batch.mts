@@ -16,7 +16,7 @@ try {
   if (signedIn.statusCode !== 200) throw new Error('Could not sign in as a fixture member');
 
   const clubId = db.get<{ id: string }>('SELECT id FROM clubs')!.id;
-  const book = booksForClub(db, clubId)[0]!;
+  const book = booksForClub(db, clubId)[0];
   const editions = editionsForBook(db, book.id);
   const progress = progressForBook(db, book.id);
   const meeting = meetingFor(db, book.id)!;
@@ -61,11 +61,11 @@ async function measure(client: Client, clubId: string, books: number): Promise<v
   const headers = { 'accept-encoding': 'identity' };
   for (let i = 0; i < 3; i++) await client.get(url, headers);
 
-  const original = { get: db.get, all: db.all, exec: db.exec };
+  const original = { get: db.get.bind(db), all: db.all.bind(db), exec: db.exec.bind(db) };
   let statements = 0;
-  db.get = function (...args) { statements++; return original.get.call(this, ...args); };
-  db.all = function (...args) { statements++; return original.all.call(this, ...args); };
-  db.exec = function (...args) { statements++; return original.exec.call(this, ...args); };
+  db.get = function (...args) { statements++; return original.get(...args); };
+  db.all = function (...args) { statements++; return original.all(...args); };
+  db.exec = function (...args) { statements++; return original.exec(...args); };
   const samples = [];
   try {
     for (let i = 0; i < 9; i++) {
@@ -82,5 +82,5 @@ async function measure(client: Client, clubId: string, books: number): Promise<v
 
   const sorted = samples.map((sample) => sample.cpuUs).sort((a, b) => a - b);
   console.log(JSON.stringify({ books, statements: [...new Set(samples.map((sample) => sample.statements))],
-    medianCpuUs: sorted[4], bytes: samples[0]!.bytes, samples: sorted }));
+    medianCpuUs: sorted[4], bytes: samples[0].bytes, samples: sorted }));
 }
