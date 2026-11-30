@@ -14,7 +14,7 @@ import {
   totalMeasure,
 } from '@bookclub/shared';
 import { type Db } from '../db/db';
-import { badRequest } from '../lib/errors';
+import { badRequest, conflict } from '../lib/errors';
 import { toJson } from '../lib/json';
 import { type BookRow, type EditionRow, bookChapters, editionTimeline } from '../repos/books';
 import { mediaForComments } from '../repos/comment-media';
@@ -85,9 +85,12 @@ export interface ProgressOutcome extends ProgressUpdateResult {
  * - the position is last-writer-wins by the client's timestamp;
  * - comments the new ranges open are returned, now revealed.
  */
-export function applyProgress(db: Db, userId: string, book: BookRow, edition: EditionRow, body: ProgressUpdateBody): ProgressOutcome {
+export function applyProgress(db: Db, userId: string, book: BookRow, edition: EditionRow, body: ProgressUpdateBody, ifPlaceAt?: number | null): ProgressOutcome {
   return db.tx(() => {
     const existing = progressFor(db, userId, book.id);
+    if (ifPlaceAt !== undefined && (existing?.client_at ?? null) !== ifPlaceAt) {
+      throw conflict('The saved place has changed.', 'place_unavailable');
+    }
     const before = readRanges(existing);
     const spans: Span[] = body.readSpans.map(({ from, to }) => [tFor(edition, from), tFor(edition, to)] as const);
     const after = normalizeRanges([...before, ...spans]);

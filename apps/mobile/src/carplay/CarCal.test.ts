@@ -115,14 +115,14 @@ describe('tap a car question and hear the answer', () => {
     const saved = { ...here.locator, ms: 42_800 };
     const fetch = vi.fn<typeof globalThis.fetch>()
       .mockResolvedValueOnce(Response.json({ error: { code: 'place_unavailable' } }, { status: 409 }))
-      .mockResolvedValueOnce(Response.json({ mine: { editionId: here.editionId, locator: saved } }))
+      .mockResolvedValueOnce(Response.json({ mine: { editionId: here.editionId, locator: saved, at: 123_456 } }))
       .mockResolvedValueOnce(Response.json({ error: { code: 'place_unavailable' } }, { status: 409 }))
       .mockResolvedValueOnce(Response.json(reply));
     request.mockImplementation((place, question, signal, reflush) => requestCarCal('https://books.test', fetch, place, question, signal, reflush));
 
     await driven.command('control:cal:recap');
     expect(engine.flushPlace).toHaveBeenCalledTimes(2);
-    expect(engine.flushPlace).toHaveBeenLastCalledWith({ ...here, locator: saved }, expect.any(AbortSignal));
+    expect(engine.flushPlace).toHaveBeenLastCalledWith({ ...here, locator: saved }, expect.any(AbortSignal), 123_456);
     expect(fetch).toHaveBeenCalledTimes(4);
     expect(JSON.parse(fetch.mock.calls[3]![1]?.body as string)).toMatchObject({ locator: saved });
     expect(effects).toEqual(['pause', 'answer', 'resume']);
@@ -138,7 +138,7 @@ describe('tap a car question and hear the answer', () => {
 
     await driven.command('control:cal:recap');
     expect(engine.flushPlace).toHaveBeenCalledTimes(2);
-    expect(engine.flushPlace).toHaveBeenLastCalledWith(here, expect.any(AbortSignal));
+    expect(engine.flushPlace).toHaveBeenLastCalledWith(here, expect.any(AbortSignal), null);
     expect(fetch).toHaveBeenCalledTimes(3);
     expect(JSON.parse(fetch.mock.calls[2]![1]?.body as string)).toMatchObject({ locator: here.locator });
     expect(effects).toEqual(['pause', 'answer', 'resume']);
@@ -171,6 +171,22 @@ describe('tap a car question and hear the answer', () => {
     expect(fetch.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(['POST', 'GET']);
   });
 
+  it('does not ask again when a competing save prevents the re-flush', async () => {
+    const { driven, engine, request, effects } = setup();
+    const conflict = () => Response.json({ error: { code: 'place_unavailable' } }, { status: 409 });
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(conflict())
+      .mockResolvedValueOnce(Response.json({ mine: { editionId: here.editionId, locator: here.locator, at: 123_456 } }))
+      .mockResolvedValueOnce(conflict());
+    engine.flushPlace.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    request.mockImplementation((place, question, signal, reflush) => requestCarCal('https://books.test', fetch, place, question, signal, reflush));
+
+    await driven.command('control:cal:recap');
+    expect(engine.flushPlace).toHaveBeenLastCalledWith(here, expect.any(AbortSignal), 123_456);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(effects).toEqual(['pause', 'resume']);
+  });
+
   it('resumes without an alert when the voice template is unavailable', async () => {
     const { driven, request, effects } = setup();
     request.mockRejectedValueOnce(new Error('Offline'));
@@ -189,7 +205,7 @@ describe('tap a car question and hear the answer', () => {
     const { driven, engine, request, effects } = setup();
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (_url, init) => init?.method === 'POST'
       ? Response.json({ error: { code } }, { status: 409 })
-      : Response.json({ mine: { editionId: here.editionId, locator: here.locator } }));
+      : Response.json({ mine: { editionId: here.editionId, locator: here.locator, at: 123_456 } }));
     request.mockImplementation((place, question, signal, reflush) => requestCarCal('https://books.test', fetch, place, question, signal, reflush));
 
     await driven.command('control:cal:recap');

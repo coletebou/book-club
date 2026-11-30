@@ -6,7 +6,7 @@ import { ONE_MOMENT_MP3 } from './oneMoment';
 
 type SpokenAudio = Pick<CarCalReply, 'mimeType' | 'audioBase64'>;
 type VoiceEvent = 'shown' | 'unavailable' | 'cancel' | 'closed';
-type FlushPlace = NativeAudioEngine['flushPlace'];
+type RetryPlace = (here: LiveAudioPlace, signal: AbortSignal, ifPlaceAt: number | null) => Promise<boolean>;
 
 const STATES = [
   { id: 'thinking', title: 'Preparing answer', symbol: 'sparkles' },
@@ -31,7 +31,7 @@ interface Turn {
 
 interface CarCalDeps {
   readonly engine: Pick<NativeAudioEngine, 'livePlace' | 'flushPlace' | 'withCarSpeech'>;
-  readonly request: (here: LiveAudioPlace, question: CarCalQuestion, signal: AbortSignal, reflush: FlushPlace) => Promise<CarCalReply>;
+  readonly request: (here: LiveAudioPlace, question: CarCalQuestion, signal: AbortSignal, reflush: RetryPlace) => Promise<CarCalReply>;
   readonly playAudio: (audio: SpokenAudio, play: (uri: string) => Promise<void>, signal: AbortSignal) => Promise<void>;
 }
 
@@ -89,7 +89,7 @@ export class CarCal {
         try {
           if (!(await engine.flushPlace(here, signal))) throw new CarCalError('Listening place has not synced');
           if (signal.aborted) return;
-          reply = await request(here, question, signal, (place, retrySignal) => engine.flushPlace(place, retrySignal));
+          reply = await request(here, question, signal, (place, retrySignal, ifPlaceAt) => engine.flushPlace(place, retrySignal, ifPlaceAt));
         } finally {
           clearTimeout(timer);
           await cue;
@@ -130,7 +130,7 @@ export async function requestCarCalAvailability(serverUrl: string, fetcher: type
 
 export async function requestCarCal(
   serverUrl: string, fetcher: typeof fetch, here: LiveAudioPlace, question: CarCalQuestion, signal: AbortSignal,
-  reflush?: FlushPlace,
+  reflush?: RetryPlace,
 ): Promise<CarCalReply> {
   const userId = here.userId;
   if (!userId) throw new CarCalError('Sign-in required');
@@ -154,7 +154,7 @@ export async function requestCarCal(
       // Another save can be just ahead of or behind the tap. The server still requires
       // the exact saved locator and applies its spoiler gate at that locator (D245).
       const progress = await fetcher(`${bookUrl}/progress`, request)
-        .then(async (found) => found.ok ? await found.json() as { mine?: { editionId?: unknown; locator?: unknown } | null } | null : null)
+        .then(async (found) => found.ok ? await found.json() as { mine?: { editionId?: unknown; locator?: unknown; at?: unknown } | null } | null : null)
         .catch(() => null);
       const saved = AudioLocatorSchema.safeParse(progress?.mine?.locator);
       const nearby = saved.success && progress?.mine?.editionId === here.editionId && saved.data.track === here.locator.track
@@ -165,9 +165,12 @@ export async function requestCarCal(
       }
       // If the store still has no matching place, confirm one more save. Preserve any
       // known place in a different chapter or edition, or outside the retry window.
-      if (conflict === 'place_unavailable' && reflush && (nearby || progress?.mine === null) && !controller.signal.aborted) {
+      const savedAt = progress?.mine?.at;
+      const knownSavedAt = nearby && typeof savedAt === 'number' && Number.isSafeInteger(savedAt) && savedAt >= 0;
+      const ifPlaceAt = progress?.mine === null ? null : knownSavedAt ? savedAt : undefined;
+      if (conflict === 'place_unavailable' && reflush && ifPlaceAt !== undefined && !controller.signal.aborted) {
         const place = nearby ? { ...here, locator: saved.data } : here;
-        if (await reflush(place, controller.signal) && !controller.signal.aborted) {
+        if (await reflush(place, controller.signal, ifPlaceAt) && !controller.signal.aborted) {
           response = await send(place.locator);
           conflict = await conflictCode(response);
         }

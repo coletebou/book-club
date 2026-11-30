@@ -13,7 +13,8 @@ import {
   locatorToM,
   mToT,
 } from '@bookclub/shared';
-import { type FastifyInstance } from 'fastify';
+import { type FastifyInstance, type FastifyRequest } from 'fastify';
+import { z } from 'zod';
 import { requireBook, requireComment } from '../auth/access';
 import { requireUser } from '../auth/plugin';
 import { type AppContext } from '../context';
@@ -31,6 +32,8 @@ import { transcribeVoiceNote } from '../services/note-media';
 import { notifyReached, notifyReply } from '../services/notifications';
 import { applyProgress, bookProgress, readUpTo, tFor } from '../services/progress';
 import { deviceOf, recordHistory } from '../services/history';
+
+const CalRetryProgressSchema = ProgressUpdateBodySchema.extend({ ifPlaceAt: z.number().int().nonnegative().nullable() });
 
 function publishComment(ctx: AppContext, book: BookRow, gate: Gate, comment: CommentWithAuthor, media: readonly CommentMediaRow[]): void {
   ctx.hub.publish(book.club_id, (viewerId) => commentBlocked(ctx.db, comment, viewerId) ? null : ({
@@ -102,16 +105,26 @@ export function readingRoutes(app: FastifyInstance, ctx: AppContext): void {
     return bookProgress(ctx.db, user.id, book);
   });
 
-  app.put<{ Params: { bookId: string } }>('/api/books/:bookId/progress', async (request) => {
+  const updateProgress = (request: FastifyRequest<{ Params: { bookId: string } }>, calRetry = false) => {
     const user = requireUser(request);
     const { book } = requireBook(ctx.db, parse(IdSchema, request.params.bookId), user.id);
-    const body = parse(ProgressUpdateBodySchema, request.body);
+    const guarded = calRetry ? parse(CalRetryProgressSchema, request.body) : undefined;
+    const body = guarded ?? parse(ProgressUpdateBodySchema, request.body);
     const edition = requireReadyEdition(book, body.editionId, ctx);
-    const outcome = applyProgress(ctx.db, user.id, book, edition, body);
+    const outcome = applyProgress(ctx.db, user.id, book, edition, body, guarded?.ifPlaceAt);
     recordHistory(ctx.db, user.id, book, edition, deviceOf(request.headers['user-agent']), body);
     if (outcome.changed) broadcastProgress(book, user.id);
     notifyReached(ctx, book, user.id, outcome.revealed);
     return { mine: outcome.mine, revealed: outcome.revealed };
+  };
+
+  app.put<{ Params: { bookId: string } }>('/api/books/:bookId/progress', async (request) => {
+    return updateProgress(request);
+  });
+
+  // Keep the conditional retry separate so an older server cannot silently accept an unguarded write (D245).
+  app.put<{ Params: { bookId: string } }>('/api/books/:bookId/progress/cal-retry', async (request) => {
+    return updateProgress(request, true);
   });
 
   /** Progress sent with navigator.sendBeacon when the page is hidden (text/plain body). */

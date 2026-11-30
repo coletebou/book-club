@@ -6699,9 +6699,12 @@ saved position and account. The server checks membership and compares the reques
 If the server reports `place_unavailable`, read the saved position. Retry from that exact place
 when it is on the same edition and track within one second of the tap in either direction. If
 the conflict persists, confirm one more save at the retry position, or at the original position
-if the lookup confirmed there is no saved progress. Retry a successful save once within the same
-transport deadline. Leave a distant or unverified place alone. The server still requires the
-exact saved locator and applies the listening gate to every passage.
+if the lookup confirmed there is no saved progress. A dedicated progress retry checks the
+observed timestamp or absence in the same transaction as the write, so it cannot replace a save
+that landed after the lookup. An older server can refuse the new route without taking the write.
+Retry a successful save once within the same transport deadline. Leave a distant or unverified
+place alone. The server still requires the exact saved locator and applies the listening gate to
+every passage.
 For book questions, it reads the transcript at its original audio timestamps. The recent passages
 must be covered by the listener's recorded audiobook ranges and pass the existing Cal gate on the
 current alignment. Search index timestamps can still reflect the previous alignment. Uncertain

@@ -156,16 +156,18 @@ export class CarPlayDriver {
   }
 
   private step(nav: Step, transient = nav.to === 'message'): void {
-    if (this.messageTimer !== null) clearTimeout(this.messageTimer);
-    this.messageTimer = null;
+    // Now Playing and Chapters navigate under a presented modal (D232).
+    if (nav.to !== 'nowPlaying' && nav.to !== 'chapters') {
+      if (this.messageTimer !== null) clearTimeout(this.messageTimer);
+      this.messageTimer = null;
+    }
     if (nav.to !== 'sheet') this.sheetFallback = null;
-    const current = { seq: ++this.seq, ...nav } as CarNav;
-    this.nav = current;
+    this.nav = { seq: ++this.seq, ...nav } as CarNav;
     if (transient) {
-      this.messageTimer = setTimeout(() => {
-        this.messageTimer = null;
-        if (this.nav === current) this.dismiss();
+      const timer = setTimeout(() => {
+        if (this.messageTimer === timer) this.dismiss();
       }, MESSAGE_MS);
+      this.messageTimer = timer;
     }
     this.refresh();
   }
@@ -250,7 +252,12 @@ export class CarPlayDriver {
       this.sheetFallback = null;
       return this.deps.onControl?.(cmd.id, this);
     }
-    if (cmd.kind === 'voice') return this.deps.onVoice?.(cmd.event, this);
+    if (cmd.kind === 'voice') {
+      // CarPlay presents asynchronously. Close a voice screen that finished appearing
+      // after the dismissal, as long as no other navigation has replaced it.
+      if (cmd.event === 'shown' && this.nav?.to === 'dismiss') this.dismiss();
+      return this.deps.onVoice?.(cmd.event, this);
+    }
     if (cmd.kind === 'sheet') {
       const fallback = this.sheetFallback;
       this.sheetFallback = null;

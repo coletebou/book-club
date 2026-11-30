@@ -617,8 +617,8 @@ export class NativeAudioEngine {
     return { bookId: queue.bookId, editionId: queue.editionId, userId: queue.userId ?? null, locator: { kind: 'audio', track, ms: Math.round(seconds * 1000) }, trackUrl: queue.tracks[track]!.url, playing: player.playing };
   }
 
-  flushPlace(here: LiveAudioPlace, signal: AbortSignal): Promise<boolean> {
-    return this.progress?.flush(here, here.locator, this.rate, signal) ?? Promise.resolve(false);
+  flushPlace(here: LiveAudioPlace, signal: AbortSignal, ifPlaceAt?: number | null): Promise<boolean> {
+    return this.progress?.flush(here, here.locator, this.rate, signal, ifPlaceAt) ?? Promise.resolve(false);
   }
 
   private stopCarSpeech(): void {

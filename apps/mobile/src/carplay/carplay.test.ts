@@ -414,6 +414,39 @@ describe('a tap in the car (D221)', () => {
     expect(engine.playFromCar).toHaveBeenCalledWith(expect.objectContaining({ bookId: 'book01' }), expect.anything(), 0, 0);
   });
 
+  it('dismisses the sleep message even when a pending start opens Now Playing underneath', async () => {
+    vi.useFakeTimers();
+    try {
+      const { driver, engine, nav } = setup();
+      let finish!: (started: boolean) => void;
+      engine.playFromCar.mockImplementationOnce(() => new Promise<boolean>((resolve) => { finish = resolve; }));
+      const starting = driver.command('continue');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(engine.playFromCar).toHaveBeenCalledOnce();
+      driver.message('Playback stops in 30 minutes');
+      finish(true);
+      await starting;
+      expect(nav()?.to).toBe('nowPlaying');
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(nav()?.to).toBe('dismiss');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('dismisses a late voice presentation without closing a newer sheet', async () => {
+    const { driver, nav, native } = setup();
+    driver.voiceMessage('Listening place has not synced');
+    driver.dismiss();
+    const dismissCount = native.setCarPlayModel.mock.calls.length;
+    await driver.command('voice:shown');
+    expect(nav()?.to).toBe('dismiss');
+    expect(native.setCarPlayModel).toHaveBeenCalledTimes(dismissCount + 1);
+    driver.sheet('Sleep timer', [{ id: 'sleep:off', title: 'Turn off sleep timer' }]);
+    await driver.command('voice:shown');
+    expect(nav()?.to).toBe('sheet');
+  });
+
   it('only opens Now Playing after a track starts and shows a message when its start fails', async () => {
     const { driver, engine, nav } = setup();
     let finish!: (started: boolean) => void;
