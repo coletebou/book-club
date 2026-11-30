@@ -36,7 +36,18 @@ export type CalBackendValue<T> = { readonly value: T; readonly source: 'stored' 
 export type CalBackendOptions = {
   readonly [K in Exclude<CalBackendField, 'elevenLabsVoiceId'>]: readonly CalBackendChoice<NonNullable<CalBackendPatch[K]>>[];
 };
+export interface CalBackendAuditEntry {
+  readonly id: number;
+  readonly actor: string;
+  readonly changedAt: string;
+  readonly changes: readonly {
+    readonly field: CalBackendField;
+    readonly from: CalBackendValue<string | boolean>;
+    readonly to: CalBackendValue<string | boolean>;
+  }[];
+}
 export interface CalBackendStatus {
+  readonly revision: string;
   readonly effective: { readonly [K in CalBackendField]: CalBackendValue<K extends 'solFallback' | 'webSearch' ? boolean : string> };
   readonly defaults: CalBackendStatus['effective'];
   readonly stored: CalBackendPatch;
@@ -45,4 +56,5 @@ export interface CalBackendStatus {
   readonly gatewayWebSearchDisabledReason: string | null;
   readonly unavailableVoiceBackends: readonly string[];
   readonly embedding: CalBackendValue<string>;
+  readonly audit: readonly CalBackendAuditEntry[];
 }

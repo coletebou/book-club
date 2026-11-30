@@ -17,13 +17,29 @@ const LABELS: Readonly<Record<string, string>> = {
   gemini: 'Google Gemini',
 };
 
+const FIELD_LABELS: Record<CalBackendField, string> = {
+  stt: 'Speech to text',
+  tts: 'Text to speech',
+  elevenLabsVoiceId: 'ElevenLabs voice ID',
+  runtime: 'Anthropic runtime',
+  model: 'Cal model',
+  effort: 'Effort',
+  solFallback: 'Sol fallback',
+  webSearch: 'Web search',
+};
+const auditTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
 function labelFor(value: string | boolean): string {
   if (typeof value === 'boolean') return value ? 'On' : 'Off';
   return LABELS[value] ?? value;
 }
 
-function effectiveLabel(value: CalBackendValue<string | boolean>): string {
-  return `Effective: ${labelFor(value.value)} (${value.source === 'env' ? 'environment' : 'stored'})`;
+function valueLabel(value: CalBackendValue<string | boolean>): string {
+  return `${labelFor(value.value)} (${value.source === 'env' ? 'environment' : 'stored'})`;
+}
+
+function isStaleSettings(error: unknown): boolean {
+  return error instanceof ApiError && error.code === 'cal_backend_changed';
 }
 
 function Picker<T extends string | boolean>({ label, effective, value, options, onChange, unavailable = [] }: {
@@ -50,7 +66,7 @@ function Picker<T extends string | boolean>({ label, effective, value, options, 
         ))}
         {unavailable.map((name) => <option key={name} value={name} disabled>{name} • Not built</option>)}
       </select>
-      <span className="hint" id={`${id}-effective`}>{effectiveLabel(effective)}</span>
+      <span className="hint" id={`${id}-effective`}>Effective: {valueLabel(effective)}</span>
     </div>
   );
 }
@@ -62,11 +78,16 @@ function availableWhen<T extends string | boolean>(options: readonly CalBackendC
   }));
 }
 
-function CalBackendForm({ status, onSaved }: { status: CalBackendStatus; onSaved: (status: CalBackendStatus) => Promise<void> }) {
+function CalBackendForm({ status, viewerId, onSaved, onStale }: {
+  status: CalBackendStatus; viewerId: string | undefined; onSaved: (status: CalBackendStatus) => Promise<void>; onStale: () => Promise<unknown>;
+}) {
   const [edits, setEdits] = useState<CalBackendPatch>({});
   const toast = useToast();
   const save = useMutation({
-    mutationFn: api.updateCalBackend,
+    mutationFn: (edits: CalBackendPatch) => api.updateCalBackend(edits, status.revision),
+    onError: async (error) => {
+      if (isStaleSettings(error)) await onStale();
+    },
     onSuccess: async (next) => {
       await onSaved(next);
       setEdits({});
@@ -100,10 +121,20 @@ function CalBackendForm({ status, onSaved }: { status: CalBackendStatus; onSaved
     : solOn && !webUnavailable && (selection.webSearch ?? defaults.webSearch.value) && (changingRuntimeOrSol || 'webSearch' in edits)
       ? 'Turn off web search to use Sol fallback.' : null;
   const conflict = runtimeConflict ?? routingConflict;
+  const checkDisclosure = dirty && !conflict && Object.keys(edits).some((key) => key !== 'effort' && key !== 'elevenLabsVoiceId');
+  const preview = useQuery({
+    queryKey: ['admin-cal-backend-preview', viewerId, status.revision, edits],
+    queryFn: ({ signal }) => api.previewCalBackend(edits, status.revision, signal),
+    enabled: checkDisclosure,
+    networkMode: 'always',
+    gcTime: 0,
+    retry: false,
+  });
+  const awaitingDisclosure = checkDisclosure && (preview.isPending || preview.isError);
   return (
     <form className="card form" onSubmit={(event) => {
       event.preventDefault();
-      if (dirty && !conflict && !save.isPending) save.mutate(edits);
+      if (dirty && !conflict && !save.isPending && !awaitingDisclosure) save.mutate(edits);
     }}>
       <FormError error={save.error} />
       <fieldset className="form" disabled={save.isPending}>
@@ -114,7 +145,7 @@ function CalBackendForm({ status, onSaved }: { status: CalBackendStatus; onSaved
           placeholder={defaults.elevenLabsVoiceId.value} maxLength={128} autoComplete="off" autoCapitalize="none" spellCheck={false}
           onChange={(event) => change('elevenLabsVoiceId', event.target.value.trim() || null)}
           error={fieldErrors(save.error).elevenLabsVoiceId}
-          hint={[effectiveLabel(effective.elevenLabsVoiceId), status.elevenLabsVoiceDisabledReason].filter(Boolean).join(' · ')} />
+          hint={[`Effective: ${valueLabel(effective.elevenLabsVoiceId)}`, status.elevenLabsVoiceDisabledReason].filter(Boolean).join(' · ')} />
       </fieldset>
       <fieldset className="form" disabled={save.isPending}>
         <legend>Model</legend>
@@ -126,15 +157,40 @@ function CalBackendForm({ status, onSaved }: { status: CalBackendStatus; onSaved
       </fieldset>
       <p className="muted small">Embedding provider: {labelFor(status.embedding.value)} (environment). Changing it requires a reindex.</p>
       {conflict && <p className="form-error" role="alert">{conflict}</p>}
-      <button className="btn" type="submit" disabled={!dirty || !!conflict || save.isPending}>Save</button>
+      {checkDisclosure && preview.isPending && <p role="status">Checking whether AI access needs to be allowed again…</p>}
+      {checkDisclosure && preview.data?.requiresConsent && <p role="status">Members will need to re-allow AI access after this change.</p>}
+      {checkDisclosure && preview.isError && <div>
+        <FormError error={preview.error} />
+        <button className="btn" type="button" onClick={() => void (isStaleSettings(preview.error) ? onStale() : preview.refetch())}>Retry check</button>
+      </div>}
+      <button className="btn" type="submit" disabled={!dirty || !!conflict || save.isPending || awaitingDisclosure}>Save</button>
     </form>
+  );
+}
+
+function CalBackendAudit({ audit }: { audit: CalBackendStatus['audit'] }) {
+  return (
+    <section className="card stack">
+      <h2>Recent changes</h2>
+      {audit.length === 0 ? <p className="muted">No changes saved yet.</p> : <ol className="stack">
+        {audit.map(({ id, actor, changedAt, changes }) => (
+          <li key={id}>
+            <strong>{actor}</strong> · <time dateTime={changedAt}>{auditTime.format(new Date(changedAt))}</time>
+            <ul>{changes.map(({ field, from, to }) => (
+              <li key={field}>{FIELD_LABELS[field]} · {valueLabel(from)} → {valueLabel(to)}</li>
+            ))}</ul>
+          </li>
+        ))}
+      </ol>}
+    </section>
   );
 }
 
 export default function CalBackendPage() {
   const session = useSession();
   const queryClient = useQueryClient();
-  const queryKey = ['admin-cal-backend', session.data?.user?.id] as const;
+  const viewerId = session.data?.user?.id;
+  const queryKey = ['admin-cal-backend', viewerId] as const;
   const backend = useQuery({
     queryKey,
     queryFn: async ({ signal }): Promise<CalBackendRead> => {
@@ -170,7 +226,8 @@ export default function CalBackendPage() {
       ) : (
         <>
           <FormError error={backend.error} />
-          <CalBackendForm status={backend.data.settings} onSaved={applySaved} />
+          <CalBackendForm status={backend.data.settings} viewerId={viewerId} onSaved={applySaved} onStale={backend.refetch} />
+          <CalBackendAudit audit={backend.data.settings.audit} />
         </>
       )}
     </div>

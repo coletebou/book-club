@@ -7379,6 +7379,11 @@ least one current grant. Revocation stops future provider batches when the last 
 Each new provider request in a running turn checks membership and consent again. Automatic SDK
 retries are disabled so they cannot bypass those checks.
 
+Version 3 follows the disclosed recipients and the data each receives, including gateway hosts
+and whether Cal sends web search queries. Switching the model, effort or speech voice within
+the same disclosure keeps existing consent. On startup the server upgrades version 2 grants
+that match the active backend or an environment default with the same disclosure.
+
 ## D277. Let the browser defer Home covers outside the viewport
 
 **Decision.** Mark the shelf thumbnails on multi-club Home as lazy images. The browser can
@@ -8448,6 +8453,16 @@ Migration 038 stores one SQLite override document and an append-only audit of ch
 effective values, the actor, and UTC time. The write and audit share a transaction. Each
 choice can return to its environment default. The API lists readiness and the names of
 missing variables. Credentials and endpoint addresses stay in the server configuration.
+The admin sees the ten latest audit entries and a warning before a change to the consent
+disclosure. The form previews and saves against the same settings revision. If another admin
+saves first, the server rejects the stale request and the first admin can review their edits
+against the refreshed settings. An unusable stored override document logs a warning and falls
+back to the environment defaults.
+
+A switch in the effective model, effort or Anthropic runtime sends one bounded Messages API
+request with synthetic text and Cal's normal thinking settings. A provider error leaves the
+settings and audit untouched. The database write compares the override document with the one
+read before the probe so a concurrent save cannot commit a different, untested combination.
 
 Cal resolves a snapshot at the start of each typed or spoken turn and at each standalone
 speech request. The next turn can choose a different backend on the same connection. Each

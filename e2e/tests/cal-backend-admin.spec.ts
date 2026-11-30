@@ -47,6 +47,8 @@ test('Cal backend is an instance admin control with live saved settings', async 
         await page.reload();
         await expect(sol).toHaveValue('false');
         await expect(page.getByText('Effective: Off (stored)')).toBeVisible();
+        await expect(page.getByRole('heading', { name: 'Recent changes' })).toBeVisible();
+        await expect(page.getByText('Sol fallback · Off (environment) → Off (stored)').first()).toBeVisible();
       } finally {
         expect((await admin.patch(backend, { data: { solFallback: previous } })).status()).toBe(200);
       }

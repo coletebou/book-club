@@ -101,7 +101,7 @@ export class ChatAgents {
 
   /** Whether an agent can be @-mentioned in a club. Cal, when set up, is in every club, as his panel is. */
   enabledIn(agent: ChatAgent, clubId: string): boolean {
-    if (agent.kind === 'cal') return calEnabled(calBackendConfig({ db: this.db, config: this.config }));
+    if (agent.kind === 'cal') return calEnabled(calBackendConfig({ db: this.db, config: this.config, log: this.log }));
     const clubs = this.webhooks.get(agent.handle)?.clubs;
     return clubs === '*' || (clubs?.has(clubId) ?? false);
   }

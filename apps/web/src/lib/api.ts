@@ -142,13 +142,14 @@ async function request<T>(
   url: string,
   body?: unknown,
   asUser: string | null | undefined = pageUser,
-  { signal, keepErrorStatus }: { signal?: AbortSignal; keepErrorStatus?: boolean } = {},
+  { signal, keepErrorStatus, ifMatch }: { signal?: AbortSignal; keepErrorStatus?: boolean; ifMatch?: string } = {},
 ): Promise<T> {
   let res: Response;
   const headers: Record<string, string> = { Accept: 'application/json' };
   const form = body instanceof FormData;
   if (body !== undefined && !form) headers['Content-Type'] = 'application/json';
   if (method !== 'GET' && asUser) headers[EXPECTED_USER_HEADER] = asUser;
+  if (ifMatch !== undefined) headers['If-Match'] = `"${ifMatch}"`;
   try {
     res = await fetch(url, { method, credentials: 'same-origin', headers, ...(signal ? { signal } : {}), body: form ? body : body !== undefined ? JSON.stringify(body) : undefined });
   } catch {
@@ -188,7 +189,10 @@ const del = (url: string) => request<void>('DELETE', url);
 
 export const api = {
   calBackend: (signal: AbortSignal) => request<CalBackendStatus>('POST', '/api/admin/cal-backend/status', undefined, pageUser, { signal }),
-  updateCalBackend: (edits: CalBackendPatch) => patch<CalBackendStatus>('/api/admin/cal-backend', edits),
+  previewCalBackend: (edits: CalBackendPatch, revision: string, signal: AbortSignal) =>
+    request<{ requiresConsent: boolean }>('POST', '/api/admin/cal-backend/preview', edits, pageUser, { ifMatch: revision, signal }),
+  updateCalBackend: (edits: CalBackendPatch, revision: string) =>
+    request<CalBackendStatus>('PATCH', '/api/admin/cal-backend', edits, pageUser, { ifMatch: revision }),
   clubSearch: (clubId: string, query: string, signal: AbortSignal) =>
     request<ClubSearchResponse>('POST', `/api/clubs/${encodeURIComponent(clubId)}/search`, { query }, pageUser, { signal }),
   reportContent: (clubId: string, body: CreateReportBody) => post<void>(`/api/clubs/${clubId}/reports`, body),

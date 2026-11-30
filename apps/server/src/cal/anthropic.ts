@@ -2,6 +2,7 @@ import { solModel, transientModelFailure } from './sol';
 import Anthropic from '@anthropic-ai/sdk';
 import { type Config } from '../config';
 import { type AppContext } from '../context';
+import { badRequest } from '../lib/errors';
 import { bookById } from '../repos/books';
 import { calBackendConfig } from './backend';
 import { type EmbeddingsProvider } from './embeddings';
@@ -154,6 +155,39 @@ export function clientFor(config: Config): Anthropic | null {
   });
 }
 
+function adaptiveThinking(config: Config) {
+  return { thinking: { type: 'adaptive' as const }, output_config: { effort: config.CAL_EFFORT } };
+}
+
+/** D346: validate a proposed model with synthetic input before committing it. */
+export async function probeCalModel(config: Config): Promise<void> {
+  if (config.CAL_TEST_FAKE_MODEL) return;
+  try {
+    const client = clientFor(config);
+    if (!client) throw badRequest('Cal has no Anthropic credential for this runtime.');
+    await client.messages.create({
+      model: config.CAL_MODEL,
+      max_tokens: 32,
+      ...adaptiveThinking(config),
+      messages: [{ role: 'user', content: 'Reply with OK.' }],
+    }, { signal: AbortSignal.timeout(8_000) });
+  } catch (error) {
+    if (!(error instanceof Anthropic.APIError)) throw error;
+    const body: unknown = error.error;
+    const detail = body && typeof body === 'object' && 'error' in body ? body.error : body;
+    let message = detail && typeof detail === 'object' && 'message' in detail && typeof detail.message === 'string'
+      ? detail.message
+      : error.status ? `The API returned HTTP ${error.status}.` : 'The API did not respond.';
+    message = message.replace(/https?:\/\/[^\s]+/gi, '[endpoint]');
+    const host = config.ANTHROPIC_BASE_URL && new URL(config.ANTHROPIC_BASE_URL).hostname;
+    for (const secret of [config.ANTHROPIC_API_KEY, config.ANTHROPIC_TENANT_ID, host]) {
+      if (secret) message = message.replaceAll(secret, '[redacted]');
+    }
+    message = message.replace(/\s+/g, ' ').trim().slice(0, 400);
+    throw badRequest(`Cal model check failed. ${message}`);
+  }
+}
+
 /**
  * One chat turn: streams Cal's text as it is generated (`onDelta`), running his tools as he asks
  * for them, until he gives a final answer or MAX_TOOL_TURNS is reached. Citations are built from
@@ -206,7 +240,7 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
       const call = async () => {
         req.checkConsent?.();
         const budget = req.maxOutputTokens === undefined
-          ? { max_tokens: 16000, thinking: { type: 'adaptive' as const }, output_config: { effort: config.CAL_EFFORT } }
+          ? { max_tokens: 16000, ...adaptiveThinking(config) }
           : { max_tokens: req.maxOutputTokens };
         const params = { model, ...budget, system, messages, tools };
         const stream = req.signal ? activeModel.stream(params, { signal: req.signal }) : activeModel.stream(params);
@@ -295,7 +329,7 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
   return { content: buildContent(finalText, toolContext.offeredChunkIds, deps.ctx, req), inputTokens, outputTokens };
 }
 
-/** $/1M tokens, Anthropic's published prices (checked 2026-10-28, apps/server/src/cal/anthropic.ts). Logged for the spend cap, never billed from this. */
+/** Standard Claude API rates per 1M tokens (checked 2026-11-30). Haiku 5.5 has a higher tier above 100K prompt tokens. */
 const CHAT_PRICE: Record<string, { in: number; out: number }> = {
   'claude-opus-5-5': { in: 4, out: 20 },
   'claude-sonnet-5-5': { in: 2, out: 10 },

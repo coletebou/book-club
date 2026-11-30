@@ -12,6 +12,7 @@ import { calVoiceRoutes } from './routes/cal-voice';
 import { carCalRoutes } from './routes/car-cal';
 import { dictationRoutes } from './routes/dictation';
 import { searchRoutes } from './routes/search';
+import { upgradeCalConsent } from './cal/consent';
 import { resumeCalIndexing } from './cal/indexer';
 import { resumeShelfIndexing } from './cal/shelf';
 import { closeVectorSearchPool } from './cal/vector-search';
@@ -139,6 +140,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     // Shut down promptly: do not wait out idle keep-alive connections.
     forceCloseConnections: true,
   });
+  upgradeCalConsent({ config, db, log: app.log });
   // Ahead of Fastify on every request and WebSocket upgrade: forwarded headers count only from the
   // proxy that holds the key, when there is one (TRUST_PROXY_KEY).
   if (config.TRUST_PROXY_KEY) {

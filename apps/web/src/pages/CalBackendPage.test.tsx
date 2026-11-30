@@ -8,7 +8,7 @@ import CalBackendPage from './CalBackendPage';
 
 vi.mock('../lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof apiModule>();
-  return { ...actual, api: { ...actual.api, calBackend: vi.fn(), updateCalBackend: vi.fn() } };
+  return { ...actual, api: { ...actual.api, calBackend: vi.fn(), previewCalBackend: vi.fn(), updateCalBackend: vi.fn() } };
 });
 
 vi.mock('../lib/queries', () => ({ useSession: () => ({ data: { user: { id: 'admin-fixture' } } }) }));
@@ -21,6 +21,7 @@ const effective = {
   solFallback: env(false), webSearch: env(true),
 };
 const fixture: CalBackendStatus = {
+  revision: 'original',
   effective: { ...effective, stt: { value: 'elevenlabs', source: 'stored' } }, defaults: effective,
   stored: { stt: 'elevenlabs', solFallback: true },
   options: {
@@ -36,10 +37,12 @@ const fixture: CalBackendStatus = {
   gatewayWebSearchDisabledReason: 'Gateway web search is not configured.',
   unavailableVoiceBackends: ['Grok voice', 'ChatGPT Realtime', 'Badland voice gateway', 'Lux OpenClaw voice gateway'],
   embedding: env('gemini'),
+  audit: [],
 };
 
 function openPage(status: CalBackendStatus) {
   vi.mocked(apiModule.api.calBackend).mockResolvedValue(status);
+  vi.mocked(apiModule.api.previewCalBackend).mockReset().mockResolvedValue({ requiresConsent: false });
   const queryClient = new QueryClient();
   render(<QueryClientProvider client={queryClient}><MemoryRouter><CalBackendPage /></MemoryRouter></QueryClientProvider>);
   return queryClient;
@@ -65,7 +68,7 @@ it('explains unavailable credentials and unbuilt providers and shows configured 
   fireEvent.change(screen.getByRole('combobox', { name: 'Cal model' }), { target: { value: 'claude-opus-5-5' } });
   expect(effort.getByRole('option', { name: 'xhigh' }).hasAttribute('disabled')).toBe(false);
   // The saved Sol choice is inactive after its URL was removed. It must not block other edits.
-  expect(save.hasAttribute('disabled')).toBe(false);
+  await waitFor(() => expect(save.hasAttribute('disabled')).toBe(false));
 });
 
 it('lets the admin choose a public model when the requested direct runtime is the only one with a key', async () => {
@@ -88,7 +91,7 @@ it('lets the admin choose a public model when the requested direct runtime is th
   const model = screen.getByRole('combobox', { name: 'Cal model' });
   expect(within(model).getByRole('option', { name: 'claude-opus-5-5' }).hasAttribute('disabled')).toBe(false);
   fireEvent.change(model, { target: { value: 'claude-opus-5-5' } });
-  expect(save.hasAttribute('disabled')).toBe(false);
+  await waitFor(() => expect(save.hasAttribute('disabled')).toBe(false));
 });
 
 it('keeps unsaved settings during a background read and keeps the confirmed save when that read finishes', async () => {
@@ -96,7 +99,7 @@ it('keeps unsaved settings during a background read and keeps the confirmed save
   const source = await screen.findByRole('combobox', { name: 'Text to speech' });
   fireEvent.change(source, { target: { value: 'elevenlabs' } });
   const save = screen.getByRole('button', { name: 'Save' });
-  expect(save.hasAttribute('disabled')).toBe(false);
+  await waitFor(() => expect(save.hasAttribute('disabled')).toBe(false));
   let finishRead!: (value: CalBackendStatus) => void;
   const oldStatus = new Promise<CalBackendStatus>((resolve) => { finishRead = resolve; });
   let started!: () => void;
@@ -107,6 +110,7 @@ it('keeps unsaved settings during a background read and keeps the confirmed save
   });
   const updated: CalBackendStatus = {
     ...fixture,
+    revision: 'after-save',
     stored: { ...fixture.stored, tts: 'elevenlabs' },
     effective: { ...fixture.effective, tts: { value: 'elevenlabs', source: 'stored' } },
   };
@@ -121,7 +125,7 @@ it('keeps unsaved settings during a background read and keeps the confirmed save
     expect(save.hasAttribute('disabled')).toBe(false);
     fireEvent.click(save);
     await waitFor(() => {
-      expect(vi.mocked(apiModule.api.updateCalBackend).mock.calls.at(-1)?.[0]).toEqual({ tts: 'elevenlabs' });
+      expect(vi.mocked(apiModule.api.updateCalBackend).mock.calls.at(-1)).toEqual([{ tts: 'elevenlabs' }, 'original']);
       expect(screen.getAllByText('Effective: ElevenLabs (stored)')).toHaveLength(2);
     });
   } finally {
@@ -137,6 +141,7 @@ it('keeps edits after a transient read failure and hides settings when access is
   const queryClient = openPage(fixture);
   const source = await screen.findByRole('combobox', { name: 'Text to speech' });
   fireEvent.change(source, { target: { value: 'elevenlabs' } });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(false));
 
   vi.mocked(apiModule.api.calBackend).mockRejectedValueOnce(new apiModule.ApiError(503, 'unavailable', 'Cal backend temporarily unavailable.'));
   await act(() => queryClient.refetchQueries({ type: 'all' }));
@@ -160,4 +165,43 @@ it('keeps edits after a transient read failure and hides settings when access is
 
   await act(() => queryClient.refetchQueries({ type: 'all' }));
   expect(await screen.findByRole('button', { name: 'Save' })).toBeTruthy();
+});
+
+it('warns before saving disclosure changes and shows the previous audit entry', async () => {
+  openPage({
+    ...fixture,
+    audit: [{
+      id: 2, actor: 'Cal operator', changedAt: '2026-11-30T20:01:00.000Z',
+      changes: [{ field: 'effort', from: env('low'), to: { value: 'high', source: 'stored' } }],
+    }],
+  });
+  const warning = /Members will need to re-allow AI access/;
+  expect(await screen.findByText('Cal operator')).toBeTruthy();
+  expect(screen.getByText('Effort · low (environment) → high (stored)')).toBeTruthy();
+  expect(document.querySelector('time')?.dateTime).toBe('2026-11-30T20:01:00.000Z');
+  vi.mocked(apiModule.api.previewCalBackend).mockResolvedValueOnce({ requiresConsent: true });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Web search' }), { target: { value: 'false' } });
+  expect(await screen.findByText(warning)).toBeTruthy();
+  expect(vi.mocked(apiModule.api.previewCalBackend).mock.calls.at(-1)?.[0]).toEqual({ webSearch: false });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Web search' }), { target: { value: '' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Cal model' }), { target: { value: 'claude-opus-5-5' } });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(false));
+  expect(screen.queryByText(warning)).toBeNull();
+});
+
+it('keeps edits after a stale save and previews them against the refreshed settings revision', async () => {
+  openPage(fixture);
+  vi.mocked(apiModule.api.previewCalBackend).mockImplementation(async (_edits, revision) => ({
+    requiresConsent: revision === 'newer',
+  }));
+  vi.mocked(apiModule.api.updateCalBackend).mockRejectedValueOnce(new apiModule.ApiError(409, 'cal_backend_changed', 'Review the current settings.'));
+  const search = await screen.findByRole<HTMLSelectElement>('combobox', { name: 'Web search' });
+  fireEvent.change(search, { target: { value: 'false' } });
+  const save = screen.getByRole('button', { name: 'Save' });
+  await waitFor(() => expect(save.hasAttribute('disabled')).toBe(false));
+  vi.mocked(apiModule.api.calBackend).mockResolvedValueOnce({ ...fixture, revision: 'newer' });
+  fireEvent.click(save);
+  expect(await screen.findByText('Members will need to re-allow AI access after this change.')).toBeTruthy();
+  expect(search.value).toBe('false');
+  expect(vi.mocked(apiModule.api.previewCalBackend).mock.calls.at(-1)?.slice(0, 2)).toEqual([{ webSearch: false }, 'newer']);
 });
