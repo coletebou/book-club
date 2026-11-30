@@ -22,6 +22,7 @@ export interface StreamHandlers {
   readonly onDelta?: (text: string) => void;
   readonly onDone?: (message: CalMessage) => void;
   readonly onError?: (message: string, code?: string) => void;
+  readonly onInterrupted?: () => void;
 }
 
 /**
@@ -30,7 +31,10 @@ export interface StreamHandlers {
  * `event: X\ndata: Y\n\n` is parsed by hand.
  */
 export async function streamCalMessage(conversationId: string, text: string, handlers: StreamHandlers): Promise<void> {
-  const interrupted = () => handlers.onError?.('The connection to Cal was interrupted.');
+  const interrupted = () => {
+    handlers.onInterrupted?.();
+    handlers.onError?.('The connection to Cal was interrupted.');
+  };
   const user = getPageUser();
   const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'text/event-stream' };
   if (user) headers[EXPECTED_USER_HEADER] = user;

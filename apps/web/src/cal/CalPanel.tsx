@@ -155,7 +155,9 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
   const [threadSelection, setThreadSelection] = useState<'pending' | 'selecting' | 'ready'>('pending');
   const [view, setView] = useState<'chat' | 'threads'>('chat');
   const [messages, setMessages] = useState<CalMessage[]>([]);
-  const [loadingThread, setLoadingThread] = useState(false);
+  const [threadLoading, setThreadLoading] = useState<'open' | 'refresh' | null>(null);
+  const loadingThread = threadLoading !== null;
+  const [canRefreshHistory, setCanRefreshHistory] = useState(false);
   /** A new chat's thread while it is being created: a send and a mic tap (or two taps) at once share it. */
   const creating = useRef<Promise<string> | null>(null);
   const newDraftKey = draftStorageKey('cal-new', userId, clubId, bookId ?? null);
@@ -247,7 +249,7 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
   });
   /** A reply is on its way, typed or spoken, into the thread shown: it stays fixed (no switching, new chat or delete) until the reply is in. */
   const selectingThread = threadSelection !== 'ready';
-  const busy = sending || voice.busy || dictating || startingVoice || selectingThread;
+  const busy = sending || voice.busy || dictating || startingVoice || selectingThread || threadLoading === 'refresh';
   // D169: Cal talking pauses the audiobook, and a solo player stays paused after. It is a local
   // hold, not a shared Pause: in a listening party, sync waits until his reply has finished, then
   // rejoins the party's clock (otherwise sync would restart the book over him within a second).
@@ -270,23 +272,35 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
     }
   }, [conversationId, listedThread, refreshThreads, voice.busy, voice.transcript, voiceThread]);
 
-  const openThread = useCallback(async (id: string) => {
-    shownThread.current = id;
-    creating.current = null;
-    setConversationId(id);
-    setView('chat');
-    setMessages([]);
-    setStreamed('');
-    setLoadingThread(true);
+  const openThread = useCallback(async (id: string, mode: 'open' | 'refresh' = 'open') => {
+    if (mode === 'open') {
+      shownThread.current = id;
+      creating.current = null;
+      setConversationId(id);
+      setView('chat');
+      setMessages([]);
+      setStreamed('');
+      setCanRefreshHistory(false);
+    }
+    setThreadLoading(mode);
+    const generation = getPageUserGeneration();
+    const stillShown = () => shownThread.current === id && getPageUserGeneration() === generation;
     try {
       const detail = await calApi.conversation(id);
-      if (shownThread.current === id) setMessages(detail.messages);
+      if (!Array.isArray(detail?.messages)) throw new Error('Invalid Cal history');
+      if (stillShown()) {
+        setMessages(detail.messages);
+        if (mode === 'refresh') void refreshThreads();
+      }
     } catch {
-      if (shownThread.current === id) setMessages([{ id: `error-${Date.now()}`, role: 'assistant', content: [{ type: 'text', text: 'That chat could not be opened. Try again in a moment.' }], wholeSeries: false, createdAt: new Date().toISOString() }]);
+      if (stillShown()) {
+        if (mode === 'refresh') toast.show('Could not refresh this chat. Try again in a moment.', 'error');
+        else setMessages([{ id: `error-${Date.now()}`, role: 'assistant', content: [{ type: 'text', text: 'That chat could not be opened. Try again in a moment.' }], wholeSeries: false, createdAt: new Date().toISOString() }]);
+      }
     } finally {
-      if (shownThread.current === id) setLoadingThread(false);
+      if (stillShown()) setThreadLoading(null);
     }
-  }, []);
+  }, [refreshThreads, toast]);
 
   const startNewChat = useCallback(() => {
     shownThread.current = null;
@@ -294,7 +308,8 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
     setConversationId(null);
     setMessages([]);
     setStreamed('');
-    setLoadingThread(false);
+    setThreadLoading(null);
+    setCanRefreshHistory(false);
     setView('chat');
     // After the chat view (and its input) is back on screen.
     requestAnimationFrame(() => inputRef.current?.focus());
@@ -410,6 +425,7 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
         setStreamed(streamingText.current);
       },
       onDone: (message) => {
+        setCanRefreshHistory(false);
         setMessages((m) => [...m, message]);
         setStreamed('');
         setSending(false);
@@ -428,6 +444,9 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
         }, () => undefined);
         // Its new title (a first question) and its place at the top of the list.
         void refreshThreads();
+      },
+      onInterrupted: () => {
+        if (shownThread.current === threadId && getPageUserGeneration() === accountGeneration) setCanRefreshHistory(true);
       },
       onError: (message, code) => {
         // D263: these HTTP refusals happen before Cal saves the question.
@@ -602,7 +621,7 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
             {current ? threadName(current) : 'New chat'}
           </p>
           <div className="cal-messages" ref={listRef}>
-            {loadingThread && <p className="cal-hint">Opening this chat…</p>}
+            {loadingThread && <p className="cal-hint">{threadLoading === 'refresh' ? 'Refreshing saved chat…' : 'Opening this chat…'}</p>}
             {!loadingThread && messages.length === 0 && !streamed && (
               <p className="cal-hint" data-testid="cal-hint">
                 Ask Cal anything — about the club's books (he'll search them and cite his sources) or anything else.{' '}
@@ -626,6 +645,14 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
               </p>
             )}
           </div>
+          {canRefreshHistory && conversationId && (
+            <div className="cal-voice-controls">
+              {/* D344: a broken connection can lose the confirmation for a saved answer. */}
+              <button type="button" className="btn btn-small btn-ghost" disabled={busy || loadingThread} onClick={() => void openThread(conversationId, 'refresh')}>
+                Refresh saved chat
+              </button>
+            </div>
+          )}
           {voice.handsFreeSupported || voice.handsFree ? (
             <div className="cal-voice-controls">
               <button
