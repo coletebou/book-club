@@ -28,6 +28,11 @@ const CAL_PUSH_TO_TALK_IDLE_MS = 30_000;
 /** A kept socket whose turn has not ended this long after the window closed the microphone is given up: the server has hung (D362). */
 const CAL_PUSH_TO_TALK_STUCK_MS = 300_000;
 const HANDS_FREE_LIMIT = 'Hands-free listening ended. Tap Talk hands-free to start again.';
+/** How long a new voice socket may take to open before the page says so and lets the microphone go (U2 F1). Not counted while a microphone prompt is open and the socket is. */
+const CAL_CONNECT_TIMEOUT_MS = 8_000;
+const CONNECT_FAILED = 'Could not reach Cal. Check your connection and try again.';
+/** `WebSocket.CONNECTING`: the constant itself is not on every stand-in. */
+const SOCKET_CONNECTING = 0;
 
 /**
  * Whose voice Cal's reply is spoken in (D223), as the server's `speakingStart` says: his own, or
@@ -118,6 +123,8 @@ export interface CalVoiceState {
    * to one thread, so the panel keeps the thread fixed until it is over.
    */
   readonly busy: boolean;
+  /** A turn was asked for and nothing is recorded yet: the microphone or the connection is still being set up (F1). */
+  readonly connecting: boolean;
   /** Start a turn; `inConversation` names the thread when it was only just created (D183), before a re-render has passed it in. */
   start(inConversation?: string, mode?: CalVoiceMode): Promise<void>;
   stop(): void;
@@ -133,6 +140,8 @@ export interface CalVoiceState {
 export function useCalVoice(clubId: string, conversationId: string | null, onSpeakingChange?: (speaking: boolean) => void, options: CalVoiceOptions = {}): CalVoiceState {
   const [recording, setRecording] = useState(false);
   const [busy, setBusy] = useState(false);
+  /** A turn was asked for and nothing is being recorded yet: the microphone is being asked for, or the socket is being opened (F1). */
+  const [connecting, setConnecting] = useState(false);
   const [handsFree, setHandsFree] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [replying, setReplying] = useState(false);
@@ -165,6 +174,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   /** Push-to-talk: lets go of the microphone and the socket kept for the next press (D362). */
   const idleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const stuckTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** A new socket that has not opened yet: when it does not within CAL_CONNECT_TIMEOUT_MS the turn is given up (F1). */
+  const connectTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const keptSocket = useRef<KeptSocket | null>(null);
   /** The wait cue (D355): armed when the question ends, played if no reply has begun by then, cut when it does. */
   const cueRef = useRef<WaitCue | null>(null);
@@ -232,6 +243,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     idleTimer.current = undefined;
     clearTimeout(stuckTimer.current);
     stuckTimer.current = undefined;
+    clearTimeout(connectTimer.current);
+    connectTimer.current = undefined;
   }, []);
 
   const disposeReply = useCallback(() => {
@@ -323,6 +336,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     disposeSession(keep);
     setRecording(false);
     setBusy(false);
+    setConnecting(false);
     setHandsFree(false);
     setSpeakingBoth(false);
     setReplying(false);
@@ -495,6 +509,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     replyVoiceRef.current = null;
     replyMimeType.current = 'audio/mpeg';
     setBusy(true);
+    setConnecting(true);
 
     const current = () => !disposed.current && generation.current === turnGeneration && listeningCaptureAllowed() && !document.hidden;
     const fail = (message: string) => {
@@ -530,7 +545,6 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     };
 
     try {
-      const watchSpeechEnd = continuous ? (await import('./speech-end')).watchSpeechEnd : undefined;
       // Keeping the microphone open through the reply, and listening over it, is off where it is not known to be safe (D361): an
       // open input can change an iPhone's audio session (volume, route, Bluetooth headphones) and the shell's native audio.
       // There the microphone is let go of after the question and asked for again after the reply, and speaking over Cal does nothing.
@@ -538,27 +552,21 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
       const holdMicrophone = continuous && mayKeepMicrophone;
       // Push-to-talk keeps it between presses under the same rule (D362), for the idle window.
       const keepBetweenPresses = !continuous && mayKeepMicrophone;
-      const watchSpeakOver = holdMicrophone ? await import('./speak-over').then((module) => module.watchSpeakOver, () => undefined) : undefined;
-      const stream = await openMicrophone();
-      if (!stream || !current()) return;
-      // The socket was open when the press began; the wait for the microphone (a permission prompt, a re-request) is long enough for
-      // it to close, and its old handlers, ignored since this press began, would never say so: check again here, and open a new one.
-      const kept = reuseSocket !== null && reuseSocket.readyState === WebSocket.OPEN ? reuseSocket : null;
-      if (reuseSocket && !kept) {
-        reuseSocket.onopen = reuseSocket.onmessage = reuseSocket.onerror = reuseSocket.onclose = null;
-        reuseSocket.close();
-        if (wsRef.current === reuseSocket) wsRef.current = null;
-        if (keptSocket.current?.ws === reuseSocket) keptSocket.current = null;
-      }
+      let watchSpeechEnd: typeof import('./speech-end').watchSpeechEnd | undefined;
+      let watchSpeakOver: typeof import('./speak-over').watchSpeakOver | undefined;
       const params = new URLSearchParams({ clubId, conversationId: threadId });
-      const ws = kept ?? new WebSocket(`${location.origin.replace(/^http/, 'ws')}/ws/cal/voice?${params}`);
-      wsRef.current = ws;
-      if (keepBetweenPresses) keptSocket.current = { ws, clubId, threadId, ready: false };
-      ws.binaryType = 'arraybuffer';
+      let ws: WebSocket;
       let turnDone = false;
       let replyFailed = false;
       let serverLimited = false;
       let reopening = false;
+      /** Said while the socket is still opening (F1): the recording starts with the microphone, and goes out in order once it is open. */
+      const outbox: (string | Blob)[] = [];
+      const post = (data: string | Blob) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(data);
+        else if (ws.readyState === SOCKET_CONNECTING) outbox.push(data);
+      };
+      const socketAlive = () => ws.readyState === WebSocket.OPEN || ws.readyState === SOCKET_CONNECTING;
 
       /**
        * D355: the server has the words and the first of Cal's is not ready. WAIT_CUE_MS after that, with nothing begun, a short
@@ -623,13 +631,13 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           const startMessage = JSON.stringify({ type: 'start', mimeType: type, handsFree: continuous, streamSpeech: true });
           const audio: Blob[] = [];
           let finished = false;
-          const live = () => current() && ws.readyState === WebSocket.OPEN;
+          const live = () => current() && socketAlive();
           const sendAudio = (clip: Blob) => {
             for (let offset = 0; offset < clip.size; offset += CAL_VOICE_FRAME_BYTES) {
-              ws.send(clip.slice(offset, offset + CAL_VOICE_FRAME_BYTES));
+              post(clip.slice(offset, offset + CAL_VOICE_FRAME_BYTES));
             }
           };
-          if (!continuous) ws.send(startMessage);
+          if (!continuous) post(startMessage);
           recorder.ondataavailable = ({ data }) => {
             if (!data.size || !live()) return;
             if (continuous) audio.push(data);
@@ -657,10 +665,10 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
               if (!live() || !withinTime()) return;
               if (continuous) {
                 turns += 1;
-                ws.send(startMessage);
+                post(startMessage);
                 for (const chunk of audio) sendAudio(chunk);
               }
-              ws.send(JSON.stringify({ type: 'end' }));
+              post(JSON.stringify({ type: 'end' }));
               // The question has gone: from here the listener's voice over the wait and the reply stops them (D361).
               if (continuous && watchSpeakOver) listenOver(input, watchSpeakOver);
             })().catch(() => fail('Could not save your place before asking Cal. Try again.'));
@@ -679,6 +687,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           finishRecording.current = finish;
           recorder.start(continuous ? undefined : 250);
           setRecording(true);
+          setConnecting(false);
           if (watchSpeechEnd) stopMeter.current = watchSpeechEnd(input, (heard) => {
             if (heard) finish();
             else if (afterInterruption && live()) {
@@ -728,117 +737,166 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
         reopen();
       };
 
-      ws.onopen = () => record(stream);
-      ws.onmessage = (event) => {
-        if (!current()) return;
-        if (typeof event.data !== 'string') {
-          if (interrupting.current) return;
-          const bytes = new Uint8Array(event.data as ArrayBuffer);
-          // Between clipStart and clipEnd the audio is that clip's; otherwise it is the one file of an older server's reply.
-          const open = clipsRef.current.open;
-          if (open) open.chunks.push(bytes);
-          else audioQueue.current.push(bytes);
-          return;
-        }
-        const msg = JSON.parse(event.data) as { type: string; seq?: number; text?: string; message?: string; voice?: ReplyVoice; mimeType?: string; outcome?: string; replyId?: string; limitReached?: boolean };
-        if (msg.type === 'transcript') {
-          setTranscript(msg.text ?? null);
-          if (!(msg.text ?? '').trim()) {
-            setWaiting(false);
-            if (!continuous) setBusy(false);
-          } else if (!interrupting.current) {
-            // The model's wait begins here, and so does the cue's count (D355).
-            armCue();
-          }
-        } else if (msg.type === 'speakingStart' && !interrupting.current) {
-          // The reply is on its way: no cue starts now, and one already playing goes on until the first clip is whole and plays (D355).
-          if (!cueRef.current?.el) cancelCue();
-          const voice: ReplyVoice = msg.voice?.kind === 'narrator' ? msg.voice : { kind: 'cal' };
-          clipsRef.current = freshClips();
-          replyVoiceRef.current = voice;
-          replyMimeType.current = msg.mimeType ?? 'audio/mpeg';
-          setReplyVoice(voice);
-          setWaiting(false);
-          setSpeakingBoth(true);
-        } else if (msg.type === 'clipStart' && !interrupting.current && typeof msg.seq === 'number') {
-          if (!cueRef.current?.el) cancelCue();
-          const reply = clipsRef.current;
-          reply.active = true;
-          reply.onFinished = onReplyFinished;
-          reply.open = { seq: msg.seq, chunks: [] };
-        } else if (msg.type === 'clipEnd' && !interrupting.current) {
-          const reply = clipsRef.current;
-          const open = reply.open;
-          if (!open || open.seq !== msg.seq) return;
-          reply.open = null;
-          if (reply.finished) return;
-          reply.ready.set(open.seq, new Blob(open.chunks as BlobPart[], { type: replyMimeType.current }));
-          pumpClips(reply);
-        } else if (msg.type === 'speakingEnd') {
-          setSpeakingBoth(false);
-          if (interrupting.current) return;
-          const reply = clipsRef.current;
-          if (reply.active) {
-            reply.ended = true;
-            pumpClips(reply);
-          } else {
-            playQueued(onReplyFinished);
-          }
-        } else if (msg.type === 'turnDone') {
-          cancelCue();
-          setWaiting(false);
-          if (msg.outcome === 'answered' && (continuous || !interrupting.current)) {
-            if (typeof msg.replyId === 'string' && msg.replyId) optionsRef.current.onTurnDone?.(threadId, msg.replyId);
-            else if (continuous) optionsRef.current.onTurnDone?.(threadId);
-          }
-          // A reply can finish in flight just before the server acknowledges an interruption.
-          if (interrupting.current && msg.outcome !== 'aborted') return;
-          interrupting.current = false;
-          if (msg.outcome === 'stopped') {
-            resetSession();
-            setTranscript(null);
+      /** The socket's handlers. They go on a new socket at once, so that what it says while the microphone is still being asked for is not lost; a kept one gets them after the microphone (below). */
+      const attach = (socket: WebSocket) => {
+        socket.onopen = () => {
+          clearTimeout(connectTimer.current);
+          connectTimer.current = undefined;
+          if (!current()) return;
+          for (const data of outbox.splice(0)) ws.send(data);
+        };
+        socket.onmessage = (event) => {
+          if (!current()) return;
+          if (typeof event.data !== 'string') {
+            if (interrupting.current) return;
+            const bytes = new Uint8Array(event.data as ArrayBuffer);
+            // Between clipStart and clipEnd the audio is that clip's; otherwise it is the one file of an older server's reply.
+            const open = clipsRef.current.open;
+            if (open) open.chunks.push(bytes);
+            else audioQueue.current.push(bytes);
             return;
           }
-          if (!continuous) setBusy(false);
-          if (keptSocket.current?.ws === ws) keptSocket.current.ready = true;
-          turnDone = true;
-          serverLimited = msg.limitReached === true;
-          reopen();
-        } else if (msg.type === 'error') {
-          fail(msg.message ?? 'Cal had trouble with that.');
-        }
+          const msg = JSON.parse(event.data) as { type: string; seq?: number; text?: string; message?: string; voice?: ReplyVoice; mimeType?: string; outcome?: string; replyId?: string; limitReached?: boolean };
+          if (msg.type === 'transcript') {
+            setTranscript(msg.text ?? null);
+            if (!(msg.text ?? '').trim()) {
+              setWaiting(false);
+              if (!continuous) setBusy(false);
+            } else if (!interrupting.current) {
+              // The model's wait begins here, and so does the cue's count (D355).
+              armCue();
+            }
+          } else if (msg.type === 'speakingStart' && !interrupting.current) {
+            // The reply is on its way: no cue starts now, and one already playing goes on until the first clip is whole and plays (D355).
+            if (!cueRef.current?.el) cancelCue();
+            const voice: ReplyVoice = msg.voice?.kind === 'narrator' ? msg.voice : { kind: 'cal' };
+            clipsRef.current = freshClips();
+            replyVoiceRef.current = voice;
+            replyMimeType.current = msg.mimeType ?? 'audio/mpeg';
+            setReplyVoice(voice);
+            setWaiting(false);
+            setSpeakingBoth(true);
+          } else if (msg.type === 'clipStart' && !interrupting.current && typeof msg.seq === 'number') {
+            if (!cueRef.current?.el) cancelCue();
+            const reply = clipsRef.current;
+            reply.active = true;
+            reply.onFinished = onReplyFinished;
+            reply.open = { seq: msg.seq, chunks: [] };
+          } else if (msg.type === 'clipEnd' && !interrupting.current) {
+            const reply = clipsRef.current;
+            const open = reply.open;
+            if (!open || open.seq !== msg.seq) return;
+            reply.open = null;
+            if (reply.finished) return;
+            reply.ready.set(open.seq, new Blob(open.chunks as BlobPart[], { type: replyMimeType.current }));
+            pumpClips(reply);
+          } else if (msg.type === 'speakingEnd') {
+            setSpeakingBoth(false);
+            if (interrupting.current) return;
+            const reply = clipsRef.current;
+            if (reply.active) {
+              reply.ended = true;
+              pumpClips(reply);
+            } else {
+              playQueued(onReplyFinished);
+            }
+          } else if (msg.type === 'turnDone') {
+            cancelCue();
+            setWaiting(false);
+            if (msg.outcome === 'answered' && (continuous || !interrupting.current)) {
+              if (typeof msg.replyId === 'string' && msg.replyId) optionsRef.current.onTurnDone?.(threadId, msg.replyId);
+              else if (continuous) optionsRef.current.onTurnDone?.(threadId);
+            }
+            // A reply can finish in flight just before the server acknowledges an interruption.
+            if (interrupting.current && msg.outcome !== 'aborted') return;
+            interrupting.current = false;
+            if (msg.outcome === 'stopped') {
+              resetSession();
+              setTranscript(null);
+              return;
+            }
+            if (!continuous) setBusy(false);
+            if (keptSocket.current?.ws === ws) keptSocket.current.ready = true;
+            turnDone = true;
+            serverLimited = msg.limitReached === true;
+            reopen();
+          } else if (msg.type === 'error') {
+            fail(msg.message ?? 'Cal had trouble with that.');
+          }
+        };
+        socket.onerror = () => fail('Lost the connection to Cal.');
+        socket.onclose = ({ code }) => {
+          if (!current()) return;
+          if (code === 4001 || code === 4003 || code === 4010) {
+            fail(code === 4010 ? HANDS_FREE_LIMIT : code === 4001 ? 'Sign in again to talk to Cal.' : 'Voice access ended. Check your club membership or Cal AI access.');
+            return;
+          }
+          // A permission result from a pending follow-up must not open a recorder on a closed socket.
+          generation.current += 1;
+          clearTimers();
+          cancelCue();
+          setWaiting(false);
+          wsRef.current = null;
+          keptSocket.current = null;
+          releaseMic();
+          audioQueue.current = [];
+          // The clips already whole play out; one still arriving is lost, and nothing more will come.
+          const reply = clipsRef.current;
+          if (reply.active) {
+            reply.open = null;
+            reply.ended = true;
+            pumpClips(reply);
+          }
+          setSpeakingBoth(false);
+          setBusy(false);
+          setRecording(false);
+          setHandsFree(false);
+          // The audio already queued for a completed answer can keep playing after a normal close.
+        };
       };
-      ws.onerror = () => fail('Lost the connection to Cal.');
-      ws.onclose = ({ code }) => {
-        if (!current()) return;
-        if (code === 4001 || code === 4003 || code === 4010) {
-          fail(code === 4010 ? HANDS_FREE_LIMIT : code === 4001 ? 'Sign in again to talk to Cal.' : 'Voice access ended. Check your club membership or Cal AI access.');
-          return;
-        }
-        // A permission result from a pending follow-up must not open a recorder on a closed socket.
-        generation.current += 1;
-        clearTimers();
-        cancelCue();
-        setWaiting(false);
-        wsRef.current = null;
-        keptSocket.current = null;
-        releaseMic();
-        audioQueue.current = [];
-        // The clips already whole play out; one still arriving is lost, and nothing more will come.
-        const reply = clipsRef.current;
-        if (reply.active) {
-          reply.open = null;
-          reply.ended = true;
-          pumpClips(reply);
-        }
-        setSpeakingBoth(false);
-        setBusy(false);
-        setRecording(false);
-        setHandsFree(false);
-        // The audio already queued for a completed answer can keep playing after a normal close.
+
+      const openSocket = () => {
+        const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/ws/cal/voice?${params}`);
+        // From here the socket has CAL_CONNECT_TIMEOUT_MS to open, whatever the microphone is doing (F1).
+        connectTimer.current = setTimeout(() => {
+          connectTimer.current = undefined;
+          // `onopen` clears this; the state is read too, so that an open socket is never given up on.
+          if (socket.readyState !== WebSocket.OPEN) fail(CONNECT_FAILED);
+        }, CAL_CONNECT_TIMEOUT_MS);
+        socket.binaryType = 'arraybuffer';
+        return socket;
       };
-      // A kept socket is open already: the press begins at once, with nothing to wait for (D362).
-      if (kept) record(stream);
+      // A new socket is opened first and the microphone asked for beside it, so that neither waits for the other (F1); a push-to-talk
+      // press that has an open one already (D362) uses it.
+      if (reuseSocket) ws = reuseSocket;
+      else {
+        ws = openSocket();
+        wsRef.current = ws;
+        if (keepBetweenPresses) keptSocket.current = { ws, clubId, threadId, ready: false };
+        attach(ws);
+      }
+
+      watchSpeechEnd = continuous ? (await import('./speech-end')).watchSpeechEnd : undefined;
+      watchSpeakOver = holdMicrophone ? await import('./speak-over').then((module) => module.watchSpeakOver, () => undefined) : undefined;
+      const stream = await openMicrophone();
+      if (!stream || !current()) return;
+      if (reuseSocket) {
+        // The socket was open when the press began; the wait for the microphone (a permission prompt, a re-request) is long enough for
+        // it to close, and its old handlers, ignored since this press began, would never say so: check again here, and open a new one.
+        if (reuseSocket.readyState !== WebSocket.OPEN) {
+          reuseSocket.onopen = reuseSocket.onmessage = reuseSocket.onerror = reuseSocket.onclose = null;
+          reuseSocket.close();
+          if (keptSocket.current?.ws === reuseSocket) keptSocket.current = null;
+          ws = openSocket();
+          wsRef.current = ws;
+          if (keepBetweenPresses) keptSocket.current = { ws, clubId, threadId, ready: false };
+        } else {
+          wsRef.current = ws;
+          if (keepBetweenPresses) keptSocket.current = { ws, clubId, threadId, ready: false };
+        }
+        attach(ws);
+      }
+      record(stream);
     } catch {
       fail('Could not use the microphone.');
     }
@@ -864,5 +922,5 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   const captureAllowed = useListeningCaptureAllowed();
   const supported = captureAllowed && supportsVoiceRecording();
   const handsFreeSupported = supported && typeof AudioContext === 'function';
-  return { supported, handsFreeSupported, handsFree, recording, speaking, replying, transcript, replyVoice, error, busy, start, stop, cancel: resetSession, bargeIn };
+  return { supported, handsFreeSupported, handsFree, recording, speaking, replying, transcript, replyVoice, error, busy, connecting, start, stop, cancel: resetSession, bargeIn };
 }

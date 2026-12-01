@@ -1,0 +1,165 @@
+import { act, renderHook } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { useCalVoice } from './useCalVoice';
+
+/**
+ * What a member meets when the voice connection or the microphone is slow, refused or gone (U2 audit F1 to F3, F14): the socket here
+ * is one that opens when a test says so, which the always-open stand-in of the other voice tests cannot be.
+ */
+const player = vi.hoisted(() => ({ controller: null as { hold: (options?: { resumeAlone?: boolean | (() => boolean) }) => () => void } | null }));
+vi.mock('../player/AudioProvider', () => ({ useAudioMaybe: () => player.controller }));
+
+class SlowSocket {
+  static last: SlowSocket | null = null;
+  static all: SlowSocket[] = [];
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  readyState = 0;
+  binaryType = '';
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: ((event: { code: number; reason: string }) => void) | null = null;
+  sent: unknown[] = [];
+  send = vi.fn((data: unknown) => {
+    if (this.readyState !== 1) throw new Error('InvalidStateError: still connecting');
+    this.sent.push(data);
+  });
+  close = vi.fn(() => { this.readyState = 3; });
+  constructor(readonly url = '') { SlowSocket.last = this; SlowSocket.all.push(this); }
+  open() { this.readyState = 1; this.onopen?.(); }
+  shut(code: number, reason = '') { this.readyState = 3; this.onclose?.({ code, reason }); }
+  say(message: Record<string, unknown>) { this.onmessage?.({ data: JSON.stringify(message) }); }
+}
+
+class FakeAudio {
+  src = '';
+  volume = 1;
+  onended: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  play = vi.fn().mockResolvedValue(undefined);
+  pause = vi.fn();
+  removeAttribute = vi.fn();
+}
+
+const recorders: Recorder[] = [];
+class Recorder {
+  mimeType = 'audio/webm';
+  state = 'inactive';
+  ondataavailable: ((event: { data: Blob }) => void) | null = null;
+  onstop: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  constructor() { recorders.push(this); }
+  static isTypeSupported() { return true; }
+  start = vi.fn(() => { this.state = 'recording'; });
+  stop = vi.fn(() => { this.state = 'inactive'; this.onstop?.(); });
+  chunk(bytes: number) { this.ondataavailable?.({ data: new Blob([new Uint8Array(bytes)]) }); }
+}
+
+function stubDevices(getUserMedia: () => Promise<unknown>) {
+  SlowSocket.last = null;
+  SlowSocket.all = [];
+  recorders.length = 0;
+  vi.stubGlobal('WebSocket', SlowSocket);
+  vi.stubGlobal('Audio', FakeAudio);
+  vi.stubGlobal('MediaRecorder', Recorder);
+  Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: vi.fn(getUserMedia) }, configurable: true });
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:x');
+  vi.spyOn(URL, 'revokeObjectURL').mockReturnValue(undefined);
+}
+
+const track = () => ({ stop: vi.fn() });
+const stream = (...tracks: ReturnType<typeof track>[]) => ({ getTracks: () => tracks }) as unknown as MediaStream;
+const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); Reflect.deleteProperty(navigator, 'mediaDevices'); player.controller = null; });
+
+describe('Cal voice connecting (F1)', () => {
+  it('opens the socket while the microphone is being asked for, and says it is connecting until the recording begins', async () => {
+    let grant!: (value: MediaStream) => void;
+    stubDevices(() => new Promise((resolve) => { grant = resolve as typeof grant; }));
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    let starting!: Promise<void>;
+    act(() => { starting = result.current.start(); });
+    await flush();
+    expect(SlowSocket.last).not.toBeNull();
+    expect(result.current.connecting).toBe(true);
+    expect(result.current.recording).toBe(false);
+    await act(async () => { grant(stream(track())); await starting; });
+    expect(result.current.connecting).toBe(false);
+    expect(result.current.recording).toBe(true);
+  });
+
+  it('records from the moment the microphone is there, and sends the start and what was said, in order, when the socket opens', async () => {
+    stubDevices(() => Promise.resolve(stream(track())));
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await result.current.start(); });
+    const ws = SlowSocket.last!;
+    expect(result.current.recording).toBe(true);
+    expect(recorders[0]!.start).toHaveBeenCalled();
+    act(() => { recorders[0]!.chunk(100); recorders[0]!.chunk(50); });
+    expect(ws.sent).toEqual([]);
+    act(() => ws.open());
+    expect(ws.sent).toHaveLength(3);
+    expect(JSON.parse(ws.sent[0] as string)).toMatchObject({ type: 'start', streamSpeech: true });
+    expect((ws.sent[1] as Blob).size).toBe(100);
+    expect((ws.sent[2] as Blob).size).toBe(50);
+    // Once open, what is said goes straight on.
+    act(() => recorders[0]!.chunk(10));
+    expect(ws.sent).toHaveLength(4);
+  });
+
+  it('gives up on a socket that has not opened after eight seconds: says so, lets the microphone go and closes it', async () => {
+    vi.useFakeTimers();
+    const mic = track();
+    stubDevices(() => Promise.resolve(stream(mic)));
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await result.current.start(); });
+    const ws = SlowSocket.last!;
+    act(() => { vi.advanceTimersByTime(7_900); });
+    expect(result.current.error).toBeNull();
+    expect(result.current.recording).toBe(true);
+    act(() => { vi.advanceTimersByTime(200); });
+    expect(result.current.error).toBe('Could not reach Cal. Check your connection and try again.');
+    expect(result.current.recording).toBe(false);
+    expect(result.current.busy).toBe(false);
+    expect(mic.stop).toHaveBeenCalled();
+    expect(ws.close).toHaveBeenCalled();
+  });
+
+  it('does not time out a socket that opened, however long the member talks', async () => {
+    vi.useFakeTimers();
+    stubDevices(() => Promise.resolve(stream(track())));
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await result.current.start(); });
+    act(() => { vi.advanceTimersByTime(7_000); SlowSocket.last!.open(); vi.advanceTimersByTime(60_000); });
+    expect(result.current.error).toBeNull();
+    expect(result.current.recording).toBe(true);
+  });
+
+  it('gives up on the socket while the microphone prompt is still open, and releases the stream that arrives late', async () => {
+    vi.useFakeTimers();
+    let grant!: (value: MediaStream) => void;
+    stubDevices(() => new Promise((resolve) => { grant = resolve as typeof grant; }));
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    let starting!: Promise<void>;
+    act(() => { starting = result.current.start(); });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    act(() => { vi.advanceTimersByTime(8_100); });
+    expect(result.current.error).toBe('Could not reach Cal. Check your connection and try again.');
+    expect(result.current.connecting).toBe(false);
+    const late = track();
+    await act(async () => { grant(stream(late)); await starting; });
+    expect(late.stop).toHaveBeenCalled();
+    expect(result.current.recording).toBe(false);
+  });
+
+  it('closes the socket it opened early when the microphone is refused', async () => {
+    stubDevices(() => Promise.reject(Object.assign(new Error('denied'), { name: 'NotAllowedError' })));
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await result.current.start(); });
+    expect(SlowSocket.last!.close).toHaveBeenCalled();
+    expect(result.current.connecting).toBe(false);
+    expect(result.current.busy).toBe(false);
+  });
+});

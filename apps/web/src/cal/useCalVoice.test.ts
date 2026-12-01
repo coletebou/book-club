@@ -78,7 +78,7 @@ describe('Cal voice replies', () => {
     expect(revoke).toHaveBeenCalledWith('blob:unmount');
   });
 
-  it('releases a microphone permission result arriving after unmount without opening a socket', async () => {
+  it('releases a microphone permission result arriving after unmount and closes the socket opened beside it', async () => {
     vi.stubGlobal('WebSocket', FakeSocket);
     FakeSocket.last = null;
     const stopTrack = vi.fn();
@@ -90,7 +90,9 @@ describe('Cal voice replies', () => {
     unmount();
     await act(async () => { resolve({ getTracks: () => [{ stop: stopTrack }] } as unknown as MediaStream); await starting; });
     expect(stopTrack).toHaveBeenCalledOnce();
-    expect(FakeSocket.last).toBeNull();
+    // The socket is opened beside the microphone request (F1), so there is one to let go of, and nothing is left on it.
+    expect(FakeSocket.last!.close).toHaveBeenCalledOnce();
+    expect(FakeSocket.last!.onmessage).toBeNull();
   });
 
   it('keeps the microphone closed on CarPlay and cancels a spoken turn when the car connects', async () => {
@@ -150,7 +152,9 @@ describe('Cal voice replies', () => {
       await starting;
     });
     expect(stopTrack).toHaveBeenCalledOnce();
-    expect(FakeSocket.last).toBeNull();
+    // The socket is opened beside the microphone request (F1), so there is one to let go of, and nothing is left on it.
+    expect(FakeSocket.last!.close).toHaveBeenCalledOnce();
+    expect(FakeSocket.last!.onmessage).toBeNull();
   });
 
   it.each(['spoken stop', 'server limit', 'hidden tab', 'car during reply', 'car during save', 'late answer after interruption'])('detects speech over the room floor and handles %s', async (ending) => {
@@ -306,7 +310,7 @@ describe('Cal voice replies', () => {
       const stop = vi.fn();
       await act(async () => { grant({ getTracks: () => [{ stop }] } as unknown as MediaStream); await starting; });
       expect(stop).toHaveBeenCalledOnce();
-      expect(FakeSocket.last).toBeNull();
+      expect(FakeSocket.last!.close).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
     }
@@ -461,6 +465,13 @@ describe('Cal voice replies', () => {
     vi.stubGlobal('Audio', FakeAudio);
     vi.stubGlobal('MediaRecorder', Object.assign(class { state = 'recording'; start = vi.fn(); stop = vi.fn(); }, { isTypeSupported: () => true }));
     Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }) }, configurable: true });
+    // The recording now starts with the microphone, not with the socket's opening (F1), so a hands-free turn has a meter to watch: a quiet room.
+    vi.stubGlobal('AudioContext', class {
+      createMediaStreamSource = () => ({ connect() {} });
+      createAnalyser = () => ({ fftSize: 0, getFloatTimeDomainData: (samples: Float32Array) => samples.fill(0) });
+      resume = vi.fn().mockResolvedValue(undefined);
+      close = vi.fn().mockResolvedValue(undefined);
+    });
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:busy');
     vi.spyOn(URL, 'revokeObjectURL').mockReturnValue(undefined);
   }
@@ -581,6 +592,13 @@ describe('Cal voice replies played clip by clip (D354)', () => {
     vi.stubGlobal('Audio', FakeAudio);
     vi.stubGlobal('MediaRecorder', Object.assign(class { state = 'recording'; start = vi.fn(); stop = vi.fn(); }, { isTypeSupported: () => true }));
     Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }) }, configurable: true });
+    // The recording now starts with the microphone, not with the socket's opening (F1), so a hands-free turn has a meter to watch: a quiet room.
+    vi.stubGlobal('AudioContext', class {
+      createMediaStreamSource = () => ({ connect() {} });
+      createAnalyser = () => ({ fftSize: 0, getFloatTimeDomainData: (samples: Float32Array) => samples.fill(0) });
+      resume = vi.fn().mockResolvedValue(undefined);
+      close = vi.fn().mockResolvedValue(undefined);
+    });
     const blobs: Blob[] = [];
     vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => { blobs.push(blob as Blob); return `blob:${blobs.length}`; });
     const revoked: string[] = [];
