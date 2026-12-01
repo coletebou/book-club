@@ -116,14 +116,23 @@ export function calVoiceProbe(): void {
 
   // Reply audio through an element: when it is asked to play, when it plays, and when it ends.
   const watched = new WeakSet<HTMLMediaElement>();
+  // The short "one moment" cue (D355) is played by an element of its own, before the reply has begun: an element that is asked to
+  // play while no `speakingStart` or `clipStart` has arrived on this turn's socket is the cue. It is logged with the source `cue`,
+  // so it never stands in for the reply being audible.
+  const cues = new WeakSet<HTMLMediaElement>();
+  const sourceOf = (el: HTMLMediaElement) => (cues.has(el) ? 'cue' : (el.currentSrc || el.src).slice(0, 5));
   // oxlint-disable-next-line typescript/unbound-method -- called on the element below
   const play = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function probedPlay(this: HTMLMediaElement) {
-    mark('media.play', { src: (this.currentSrc || this.src).slice(0, 5) });
+    if (!watched.has(this)) {
+      const sinceSocket = log.slice(log.map((e) => e.k).lastIndexOf('ws.construct') + 1);
+      if (!sinceSocket.some((e) => e.k === 'ws.speakingStart' || e.k === 'ws.clipStart')) cues.add(this);
+    }
+    mark('media.play', { src: sourceOf(this) });
     if (!watched.has(this)) {
       watched.add(this);
-      for (const name of ['loadedmetadata', 'playing', 'waiting', 'stalled', 'ended', 'error']) {
-        this.addEventListener(name, () => mark(`media.${name}`, { src: (this.currentSrc || this.src).slice(0, 5), currentTime: this.currentTime, duration: Number.isFinite(this.duration) ? this.duration : -1 }));
+      for (const name of ['loadedmetadata', 'playing', 'waiting', 'stalled', 'pause', 'ended', 'error', 'volumechange']) {
+        this.addEventListener(name, () => mark(`media.${name}`, { src: sourceOf(this), currentTime: this.currentTime, duration: Number.isFinite(this.duration) ? this.duration : -1, volume: this.volume }));
       }
     }
     return play.call(this);

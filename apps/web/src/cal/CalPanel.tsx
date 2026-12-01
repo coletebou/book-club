@@ -11,7 +11,6 @@ import { appendDictation, stopCaptureOnCarPlay, stopCaptureWhenHidden } from '..
 import { keepBottomVisibleOnResize } from '../lib/scroll-viewport';
 import { useAudioState } from '../player/AudioProvider';
 import { listeningCaptureAllowed } from '../player/native-bridge';
-import { usePauseAudiobookWhile } from '../player/pauseWhile';
 import { type CalContentPart, type CalConversationSummary, type CalMessage, calApi } from '../lib/cal-api';
 import { draftStorageKey, readStoredDraft, writeStoredDraft } from '../lib/composer-drafts';
 import { streamCalMessage } from './text-reply';
@@ -250,10 +249,6 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
   /** A reply is on its way, typed or spoken, into the thread shown: it stays fixed (no switching, new chat or delete) until the reply is in. */
   const selectingThread = threadSelection !== 'ready';
   const busy = sending || voice.busy || dictating || startingVoice || selectingThread || threadLoading === 'refresh';
-  // D169: Cal talking pauses the audiobook, and a solo player stays paused after. It is a local
-  // hold, not a shared Pause: in a listening party, sync waits until his reply has finished, then
-  // rejoins the party's clock (otherwise sync would restart the book over him within a second).
-  usePauseAudiobookWhile(voice.handsFree || voice.recording || voice.speaking || voice.replying, { resumeAlone: false });
 
   useEffect(() => {
     void calApi.status(clubId).then(setStatus, () => setStatus({ enabled: false }));

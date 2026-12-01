@@ -38,7 +38,7 @@ vi.mock('../player/pauseWhile', () => ({ usePauseAudiobookWhile: () => undefined
 
 /** A stand-in for push-to-talk (jsdom has no microphone): a turn's state is set by each test. */
 const voice = vi.hoisted(() => ({
-  state: { supported: true, recording: false, speaking: false, replying: false, transcript: null as string | null, error: null as string | null, busy: false },
+  state: { supported: true, handsFree: false, handsFreeSupported: false, recording: false, speaking: false, replying: false, transcript: null as string | null, error: null as string | null, busy: false },
   start: vi.fn((_inConversation?: string) => Promise.resolve()),
   onTurnDone: undefined as ((id: string, replyId?: string) => void) | undefined,
   beforeTurn: undefined as (() => Promise<void>) | undefined,
@@ -99,7 +99,7 @@ beforeEach(() => {
     handlers.onDone?.(message(`reply-${text}`, 'assistant', `Answer to ${text}`));
   });
   vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => setTimeout(() => cb(0), 0));
-  voice.state = { supported: true, recording: false, speaking: false, replying: false, transcript: null, error: null, busy: false };
+  voice.state = { supported: true, handsFree: false, handsFreeSupported: false, recording: false, speaking: false, replying: false, transcript: null, error: null, busy: false };
   // jsdom lays nothing out, so it has no scrollTo for the panel's keep-the-latest-in-view effect.
   Element.prototype.scrollTo = vi.fn();
 });
@@ -503,6 +503,19 @@ describe('Cal panel threads (D183)', () => {
     expect(screen.getByTestId<HTMLButtonElement>('cal-thread-new').disabled).toBe(true);
     for (const row of screen.getAllByTestId<HTMLButtonElement>('cal-thread')) expect(row.disabled).toBe(true);
     for (const bin of screen.getAllByTestId<HTMLButtonElement>('cal-thread-delete')) expect(bin.disabled).toBe(true);
+  });
+
+  it('says Cal is waiting, not speaking, in a hands-free turn until his reply is playing (the wait cue is not his reply)', async () => {
+    voice.state = { ...voice.state, handsFree: true, handsFreeSupported: true, busy: true };
+    const view = renderPanel();
+    await settle();
+    const status = () => screen.getByTestId('cal-voice-status').textContent;
+    expect(status()).toBe('Waiting for Cal…');
+    expect(screen.queryByRole('button', { name: 'Interrupt reply' })).toBeNull();
+    voice.state = { ...voice.state, replying: true };
+    view.rerender(<MemoryRouter><CalPanel clubId="club_1" bookId={null} onClose={() => undefined} /></MemoryRouter>);
+    expect(status()).toBe('Cal is speaking…');
+    expect(screen.getByRole('button', { name: 'Interrupt reply' })).toBeTruthy();
   });
 
   it('the voice transcript belongs to the thread it was spoken in', async () => {

@@ -1,4 +1,4 @@
-import { runChatTurn } from '../anthropic';
+import { fastModeFor, runChatTurn } from '../anthropic';
 import { calBackendConfig } from '../backend';
 import { requireClubCalConsent } from '../consent';
 import { DeterministicFakeChatModel } from '../fake-model';
@@ -140,6 +140,8 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
         userId: input.userId,
         signal: input.signal,
         checkConsent: verifyActive,
+        // D355: the listener is waiting for the first words, and the model's thinking is most of that wait. Off unless the operator turns it on.
+        ...(fastModeFor(config) ? { fast: true as const } : {}),
         wholeSeries: input.wholeSeries,
         contextLine: contextLineFor(input.ctx, input.userId, bookId),
         history,

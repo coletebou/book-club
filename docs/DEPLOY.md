@@ -291,6 +291,7 @@ app as the name without the prefix) and recreate the app:
 cat >> deploy/.env <<'EOF'
 BOOKCLUB_ANTHROPIC_API_KEY=sk-ant-...
 # BOOKCLUB_CAL_EFFORT=low                    # adaptive thinking, low effort by default
+# BOOKCLUB_CAL_VOICE_SPEED=standard           # fast: spoken turns use the provider's fast mode (claude-opus-5-5, direct, not through a gateway): the same model, answers sooner, twice the price (D355). Anything but standard or fast stops the server from starting
 # BOOKCLUB_CAL_MODEL=claude-opus-5-5          # default; any current Claude model works
 # BOOKCLUB_CAL_EMBEDDING_PROVIDER=openai      # openai | gemini | fake (fake needs no key; tests only)
 BOOKCLUB_OPENAI_API_KEY=sk-...                # for CAL_EMBEDDING_PROVIDER=openai (the default) and/or CAL_STT_PROVIDER/CAL_TTS_PROVIDER=openai

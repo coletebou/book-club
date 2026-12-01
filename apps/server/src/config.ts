@@ -266,6 +266,12 @@ const ConfigSchema = z.object({
   CAL_SOL_INPUT_USD_PER_MILLION: z.preprocess(unsetIfEmpty, z.coerce.number().positive().optional()),
   CAL_SOL_OUTPUT_USD_PER_MILLION: z.preprocess(unsetIfEmpty, z.coerce.number().positive().optional()),
   CAL_EFFORT: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).default('low'),
+  /**
+   * `fast` runs a spoken turn's model calls in the provider's fast mode (D355): the same model and settings, its output (and so
+   * its thinking) at up to 2.5 times the speed, for twice the price. Only claude-opus-5-5 on the direct API has it; text chat and
+   * every other model are unaffected. `standard` (the default) changes nothing.
+   */
+  CAL_VOICE_SPEED: z.enum(['standard', 'fast']).default('standard'),
   /** Claude model for Cal's chat and voice brain. docs/claude-api skill: a strong default. */
   CAL_MODEL: z.string().default('claude-opus-5-5'),
   /** Where embeddings come from. `fake` is deterministic and used by tests; needs no key. */

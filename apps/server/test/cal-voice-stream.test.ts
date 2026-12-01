@@ -405,6 +405,47 @@ describe('Cal voice turns spoken sentence by sentence (D354)', () => {
     }
   });
 
+  it.each([
+    ['fast', 'claude-opus-5-5', 'fast'],
+    ['standard', 'claude-opus-5-5', undefined],
+    ['fast', 'anthropic.claude-opus-5-5', undefined],
+    ['fast', 'claude-sonnet-5-5', undefined],
+  ] as const)('asks the model for fast mode on a spoken turn only when it is configured and the model has it (CAL_VOICE_SPEED=%s, model %s) (D355)', async (speed, model, expected) => {
+    scriptModel(['A short reply that is spoken.']);
+    const stream = vi.spyOn(DeterministicFakeChatModel.prototype, 'stream');
+    const ownerId = app.ctx.db.get<{ user_id: string }>("SELECT user_id FROM memberships WHERE club_id = ? AND role = 'owner'", [clubId])!.user_id;
+    await runVoiceTurn({
+      ctx: app.ctx, config: { ...app.ctx.config, CAL_VOICE_SPEED: speed, CAL_MODEL: model }, stt: new FakeSttProvider(), tts: new FakeTtsProvider(), clubId, userId: ownerId, conversationId: await thread(), wholeSeries: false,
+      audio: new Uint8Array([1, 2, 3]), mimeType: 'audio/webm', streamSpeech: true, signal: new AbortController().signal,
+      onAudioChunk: () => undefined,
+    });
+    expect(stream.mock.calls.map(([params]) => (params as { speed?: string }).speed)).toEqual([expected]);
+  });
+
+  it('sends no fast mode through a configured gateway or base URL even when the model id matches, and counts that turn at the standard price (D355)', async () => {
+    const ownerId = app.ctx.db.get<{ user_id: string }>("SELECT user_id FROM memberships WHERE club_id = ? AND role = 'owner'", [clubId])!.user_id;
+    const run = async (config: Partial<typeof app.ctx.config>) => {
+      scriptModel(['A short reply that is spoken.']);
+      const stream = vi.spyOn(DeterministicFakeChatModel.prototype, 'stream');
+      await runVoiceTurn({
+        ctx: app.ctx, config: { ...app.ctx.config, CAL_MODEL: 'claude-opus-5-5', ...config }, stt: new FakeSttProvider(), tts: new FakeTtsProvider(), clubId, userId: ownerId, conversationId: await thread(), wholeSeries: false,
+        audio: new Uint8Array([1, 2, 3]), mimeType: 'audio/webm', streamSpeech: true, signal: new AbortController().signal,
+        onAudioChunk: () => undefined,
+      });
+      const speeds = stream.mock.calls.map(([params]) => (params as { speed?: string }).speed);
+      stream.mockRestore();
+      return speeds;
+    };
+    // The same model id, the same setting, three routes: only the direct one has fast mode.
+    expect(await run({ CAL_VOICE_SPEED: 'fast', ANTHROPIC_BASE_URL: undefined })).toEqual(['fast']);
+    expect(await run({ CAL_VOICE_SPEED: 'fast', ANTHROPIC_BASE_URL: 'http://127.0.0.1:8443' })).toEqual([undefined]);
+    expect(await run({ CAL_VOICE_SPEED: 'standard', ANTHROPIC_BASE_URL: 'http://127.0.0.1:8443' })).toEqual([undefined]);
+    const costs = app.ctx.db.all<{ cost_usd: number }>("SELECT cost_usd FROM cal_cost_log WHERE kind = 'chat' ORDER BY created_at, rowid").map((c) => c.cost_usd);
+    expect(costs).toHaveLength(3);
+    expect(costs[0]).toBeCloseTo(costs[2]! * 2, 10);
+    expect(costs[1]).toBeCloseTo(costs[2]!, 10);
+  });
+
   it.each([undefined, false])('gives a client that did not ask for streamed speech exactly today’s messages (streamSpeech: %s)', async (flag) => {
     scriptModel(['One reply in a single piece. And a second one follows here.']);
     const speak = speakSpy();

@@ -136,6 +136,12 @@ function l1Milestones(log: readonly ProbeEntry[], marks: readonly ServerMark[]) 
   // The reply's audio only: the voice hook plays it from an object URL, so a sound the page makes for another reason is not counted.
   const replyAudio = (name: string) => after.filter((e) => e.k === name && e.d?.src === 'blob:');
   const playing = replyAudio('media.playing').at(0);
+  // The "one moment" cue (D355): the probe tags its element `cue`. When it began to play, and when it was cut (or ended).
+  const cueEvents = (name: string) => after.filter((e) => e.k === name && e.d?.src === 'cue');
+  const cuePlaying = cueEvents('media.playing').at(0);
+  const cueStopped = [...cueEvents('media.pause'), ...cueEvents('media.ended')].sort((a, b) => a.t - b.t).at(0);
+  // The cue is faded out under the reply's first clip (D355): when its volume first dropped, and the level it had been brought to by then.
+  const cueQuieter = cueEvents('media.volumechange').find((e) => typeof e.d?.volume === 'number' && e.d.volume < 1);
   const audible = playing?.t ?? null;
   const stop = log.slice(0, endIndex).reverse().find((e) => e.k === 'stopClick');
   const done = after.find((e) => e.k === 'ws.turnDone');
@@ -172,6 +178,9 @@ function l1Milestones(log: readonly ProbeEntry[], marks: readonly ServerMark[]) 
       firstAudioChunk: rel(firstAt(after, 'ws.audio'), t0),
       firstClipEnd: rel(clipEnds.at(0)?.t ?? null, t0),
       firstAudible: firstAudibleMs,
+      waitCuePlaying: rel(cuePlaying?.t ?? null, t0),
+      waitCueFadeStarted: rel(cueQuieter?.t ?? null, t0),
+      waitCueStopped: rel(cueStopped?.t ?? null, t0),
       lastClipEnd: rel(clipEnds.at(-1)?.t ?? null, t0),
       speakingEnd: rel(firstAt(after, 'ws.speakingEnd'), t0),
       turnDone: rel(done?.t ?? null, t0),
@@ -200,7 +209,7 @@ function l1Milestones(log: readonly ProbeEntry[], marks: readonly ServerMark[]) 
       endedEvents: ends.length,
       pageErrors: after.filter((e) => e.k === 'ws.error' || e.k === 'media.error').map((e) => e.k),
       /** Sounds the page made that were not the reply (not counted as audible). */
-      otherSounds: after.filter((e) => (e.k === 'media.playing' && e.d?.src !== 'blob:') || e.k === 'webaudio.start').length,
+      otherSounds: after.filter((e) => (e.k === 'media.playing' && e.d?.src !== 'blob:' && e.d?.src !== 'cue') || e.k === 'webaudio.start').length,
     },
     serverMsAfterT0: marks.map((m) => ({ name: m.name, ms: rel(m.at, t0), ...(m.detail ? { detail: m.detail } : {}) })),
   };
