@@ -50,7 +50,7 @@ public struct CarVoice: Decodable, Equatable {
 
 public struct CarNav: Decodable, Equatable {
   public let seq: Int
-  /** "nowPlaying", "chapters", "message", and (D232) "sheet", "voice" or "dismiss". */
+  /** Includes "menu" for a pushed list and "sheet" for the legacy action sheet (D352). */
   public let to: String
   public let message: String?
   /** A sheet's choices. */
@@ -65,13 +65,30 @@ public struct CarNav: Decodable, Equatable {
     self.actions = actions
     self.voice = voice
   }
+
+  /** The list limit counts items across all sections. Page instead of dropping any (D352). */
+  func menuPages(limitedTo limit: Int) -> [[CarAction]] {
+    guard limit > 0, let actions else { return [] }
+    return stride(from: 0, to: actions.count, by: limit).map { Array(actions.dropFirst($0).prefix(limit)) }
+  }
 }
 
-/** One of Now Playing's buttons (D232): an SF Symbol of the app's own, or one of CarPlay's ("rate"). */
+/** Legacy button fields stay on the wire. Build 12 prefers the supplied text (D351). */
 public struct CarButton: Decodable, Equatable {
   public let id: String
   public let symbol: String?
   public let system: String?
+  public let text: String?
+
+  enum Content: Equatable {
+    case text(String), symbol(String), systemRate
+  }
+
+  var content: Content? {
+    if let text, !text.isEmpty { return .text(text) }
+    if system == "rate" { return .systemRate }
+    return symbol.map(Content.symbol)
+  }
 }
 
 /** Now Playing's own controls (D232): its buttons, and the title of the button that opens the chapters. */

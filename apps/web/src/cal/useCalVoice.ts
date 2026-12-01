@@ -26,7 +26,7 @@ export type ReplyVoice =
 export type CalVoiceMode = 'push-to-talk' | 'hands-free';
 
 /**
- * A reply the server speaks clip by clip while Cal is still writing it (D347): `clipStart`, the
+ * A reply the server speaks clip by clip while Cal is still writing it (D354): `clipStart`, the
  * clip's audio, `clipEnd`, once per sentence, then `speakingEnd`. Each clip is one complete file,
  * played in order on the one audio element as soon as it is whole. A server that sends no clip
  * markers (an older one) leaves `active` false and the reply plays as one file at `speakingEnd`.
@@ -67,7 +67,7 @@ export interface CalVoiceState {
   readonly handsFree: boolean;
   readonly recording: boolean;
   readonly speaking: boolean;
-  /** Cal's spoken reply is playing: from its first clip (D347), or, from a server that sends one file, once `speaking` ends. */
+  /** Cal's spoken reply is playing: from its first clip (D354), or, from a server that sends one file, once `speaking` ends. */
   readonly replying: boolean;
   readonly transcript: string | null;
   /** The voice of the reply on its way or playing; null before the first reply of a turn. */
@@ -230,7 +230,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     void el.play().catch(() => finished(false));
   }, [disposeReply]);
 
-  /** The reply is over (D347): the last clip ended, or one could not play. Once, whichever comes first. */
+  /** The reply is over (D354): the last clip ended, or one could not play. Once, whichever comes first. */
   const finishClips = useCallback((reply: ClipReply, played: boolean) => {
     if (clipsRef.current !== reply || reply.finished) return;
     reply.finished = true;
@@ -353,7 +353,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           const recorder = new MediaRecorder(input, mimeType ? { mimeType } : undefined);
           recorderRef.current = recorder;
           const type = recorder.mimeType || mimeType || 'audio/webm';
-          // streamSpeech: the server may speak the reply clip by clip while it is written (D347); a server that does not know it sends one file.
+          // streamSpeech: the server may speak the reply clip by clip while it is written (D354); a server that does not know it sends one file.
           const startMessage = JSON.stringify({ type: 'start', mimeType: type, handsFree: continuous, streamSpeech: true });
           const audio: Blob[] = [];
           let finished = false;

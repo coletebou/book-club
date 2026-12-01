@@ -1,8 +1,9 @@
-import { AudioLocatorSchema, CarCalReplySchema, type CarCalQuestion, type CarCalReply } from '@bookclub/shared';
+import { CarCalReplySchema, SiriCalReplySchema, type CarCalQuestion, type CarCalReply, type SiriCalReply } from '@bookclub/shared';
 import { type LiveAudioPlace, type NativeAudioEngine } from '../audio/NativeAudioEngine';
 import { type CarPlayDriver } from './CarPlayDriver';
 import { type CarVoice } from './model';
 import { ONE_MOMENT_MP3 } from './oneMoment';
+import { nearbySavedAudioLocator, readSavedAudioProgress } from './savedAudioPlace';
 
 type SpokenAudio = Pick<CarCalReply, 'mimeType' | 'audioBase64'>;
 type VoiceEvent = 'shown' | 'unavailable' | 'cancel' | 'closed';
@@ -13,15 +14,14 @@ const STATES = [
   { id: 'answering', title: 'Cal is speaking', symbol: 'waveform' },
 ] as const;
 const QUESTIONS = [
+  { id: 'cal:anything', title: 'Ask anything' },
   { id: 'cal:recap', title: 'Recap the last ten minutes' },
   { id: 'cal:scene', title: 'Who is in this scene?' },
   { id: 'cal:club', title: 'What did the club say here?' },
-  { id: 'cancel', title: 'Cancel', style: 'cancel' },
 ] as const;
 
 const WAIT_CUE_MS = 2_000;
 const REQUEST_TIMEOUT_MS = 35_000;
-const MAX_PLACE_RETRY_DRIFT_MS = 1_000;
 
 interface Turn {
   readonly controller: AbortController;
@@ -33,9 +33,10 @@ interface CarCalDeps {
   readonly engine: Pick<NativeAudioEngine, 'livePlace' | 'flushPlace' | 'withCarSpeech'>;
   readonly request: (here: LiveAudioPlace, question: CarCalQuestion, signal: AbortSignal, reflush: RetryPlace) => Promise<CarCalReply>;
   readonly playAudio: (audio: SpokenAudio, play: (uri: string) => Promise<void>, signal: AbortSignal) => Promise<void>;
+  readonly siriAvailable?: boolean;
 }
 
-class CarCalError extends Error {}
+export class CarCalError extends Error {}
 
 /** Prepared spoken answers while audiobook playback is paused (D245). */
 export class CarCal {
@@ -49,8 +50,12 @@ export class CarCal {
 
   open(car: CarPlayDriver, sheets: boolean): void | Promise<void> {
     if (this.turn) { this.cancel(); return; }
-    if (!sheets) return this.ask(car, 'recap');
-    car.sheet('Ask Cal', QUESTIONS, 'cal:recap');
+    if (!car.supportsMenus(sheets)) return this.ask(car, 'recap');
+    car.menu('Ask Cal', this.deps.siriAvailable ? QUESTIONS : QUESTIONS.slice(1), 'cal:recap');
+  }
+
+  explainSiri(car: CarPlayDriver): void {
+    car.message('Say “Ask Cal in Book Club”');
   }
 
   cancel(): void {
@@ -117,8 +122,8 @@ function voice(turn: Turn): CarVoice {
   return { states: STATES, state: turn.phase, cancel: 'Cancel' };
 }
 
-async function conflictCode(response: Response): Promise<unknown> {
-  if (response.status !== 409) return null;
+export async function carResponseCode(response: Response): Promise<unknown> {
+  if (response.status !== 409 && response.status !== 403) return null;
   const detail = await response.json().catch(() => null) as { error?: { code?: unknown } } | null;
   return detail?.error?.code;
 }
@@ -130,10 +135,24 @@ export async function requestCarCalAvailability(serverUrl: string, fetcher: type
   return typeof body?.enabled === 'boolean' ? body.enabled : null;
 }
 
-export async function requestCarCal(
+export function requestCarCal(
   serverUrl: string, fetcher: typeof fetch, here: LiveAudioPlace, question: CarCalQuestion, signal: AbortSignal,
   reflush?: RetryPlace,
 ): Promise<CarCalReply> {
+  return requestSpoken(serverUrl, fetcher, here, (locator) => ({ question, editionId: here.editionId, locator, audioOnly: true }), signal, CarCalReplySchema, reflush);
+}
+
+export function requestSiriCal(
+  serverUrl: string, fetcher: typeof fetch, here: LiveAudioPlace, questionText: string, signal: AbortSignal,
+): Promise<SiriCalReply> {
+  return requestSpoken(serverUrl, fetcher, here, (locator) => ({ delivery: 'siri', questionText, editionId: here.editionId, locator }), signal, SiriCalReplySchema);
+}
+
+async function requestSpoken<T>(
+  serverUrl: string, fetcher: typeof fetch, here: LiveAudioPlace,
+  bodyFor: (locator: LiveAudioPlace['locator']) => object,
+  signal: AbortSignal, schema: { parse(value: unknown): T }, reflush?: RetryPlace,
+): Promise<T> {
   const userId = here.userId;
   if (!userId) throw new CarCalError('Sign-in required');
   if (signal.aborted) throw new CarCalError('Cal request cancelled');
@@ -147,34 +166,31 @@ export async function requestCarCal(
     ...request,
     method: 'POST',
     headers: { ...request.headers, 'content-type': 'application/json' },
-    body: JSON.stringify({ question, editionId: here.editionId, locator, audioOnly: true }),
+    body: JSON.stringify(bodyFor(locator)),
   });
   try {
     let response = await send(here.locator);
-    let conflict = await conflictCode(response);
+    let conflict = await carResponseCode(response);
     for (let retry = 0; retry < 2 && conflict === 'place_unavailable' && !controller.signal.aborted; retry++) {
       // Another save can be just ahead of or behind the tap. The server still requires
       // the exact saved locator and applies its spoiler gate at that locator (D245).
-      const progress = await fetcher(`${bookUrl}/progress`, request)
-        .then(async (found) => found.ok ? await found.json() as { mine?: { editionId?: unknown; locator?: unknown } | null } | null : null)
-        .catch(() => null);
+      const progress = await readSavedAudioProgress(fetcher, bookUrl, request);
       if (controller.signal.aborted) break;
       if (progress?.mine === null) {
         if (reflush && await reflush(here, controller.signal, null) && !controller.signal.aborted) {
           response = await send(here.locator);
-          conflict = await conflictCode(response);
+          conflict = await carResponseCode(response);
         }
         break;
       }
-      const saved = AudioLocatorSchema.safeParse(progress?.mine?.locator);
-      const nearby = saved.success && progress?.mine?.editionId === here.editionId && saved.data.track === here.locator.track
-        && Math.abs(here.locator.ms - saved.data.ms) <= MAX_PLACE_RETRY_DRIFT_MS;
-      if (!nearby) break;
-      response = await send(saved.data);
-      conflict = await conflictCode(response);
+      const locator = nearbySavedAudioLocator(here, progress);
+      if (!locator) break;
+      response = await send(locator);
+      conflict = await carResponseCode(response);
     }
     if (response.status === 401) throw new CarCalError('Sign-in required');
     if (response.status === 402) throw new CarCalError('Cal has reached the monthly budget');
+    if (response.status === 403 && conflict === 'cal_consent_required') throw new CarCalError('Cal needs AI consent');
     if (response.status === 404) throw new CarCalError('Cal is unavailable');
     if (response.status === 429 || response.status === 503) throw new CarCalError('Cal is busy. Try again shortly');
     if (response.status === 504) throw new CarCalError('Cal took too long to answer');
@@ -184,7 +200,7 @@ export async function requestCarCal(
       throw new CarCalError('Listening place has not synced');
     }
     if (!response.ok) throw new CarCalError('Cal could not answer');
-    return CarCalReplySchema.parse(await response.json());
+    return schema.parse(await response.json());
   } catch (error) {
     if (controller.signal.aborted && !signal.aborted) throw new CarCalError('Cal took too long to answer');
     throw error;

@@ -24,6 +24,8 @@ import { coverSrc } from '../components/BookCard';
 import { ClubBar, barMembers } from '../components/ClubBar';
 import { Icon } from '../components/Icon';
 import { ChatSheet } from '../live/ChatSheet';
+import { AudioVoiceMemo } from '../components/QuickVoiceMemo';
+import { NoteMedia } from '../components/NoteMediaView';
 import { PartyBar } from '../live/PartyBar';
 import { VoiceBar } from '../live/VoiceBar';
 import { type MeetingReachedInfo, meetingReachedInfo } from '../components/Meeting';
@@ -402,6 +404,7 @@ export default function ListenPage() {
           <span className="reader-book">{b.title}</span>
           <span className="reader-chapter">{heardLabel}</span>
         </div>
+        {loaded ? <AudioVoiceMemo bookId={b.id} testId="quick-voice-memo-player" onSaved={(id) => setSheet([id])} /> : null}
         <button type="button" className="icon-btn" aria-label="Track list" aria-expanded={showTracks && loaded} disabled={!loaded} onClick={() => setShowTracks((v) => !v)} data-testid="toggle-tracks">
           <Icon name="toc" />
         </button>
@@ -589,6 +592,7 @@ export default function ListenPage() {
               {nearby.map((c) => (
                 <li key={c.id} className="note" data-testid="nearby-note">
                   <strong>{c.userId === selfId ? 'You' : c.authorName}</strong> {c.reaction ?? ''} {c.hidden ? null : c.text}
+                  {c.media?.some((media) => media.kind === 'voice') ? <NoteMedia comment={c} /> : null}
                 </li>
               ))}
             </ul>

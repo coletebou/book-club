@@ -16,7 +16,7 @@ final class WatchSession: NSObject, ObservableObject, WCSessionDelegate {
     WCSession.default.activate()
   }
 
-  /** "toggle", "back" or "forward", to the iPhone; nothing when it cannot be reached. */
+  /** Send a player command to the iPhone if it can be reached. */
   func send(_ command: String) {
     let session = WCSession.default
     guard session.activationState == .activated, session.isReachable else { return }

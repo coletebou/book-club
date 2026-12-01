@@ -30,6 +30,12 @@ describe('Cal’s spoken answers for CarPlay', () => {
   }
 
   const ask = (client: Client, body = question()) => client.post(`/api/books/${bookId}/cal/spoken`, body);
+  const spokenUrl = () => `/api/books/${bookId}/cal/spoken`;
+  const siriQuestion = (questionText = 'What did the character pick up?', locator = at(0.55)) =>
+    ({ delivery: 'siri', questionText, locator, editionId });
+  const userHeader = async (client: Client) => ({
+    'x-bookclub-user': (await client.json<{ user: { id: string } }>(client.get('/api/me'), 200)).user.id,
+  });
 
   async function reader(): Promise<Client> {
     const client = await joinClub(app, club, `Reader ${++readers}`);
@@ -107,6 +113,91 @@ describe('Cal’s spoken answers for CarPlay', () => {
     expect(Buffer.from(answer.audioBase64, 'base64').toString()).toContain('voice:cal');
   });
 
+  it('requires a current signed-in account, provider consent and the exact place for Siri', async () => {
+    const member = await joinClub(app, club, 'Siri Consent Reader');
+    const headers = await userHeader(member);
+    const post = (body = siriQuestion()) => member.post(spokenUrl(), body, headers);
+    expect((await app.client().post(spokenUrl(), siriQuestion())).statusCode).toBe(401);
+    expect((await member.post(spokenUrl(), siriQuestion())).statusCode).toBe(409);
+    expect((await member.post(spokenUrl(), siriQuestion(), { 'x-bookclub-user': 'different-account' })).statusCode).toBe(409);
+    const denied = await post();
+    expect(denied.statusCode).toBe(403);
+    expect(denied.json()).toMatchObject({ error: { code: 'cal_consent_required' } });
+    await allowCal(member);
+    expect((await post()).json()).toMatchObject({ error: { code: 'place_unavailable' } });
+    await savedProgress(member);
+    expect((await post(siriQuestion('What happened?', at(0.62)))).json()).toMatchObject({ error: { code: 'place_unavailable' } });
+    expect((await post(siriQuestion('x'.repeat(401)))).statusCode).toBe(400);
+    expect((await post(siriQuestion(' '))).statusCode).toBe(400);
+    const allowed = await post();
+    expect(allowed.statusCode, allowed.body).toBe(200);
+    expect(allowed.headers['cache-control']).toBe('private, no-store');
+    expect(allowed.json()).toEqual({ answer: expect.stringContaining('silver scarf') });
+    expect(allowed.body).not.toMatch(/copper key|emerald crown|audioBase64/);
+  });
+
+  it('accepts a 400-character Siri question and bounds the dialog produced by Cal', async () => {
+    const member = await reader();
+    await savedProgress(member);
+    const headers = await userHeader(member);
+    const stream = vi.spyOn(DeterministicFakeChatModel.prototype, 'stream').mockReturnValueOnce({
+      on: () => {},
+      finalMessage: async () => ({
+        content: [{ type: 'text', text: 'a'.repeat(500), citations: null }],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 } as Anthropic.Usage,
+      }),
+    });
+    const speak = vi.spyOn(FakeTtsProvider.prototype, 'speak');
+    try {
+      const body = await member.json(member.post(spokenUrl(), siriQuestion('q'.repeat(400)), headers), 200);
+      expect(body).toEqual({ answer: 'a'.repeat(400) });
+      expect(speak).not.toHaveBeenCalled();
+      expect(stream.mock.calls[0]?.[0].messages).toEqual(expect.arrayContaining([
+        expect.objectContaining({ role: 'user', content: expect.stringContaining('q'.repeat(400)) }),
+      ]));
+    } finally {
+      stream.mockRestore();
+      speak.mockRestore();
+    }
+  });
+
+  it('fails closed until the private note contract is deployed and then only shows the note to its author', async () => {
+    const member = await reader();
+    const headers = await userHeader(member);
+    await savedProgress(member);
+    const route = `/api/books/${bookId}/comments/private`;
+    const body = { editionId, locator: at(0.55), text: 'Siri keeps this note private', visibility: 'private', clientId: 'siri-note-replay' };
+    const capability = await member.get(route, headers);
+    const hasContract = app.ctx.db.all<{ name: string }>('PRAGMA table_info(comments)').some((column) => column.name === 'visibility');
+    if (hasContract) {
+      await savedProgress(owner);
+      expect(capability.json()).toEqual({ visibility: 'private' });
+      expect((await member.post(route, { ...body, locator: at(0.62) }, headers)).statusCode).toBe(409);
+      const created = await member.post(route, body, headers);
+      expect(created.statusCode).toBe(201);
+      expect(created.json()).toMatchObject({ visibility: 'private', text: body.text });
+      await member.json(member.put(`/api/books/${bookId}/progress`, { editionId, locator: at(0.62), readSpans: [], at: Date.now() + 100 }), 200);
+      const replay = await member.post(route, body, headers);
+      expect(replay.statusCode).toBe(200);
+      expect(replay.json()).toMatchObject({
+        id: created.json<{ id: string }>().id, visibility: 'private', text: body.text, locator: body.locator,
+      });
+      const view = `/api/books/${bookId}/comments/view`;
+      const authorView = await member.post(view);
+      expect(authorView.statusCode).toBe(200);
+      expect(authorView.json<{ text?: string }[]>().filter((note) => note.text === body.text)).toHaveLength(1);
+      const clubView = await owner.post(view);
+      expect(clubView.statusCode).toBe(200);
+      expect(clubView.body).not.toContain(body.text);
+    } else {
+      expect(capability.statusCode).toBe(404);
+      expect((await member.post(route, body, headers)).statusCode).toBe(404);
+      expect((await member.get(`/api/books/${bookId}/comments`)).body).not.toContain(body.text);
+    }
+    expect((await owner.get(`/api/books/${bookId}/comments`)).body).not.toContain(body.text);
+  });
+
   it('accepts a Cal retry only while the observed progress is still current', async () => {
     const member = await reader();
     const progress = `/api/books/${bookId}/progress`;
@@ -159,10 +250,15 @@ describe('Cal’s spoken answers for CarPlay', () => {
     }
     const member = await reader();
     await savedProgress(member);
+    const notes = `/api/books/${bookId}/comments`;
+    for (const [author, text] of [[owner, 'secret amber necklace'], [member, 'secret lilac compass']] as const) {
+      await author.json(author.post(notes, { editionId, locator: at(0.12), text, visibility: 'private', aboutHere: true }), 201);
+    }
     const res = await ask(member, question('club'));
     expect(res.statusCode, res.body).toBe(200);
     expect(CarCalReplySchema.parse(res.json()).answer).toContain('scarf was blue');
     expect(res.body).not.toContain('copper key');
+    expect(res.body).not.toMatch(/amber necklace|lilac compass/);
   });
 
   it('uses the original audio timings even while the existing search index is stale', async () => {
@@ -263,10 +359,13 @@ describe('Cal’s spoken answers for CarPlay', () => {
       expect(stale.json()).toMatchObject({ error: { code: 'place_unavailable' } });
     }
     await savedProgress(member);
+    const headers = await userHeader(member);
     for (let i = 0; i < 4; i++) {
-      expect((await ask(member)).statusCode).toBe(200);
+      const response = i % 2 === 0 ? await member.post(spokenUrl(), siriQuestion(), headers) : await ask(member);
+      expect(response.statusCode).toBe(200);
     }
     expect((await ask(member)).statusCode).toBe(429);
+    expect((await member.post(spokenUrl(), siriQuestion(), headers)).statusCode).toBe(429);
     const thread = await member.json<{ id: string }>(member.post(`/api/clubs/${club.id}/cal/conversations`, { bookId }), 201);
     for (let i = 0; i < 2; i++) {
       expect((await member.post(`/api/cal/conversations/${thread.id}/messages`, { text: 'Who is here?' })).statusCode).toBe(200);
@@ -417,5 +516,6 @@ describe('Cal’s spoken answers for CarPlay', () => {
     const refused = await ask(member);
     expect(refused.statusCode).toBe(402);
     expect(refused.json()).toMatchObject({ error: { code: 'spend_cap' } });
+    expect((await member.post(spokenUrl(), siriQuestion(), await userHeader(member))).statusCode).toBe(402);
   });
 });

@@ -42,6 +42,11 @@ public final class BookClubCarPlay: NSObject, CPNowPlayingTemplateObserver, CPIn
   private var controlsDrawn = false
   /** The chapters pushed from Now Playing's Up Next button, while they are on the stack. */
   private weak var upNextList: CPListTemplate?
+  private weak var menuList: CPListTemplate?
+  private var menuSeq: Int?
+  private var menuTransition = false
+  private var menuLimit = 0
+  private var sessionConfiguration: CPSessionConfiguration?
   /** The voice screen, while it is up, and the states it was made with. */
   private var voice: CPVoiceControlTemplate?
   private var voiceStates: [CarVoiceState] = []
@@ -80,6 +85,7 @@ public final class BookClubCarPlay: NSObject, CPNowPlayingTemplateObserver, CPIn
     nowPlaying.add(self)
     interface.delegate = self
     self.interface = interface
+    sessionConfiguration = CPSessionConfiguration(delegate: self)
     screens = Screens(tabs: tabs, continueList: continueList, booksList: booksList, chaptersList: chaptersList)
     controlsDrawn = false
     draw()
@@ -104,10 +110,14 @@ public final class BookClubCarPlay: NSObject, CPNowPlayingTemplateObserver, CPIn
     CPNowPlayingTemplate.shared.remove(self)
     interface?.delegate = nil
     interface = nil
+    sessionConfiguration = nil
     screens = nil
     voice = nil
     voiceStates = []
     upNextList = nil
+    menuList = nil
+    menuSeq = nil
+    menuTransition = false
     controlsDrawn = false
     // The page may have the player back now (NativeAudioEngine's `carDisconnected`).
     connection.setConnected(false)
@@ -155,12 +165,22 @@ public final class BookClubCarPlay: NSObject, CPNowPlayingTemplateObserver, CPIn
     if let title = controls?.upNext { nowPlaying.upNextTitle = title }
   }
 
-  /** One of Now Playing's buttons: CarPlay's own speed button, or an SF Symbol; nil for a symbol this iOS lacks. */
+  /** The selected speed label, an SF Symbol, or the stock rate button for older models. */
   private func button(_ button: CarButton) -> CPNowPlayingButton? {
     let tapped: (CPNowPlayingButton) -> Void = { [weak self] _ in self?.send("control:\(button.id)") }
-    if button.system == "rate" { return CPNowPlayingPlaybackRateButton(handler: tapped) }
-    guard let symbol = button.symbol, let image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)) else { return nil }
-    return CPNowPlayingImageButton(image: image, handler: tapped)
+    switch button.content {
+    case .text(let label):
+      let scale = interface?.carTraitCollection.displayScale ?? 2
+      let image = CarPlayRateImage.make(label, scale: scale > 0 ? scale : 2)
+      return CPNowPlayingImageButton(image: image, handler: tapped)
+    case .systemRate:
+      return CPNowPlayingPlaybackRateButton(handler: tapped)
+    case .symbol(let symbol):
+      guard let image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)) else { return nil }
+      return CPNowPlayingImageButton(image: image, handler: tapped)
+    case nil:
+      return nil
+    }
   }
 
   private func chapterSections(_ chapters: CarChapters?) -> [CPListSection] {
@@ -180,7 +200,12 @@ public final class BookClubCarPlay: NSObject, CPNowPlayingTemplateObserver, CPIn
   }
 
   private func follow(_ nav: CarNav) {
-    guard let interface, let screens else { return }
+    guard let interface, let screens, !menuTransition else { return }
+    if let list = menuList, closeMenu(list, then: { [weak self] closed in
+      guard let self, let latest = self.model.nav else { return }
+      if !closed && latest.to == "menu" { self.send("menu:unavailable:\(latest.seq)") }
+      else { self.follow(latest) }
+    }) { return }
     switch nav.to {
     case "nowPlaying":
       // Already showing, on the stack under the chapters, or not there yet.
@@ -199,16 +224,25 @@ public final class BookClubCarPlay: NSObject, CPNowPlayingTemplateObserver, CPIn
       }
     case "message":
       present(CPAlertTemplate(titleVariants: [nav.message ?? ""], actions: [
-        CPAlertAction(title: "OK", style: .cancel) { [weak self] _ in self?.dismiss() },
+        CPAlertAction(title: "OK", style: .default) { [weak self] _ in self?.dismiss() },
       ]))
+    case "menu":
+      showMenu(nav, on: interface)
     case "sheet":
-      let actions = (nav.actions ?? []).map { action in
-        CPAlertAction(title: action.title, style: style(action.style)) { [weak self] _ in
+      guard let choices = nav.actions, !choices.isEmpty else { break }
+      let available = choices.contains { $0.id == "cancel" || $0.style == "cancel" }
+        ? choices : choices + [CarAction(id: "cancel", title: "Cancel", style: nil)]
+      // Old bundles may still send an unpaged sheet. Keep all choices reachable in build 12.
+      if available.count > 3 {
+        showMenu(nav, on: interface)
+        break
+      }
+      let actions = available.map { action in
+        CPAlertAction(title: action.title, style: action.style == "destructive" ? .destructive : .default) { [weak self] _ in
           self?.dismiss()
           self?.send("control:\(action.id)")
         }
       }
-      guard !actions.isEmpty else { break }
       // An audio app may show an action sheet from iOS 17; before it CarPlay throws.
       if #available(iOS 17.0, *) {
         present(CPActionSheetTemplate(title: nav.message, message: nil, actions: actions))
@@ -224,12 +258,98 @@ public final class BookClubCarPlay: NSObject, CPNowPlayingTemplateObserver, CPIn
     }
   }
 
-  private func style(_ style: String?) -> CPAlertAction.Style {
-    switch style {
-    case "cancel": return .cancel
-    case "destructive": return .destructive
-    default: return .default
+  private func showMenu(_ nav: CarNav, on interface: CPInterfaceController) {
+    menuLimit = CPListTemplate.maximumItemCount
+    let pages = nav.menuPages(limitedTo: menuLimit)
+    guard !pages.isEmpty else { send("menu:unavailable:\(nav.seq)"); return }
+    let list = CPListTemplate(title: nav.message, sections: [])
+    menuList = list
+    menuSeq = nav.seq
+    menuTransition = true
+    drawMenuPage(0, pages: pages, in: list)
+    let push = { [weak self, weak interface] in
+      guard let self, let interface, self.interface === interface else { return }
+      guard self.navSeq == nav.seq else {
+        self.menuList = nil
+        self.menuSeq = nil
+        self.finishMenuTransition(after: nav.seq)
+        return
+      }
+      interface.pushTemplate(list, animated: true) { [weak self, weak interface] ok, _ in
+        guard let self, let interface, self.interface === interface else { return }
+        if !ok {
+          self.menuList = nil
+          self.menuSeq = nil
+          self.send("menu:unavailable:\(nav.seq)")
+        }
+        self.finishMenuTransition(after: nav.seq)
+      }
     }
+    if interface.presentedTemplate != nil {
+      voice = nil
+      interface.dismissTemplate(animated: false) { _, _ in push() }
+    } else {
+      push()
+    }
+  }
+
+  /** While a list is moving, only the newest waiting navigation matters. */
+  private func finishMenuTransition(after seq: Int) {
+    menuTransition = false
+    if let latest = model.nav, latest.seq != seq { follow(latest) }
+  }
+
+  private func drawMenuPage(_ index: Int, pages: [[CarAction]], in list: CPListTemplate) {
+    let actions = pages.isEmpty ? [] : pages[index]
+    let rows = actions.map { action in
+      let row = CPListItem(text: action.title, detailText: nil)
+      row.handler = { [weak self, weak list] _, completion in
+        completion()
+        guard let self, let list, let seq = self.menuSeq, self.navSeq == seq else { return }
+        self.closeMenu(list) { [weak self] closed in
+          guard let self else { return }
+          if self.navSeq == seq {
+            if closed { self.send("control:\(action.id)") }
+          } else if let latest = self.model.nav {
+            self.follow(latest)
+          }
+        }
+      }
+      return row
+    }
+    list.updateSections(rows.isEmpty ? [] : [CPListSection(items: rows)])
+    // More uses the bar so every available row stays usable, including at a one-row limit.
+    list.trailingNavigationBarButtons = index + 1 < pages.count ? [
+      CPBarButton(title: "More") { [weak self, weak list] _ in
+        guard let self, let list, self.menuList === list, self.interface?.topTemplate === list else { return }
+        self.drawMenuPage(index + 1, pages: pages, in: list)
+      },
+    ] : []
+  }
+
+  @discardableResult
+  private func closeMenu(_ list: CPListTemplate, then: @escaping (Bool) -> Void) -> Bool {
+    guard let interface, menuList === list else { return false }
+    let seq = menuSeq
+    menuList = nil
+    menuSeq = nil
+    guard interface.topTemplate === list else { return false }
+    menuTransition = true
+    interface.popTemplate(animated: true) { [weak self, weak interface] ok, _ in
+      guard let self, let interface, self.interface === interface else { return }
+      self.menuTransition = false
+      if !ok && interface.topTemplate === list {
+        if self.navSeq == seq {
+          self.menuList = list
+          self.menuSeq = seq
+        } else {
+          list.updateSections([])
+          list.trailingNavigationBarButtons = []
+        }
+      }
+      then(ok)
+    }
+    return true
   }
 
   /** Shows a template over the others, in place of one already up: CarPlay takes one at a time. */
@@ -271,12 +391,10 @@ public final class BookClubCarPlay: NSObject, CPNowPlayingTemplateObserver, CPIn
       let image = state.symbol.flatMap { UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 96, weight: .regular)) }
       return CPVoiceControlState(identifier: state.id, titleVariants: [state.title], image: image, repeats: true)
     })
-    if let cancel = next.cancel {
-      template.leadingNavigationBarButtons = [CPBarButton(title: cancel) { [weak self] _ in
-        self?.dismiss()
-        self?.send("voice:cancel")
-      }]
-    }
+    template.leadingNavigationBarButtons = [CPBarButton(title: next.cancel ?? "Cancel") { [weak self] _ in
+      self?.dismiss()
+      self?.send("voice:cancel")
+    }]
     present(template) { [weak self] in
       guard let self else { return }
       self.voice = template
@@ -306,6 +424,12 @@ public final class BookClubCarPlay: NSObject, CPNowPlayingTemplateObserver, CPIn
       voice = nil
       send("voice:closed")
     }
+    if aTemplate === menuList, let seq = menuSeq,
+       interface?.templates.contains(where: { $0 === aTemplate }) == false {
+      menuList = nil
+      menuSeq = nil
+      send("menu:closed:\(seq)")
+    }
   }
 
   /** A book's cover, as the widgets keep it in the App Group (BookClubShared.setWidgetSnapshot). */
@@ -314,5 +438,16 @@ public final class BookClubCarPlay: NSObject, CPNowPlayingTemplateObserver, CPIn
     guard let data = BookClubShared.widgetCover(bookId), let image = UIImage(data: data) else { return nil }
     covers[bookId] = image
     return image
+  }
+}
+
+extension BookClubCarPlay: CPSessionConfigurationDelegate {
+  public func sessionConfiguration(_ configuration: CPSessionConfiguration, limitedUserInterfacesChanged _: CPLimitableUserInterface) {
+    let limit = CPListTemplate.maximumItemCount
+    guard configuration === sessionConfiguration, limit != menuLimit,
+          let list = menuList, let nav = model.nav, nav.seq == menuSeq else { return }
+    // A car can change the list limit while the menu is visible. Repage without moving the stack.
+    menuLimit = limit
+    drawMenuPage(0, pages: nav.menuPages(limitedTo: limit), in: list)
   }
 }

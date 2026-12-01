@@ -1,5 +1,5 @@
 /**
- * Cuts a reply that is still being written into pieces that can be spoken one at a time (D347).
+ * Cuts a reply that is still being written into pieces that can be spoken one at a time (D354).
  *
  * Text goes in as the model produces it (`push`); a piece comes out as soon as it is certain to be
  * complete. A piece is a sentence, except the very first one, which may end at its first clause

@@ -1,4 +1,5 @@
 import {
+  AudioLocatorSchema,
   type CommentView,
   CreateCommentBodySchema,
   CreateReplyBodySchema,
@@ -13,18 +14,18 @@ import {
   locatorToM,
   mToT,
 } from '@bookclub/shared';
-import { type FastifyInstance, type FastifyRequest } from 'fastify';
+import { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { requireBook, requireComment } from '../auth/access';
-import { requireUser } from '../auth/plugin';
+import { EXPECTED_USER_HEADER, requireUser } from '../auth/plugin';
 import { type AppContext } from '../context';
 import { badRequest, conflict, forbidden, notFound, parse } from '../lib/errors';
 import { fromJson, toJson } from '../lib/json';
 import { type BookRow, bookById, editionById, editionTimeline } from '../repos/books';
 import { members } from '../repos/clubs';
 import { blobById, deleteUnusedBlobRow } from '../repos/blobs';
-import { type CommentMediaRow, attachMedia, mediaForComment, mediaForComments, takeMediaForComment } from '../repos/comment-media';
-import { type CommentRow, type CommentWithAuthor, commentBlocked, commentByClientId, commentById, commentsForBook, insertComment, softDeleteComment } from '../repos/comments';
+import { type CommentMediaRow, attachMedia, mediaForComment, mediaForComments, setMediaTranscript, takeMediaForComment } from '../repos/comment-media';
+import { type CommentRow, type CommentWithAuthor, commentBlocked, commentByClientId, commentById, commentPlaceholder, commentVisibleTo, commentsForBook, insertComment, shareComment, softDeleteComment } from '../repos/comments';
 import { progressFor, readingOf } from '../repos/progress';
 import { toMemberProgress } from '../services/books';
 import { type Gate, gateFor, toCommentView, writerHorizon } from '../services/gating';
@@ -34,9 +35,10 @@ import { applyProgress, bookProgress, readUpTo, tFor } from '../services/progres
 import { deviceOf, recordHistory } from '../services/history';
 
 const CalRetryProgressSchema = ProgressUpdateBodySchema.extend({ ifPlaceAt: z.number().int().nonnegative().nullable() });
+const PRIVATE_NOTES_AVAILABLE = 'visibility' in CreateCommentBodySchema.shape;
 
 function publishComment(ctx: AppContext, book: BookRow, gate: Gate, comment: CommentWithAuthor, media: readonly CommentMediaRow[]): void {
-  ctx.hub.publish(book.club_id, (viewerId) => commentBlocked(ctx.db, comment, viewerId) ? null : ({
+  ctx.hub.publish(book.club_id, (viewerId) => !commentVisibleTo(comment, viewerId) || commentBlocked(ctx.db, comment, viewerId) ? null : ({
     type: 'comment:new',
     clubId: book.club_id,
     bookId: book.id,
@@ -47,21 +49,25 @@ function publishComment(ctx: AppContext, book: BookRow, gate: Gate, comment: Com
 /**
  * Claim uploaded media (D140) for a freshly posted note or reply: every id named must be theirs
  * and still unattached, or the whole attachment fails (never a note left with only some of what
- * its writer meant). A voice note already transcoding gets its transcript in the background
- * (D143): queued here, once there is a comment id to republish when it is ready.
+ * its writer meant). A private note holds transcription until its author shares it (D347).
  */
-function claimMedia(ctx: AppContext, bookId: string, userId: string, commentId: string, mediaIds: readonly string[] | undefined): void {
+function claimMedia(ctx: AppContext, bookId: string, userId: string, commentId: string, mediaIds: readonly string[] | undefined, privateNote = false): void {
   if (!mediaIds || mediaIds.length === 0) return;
   if (!attachMedia(ctx.db, commentId, userId, bookId, mediaIds)) throw conflict('That media was already used, or is not yours.', 'media_gone');
+  if (!privateNote) return;
   for (const m of mediaForComment(ctx.db, commentId)) {
-    if (m.kind === 'voice' && m.transcript_status === 'queued') scheduleVoiceTranscription(ctx, bookId, m);
+    if (m.kind !== 'voice') continue;
+    if ((m.duration_ms ?? 0) > 122_000) throw badRequest('A private voice note can be up to two minutes long.');
+    if (m.transcript_status === 'queued') setMediaTranscript(ctx.db, m.id, null, 'none');
   }
 }
 
 /** Run a voice note's transcription in the background, then republish its comment with it (D143). */
 function scheduleVoiceTranscription(ctx: AppContext, bookId: string, media: CommentMediaRow): void {
-  if (!media.comment_id) return;
+  if (!media.comment_id || media.kind !== 'voice' || media.transcript_status !== 'queued') return;
   ctx.slowJobs.enqueue(`note-transcribe:${media.id}`, async () => {
+    const shared = commentById(ctx.db, media.comment_id!);
+    if (shared?.visibility !== 'club') return;
     const blob = media.original_blob_id ? blobById(ctx.db, media.original_blob_id) : undefined;
     if (!blob) return;
     await transcribeVoiceNote(ctx, media.id, ctx.storage.blobPath(blob.id));
@@ -196,28 +202,59 @@ export function readingRoutes(app: FastifyInstance, ctx: AppContext): void {
     return { places };
   });
 
+  const bookComments = (book: BookRow, viewerId: string, includePrivate: boolean): CommentView[] => {
+    const gate = gateFor(ctx.db, book);
+    const reading = readingOf(ctx.db, viewerId, book.id);
+    const comments = commentsForBook(ctx.db, book.id, viewerId, includePrivate);
+    const media = mediaForComments(ctx.db, comments.map((c) => c.id));
+    // In the order of the places each friend is given (a note ahead of them only roughly placed, D80).
+    return comments.map((c) => gate.view(c, viewerId, reading, media.get(c.id) ?? [])).sort((a, b) => a.t - b.t);
+  };
+
   app.get<{ Params: { bookId: string } }>('/api/books/:bookId/comments', async (request): Promise<CommentView[]> => {
     const user = requireUser(request);
     const { book } = requireBook(ctx.db, parse(IdSchema, request.params.bookId), user.id);
-    const gate = gateFor(ctx.db, book);
-    const reading = readingOf(ctx.db, user.id, book.id);
-    const comments = commentsForBook(ctx.db, book.id, user.id);
-    const media = mediaForComments(ctx.db, comments.map((c) => c.id));
-    // In the order of the places each friend is given (a note ahead of them only roughly placed, D80).
-    return comments.map((c) => gate.view(c, user.id, reading, media.get(c.id) ?? [])).sort((a, b) => a.t - b.t);
+    return bookComments(book, user.id, false);
   });
 
-  app.post<{ Params: { bookId: string } }>('/api/books/:bookId/comments', async (request, reply) => {
+  // D347: A POST read keeps private notes outside the GET cache of already installed workers.
+  app.post<{ Params: { bookId: string } }>('/api/books/:bookId/comments/view', async (request, reply): Promise<CommentView[]> => {
+    reply.header('Cache-Control', 'private, no-store');
     const user = requireUser(request);
     const { book } = requireBook(ctx.db, parse(IdSchema, request.params.bookId), user.id);
+    return bookComments(book, user.id, true);
+  });
+
+  const createComment = (request: FastifyRequest<{ Params: { bookId: string } }>, reply: FastifyReply, privateOnly = false) => {
+    const user = requireUser(request);
+    const { book } = requireBook(ctx.db, parse(IdSchema, request.params.bookId), user.id);
+    if (privateOnly && !PRIVATE_NOTES_AVAILABLE) throw notFound('Private notes are unavailable.');
     const body = parse(CreateCommentBodySchema, request.body);
+    if (privateOnly) {
+      if (request.headers[EXPECTED_USER_HEADER] !== user.id) throw conflict('Sign-in required.', 'session_changed');
+      if (!('visibility' in body) || body.visibility !== 'private' || body.locator.kind !== 'audio'
+        || !body.text || body.mediaIds?.length || body.reaction || body.endLocator || body.quote) {
+        throw badRequest('A private Siri note needs text at one listening place.');
+      }
+    }
     if (body.clientId) {
       const existing = commentByClientId(ctx.db, user.id, body.clientId);
       if (existing) {
         // A retry returns the comment it created; it never brings a deleted one back or makes a second.
         if (existing.deleted_at !== null) throw conflict('That comment was deleted.');
         if (existing.book_id !== book.id) throw conflict('That client id belongs to a comment on another book.');
+        if (existing.visibility !== (body.visibility ?? 'club')) throw conflict('That client id belongs to a comment with different visibility.');
+        if (existing.visibility === 'private') reply.header('Cache-Control', 'private, no-store');
         return reply.code(200).send(toCommentView(existing, true, null, null, mediaForComment(ctx.db, existing.id)));
+      }
+    }
+    // A replay of a committed note succeeds even if background playback has since changed the place.
+    if (privateOnly) {
+      const progress = progressFor(ctx.db, user.id, book.id);
+      const saved = AudioLocatorSchema.safeParse(fromJson<unknown>(progress?.locator_json ?? 'null', null));
+      if (progress?.edition_id !== body.editionId || !saved.success || body.locator.kind !== 'audio'
+        || saved.data.track !== body.locator.track || saved.data.ms !== body.locator.ms) {
+        throw conflict('Listening place has not synced.', 'place_unavailable');
       }
     }
     const edition = requireReadyEdition(book, body.editionId, ctx);
@@ -247,19 +284,68 @@ export function readingRoutes(app: FastifyInstance, ctx: AppContext): void {
         text,
         reaction: body.reaction ?? null,
         clientId: body.clientId ?? null,
+        visibility: body.visibility,
         // Words or media written from further on wait for it too (D69), unless their writer says
         // they are only about this passage; a reaction alone says nothing more.
         horizon: (!body.text && !hasMedia) || body.aboutHere ? null : writerHorizon(ctx.db, gate, book, user.id, place),
       });
-      claimMedia(ctx, book.id, user.id, created, body.mediaIds);
+      if (privateOnly) {
+        const note = commentById(ctx.db, created);
+        // Roll back if a partial deployment accepts the field but fails to store it (D349).
+        if (!note || note.visibility !== 'private') throw notFound('Private notes are unavailable.');
+      }
+      claimMedia(ctx, book.id, user.id, created, body.mediaIds, body.visibility === 'private');
       return created;
     });
     const comment = commentById(ctx.db, id)!;
     const media = mediaForComment(ctx.db, id);
+    for (const m of media) scheduleVoiceTranscription(ctx, book.id, m);
     // Each member gets the version they are allowed to see.
     publishComment(ctx, book, gate, comment, media);
     // The writer's own view: with where friends must have read to before its words reach them.
+    if (comment.visibility === 'private') reply.header('Cache-Control', 'private, no-store');
     return reply.code(201).send(gate.view(comment, user.id, readingOf(ctx.db, user.id, book.id), media));
+  };
+  app.post<{ Params: { bookId: string } }>('/api/books/:bookId/comments', async (request, reply) => createComment(request, reply));
+  // A distinct path prevents an older server from dropping visibility and publishing a note (D349).
+  const privateNotes = '/api/books/:bookId/comments/private';
+  app.get<{ Params: { bookId: string } }>(privateNotes, async (request, reply) => {
+    reply.header('cache-control', 'private, no-store');
+    const user = requireUser(request);
+    requireBook(ctx.db, parse(IdSchema, request.params.bookId), user.id);
+    if (!PRIVATE_NOTES_AVAILABLE) throw notFound('Private notes are unavailable.');
+    if (request.headers[EXPECTED_USER_HEADER] !== user.id) throw conflict('Sign-in required.', 'session_changed');
+    return { visibility: 'private' };
+  });
+  app.post<{ Params: { bookId: string } }>(privateNotes, async (request, reply) => {
+    reply.header('cache-control', 'private, no-store');
+    return createComment(request, reply, true);
+  });
+
+  app.post<{ Params: { commentId: string } }>('/api/comments/:commentId/share', async (request, reply): Promise<CommentView> => {
+    reply.header('Cache-Control', 'private, no-store');
+    const user = requireUser(request);
+    const { book, comment } = requireComment(ctx.db, parse(IdSchema, request.params.commentId), user.id);
+    if (comment.user_id !== user.id || comment.parent_id) throw notFound('Comment not found.');
+    const changed = ctx.db.tx(() => {
+      if (!shareComment(ctx.db, comment.id, user.id)) return false;
+      if (ctx.config.TRANSCRIBE_COMMAND) {
+        for (const m of mediaForComment(ctx.db, comment.id)) {
+          if (m.kind === 'voice' && m.status === 'ready' && m.original_blob_id && m.transcript_status === 'none') {
+            setMediaTranscript(ctx.db, m.id, null, 'queued');
+          }
+        }
+      }
+      return true;
+    });
+    const shared = commentById(ctx.db, comment.id)!;
+    const media = mediaForComment(ctx.db, shared.id);
+    const gate = gateFor(ctx.db, book);
+    if (changed) {
+      for (const m of media) scheduleVoiceTranscription(ctx, book.id, m);
+      publishComment(ctx, book, gate, shared, media);
+    }
+    return { ...gate.view(shared, user.id, readingOf(ctx.db, user.id, book.id), media), visibility: 'club' };
   });
 
   /**
@@ -271,6 +357,7 @@ export function readingRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.post<{ Params: { commentId: string } }>('/api/comments/:commentId/replies', async (request, reply) => {
     const user = requireUser(request);
     const access = requireComment(ctx.db, parse(IdSchema, request.params.commentId), user.id);
+    if (access.comment.visibility === 'private') throw forbidden('Share this note before replying.');
     const body = parse(CreateReplyBodySchema, request.body);
     const book = access.book;
     if (body.clientId) {
@@ -310,6 +397,7 @@ export function readingRoutes(app: FastifyInstance, ctx: AppContext): void {
     });
     const created = commentById(ctx.db, id)!;
     const media = mediaForComment(ctx.db, id);
+    for (const m of media) scheduleVoiceTranscription(ctx, book.id, m);
     publishComment(ctx, book, gate, created, media);
     notifyReply(ctx, book, root, created);
     return reply.code(201).send(gate.view(created, user.id, readingOf(ctx.db, user.id, book.id), media));
@@ -323,11 +411,11 @@ export function readingRoutes(app: FastifyInstance, ctx: AppContext): void {
     // Its media goes with it (D140): a deleted note keeps no bytes, even as a placeholder.
     await deleteMediaOf(ctx, access.comment.id);
     const book = access.book;
-    const gone = (comment: Pick<CommentRow, 'id' | 'user_id' | 'parent_id'>) => ctx.hub.publish(book.club_id, (viewerId) => (
-      commentBlocked(ctx.db, comment, viewerId) ? null : { type: 'comment:deleted', clubId: book.club_id, bookId: book.id, commentId: comment.id }
+    const gone = (comment: Pick<CommentRow, 'id' | 'user_id' | 'parent_id' | 'visibility'>) => ctx.hub.publish(book.club_id, (viewerId) => (
+      !commentVisibleTo(comment, viewerId) || commentBlocked(ctx.db, comment, viewerId) ? null : { type: 'comment:deleted', clubId: book.club_id, bookId: book.id, commentId: comment.id }
     ));
     const placeholder = (id: string) => {
-      const kept = commentsForBook(ctx.db, book.id).find((c) => c.id === id);
+      const kept = commentPlaceholder(ctx.db, id);
       if (!kept) return false;
       const gate = gateFor(ctx.db, book);
       publishComment(ctx, book, gate, kept, []);
@@ -340,8 +428,8 @@ export function readingRoutes(app: FastifyInstance, ctx: AppContext): void {
       if (!placeholder(access.comment.id)) gone(access.comment);
     } else {
       gone(access.comment);
-      if (!commentsForBook(ctx.db, book.id).some((c) => c.id === parentId)) {
-        const root = ctx.db.get<Pick<CommentRow, 'id' | 'user_id' | 'parent_id'>>('SELECT id, user_id, parent_id FROM comments WHERE id = ?', [parentId]);
+      if (!commentById(ctx.db, parentId) && !commentPlaceholder(ctx.db, parentId)) {
+        const root = ctx.db.get<Pick<CommentRow, 'id' | 'user_id' | 'parent_id' | 'visibility'>>('SELECT id, user_id, parent_id, visibility FROM comments WHERE id = ?', [parentId]);
         if (root) gone(root);
       }
     }

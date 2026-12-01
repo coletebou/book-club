@@ -26,7 +26,7 @@ interface StartMessage {
   readonly type: 'start';
   readonly mimeType: string;
   readonly handsFree?: boolean;
-  /** The client plays a reply clip by clip as it is spoken (D347); absent, it gets the whole reply in one stream, as it always did. */
+  /** The client plays a reply clip by clip as it is spoken (D354); absent, it gets the whole reply in one stream, as it always did. */
   readonly streamSpeech?: boolean;
 }
 interface EndMessage {
@@ -59,7 +59,7 @@ function parseControl(raw: string): ControlMessage | null {
  * or the conversation's book's narrator's (D223). A `{type:"bargeIn"}` message (the listener starts
  * talking over Cal) aborts whatever is still being generated or sent.
  *
- * A client whose `start` says `streamSpeech: true` is spoken to while Cal is still writing (D347):
+ * A client whose `start` says `streamSpeech: true` is spoken to while Cal is still writing (D354):
  * after `speakingStart`, each sentence is a clip, `{type:"clipStart",seq}` (seq counts from 0), the
  * clip's binary audio chunks, `{type:"clipEnd",seq}`, each clip a complete file; `speakingEnd` follows
  * the last. Without the field the reply is one stream of audio between `speakingStart` and `speakingEnd`.

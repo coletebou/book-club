@@ -11,7 +11,7 @@ import { type CalContentPart } from '../src/cal/types';
 import { type Client, type TestApp, allowCal, closeApp, makeTestApp, setupOwner } from './helpers';
 
 /**
- * Spoken a sentence at a time while the model is still writing (D347), over /ws/cal/voice, with the
+ * Spoken a sentence at a time while the model is still writing (D354), over /ws/cal/voice, with the
  * stand-in speech-to-text and text-to-speech and a scripted model: the first audio before the model
  * is done, whole clips in order, nothing spoken that the finished reply does not say, a barge-in or
  * a revoked consent stopping further clips, and a client that did not ask getting today's messages.
@@ -78,7 +78,7 @@ function scriptRounds(rounds: readonly { say: string; tool?: boolean; wait?: Pro
   });
 }
 
-describe('Cal voice turns spoken sentence by sentence (D347)', () => {
+describe('Cal voice turns spoken sentence by sentence (D354)', () => {
   let app: TestApp;
   let owner: Client;
   let clubId: string;
@@ -414,7 +414,7 @@ describe('Cal voice turns spoken sentence by sentence (D347)', () => {
   });
 });
 
-describe('the speaker of a streamed reply (D347)', () => {
+describe('the speaker of a streamed reply (D354)', () => {
   const unhandled: unknown[] = [];
   const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
   beforeEach(() => {

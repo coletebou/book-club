@@ -554,7 +554,7 @@ describe('Cal voice replies', () => {
   });
 });
 
-describe('Cal voice replies played clip by clip (D347)', () => {
+describe('Cal voice replies played clip by clip (D354)', () => {
   /** The device stand-ins, and the Blobs the hook asks object URLs for (`blob:1`, `blob:2`, ...), in order. */
   function stubClipDevices() {
     vi.stubGlobal('WebSocket', FakeSocket);

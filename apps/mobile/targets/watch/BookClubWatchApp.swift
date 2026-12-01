@@ -60,6 +60,10 @@ private struct Playing: View {
         Button { send("forward") } label: { Image(systemName: "goforward.30") }.accessibilityLabel("Forward 30 seconds")
       }
       .disabled(!reachable)
+      Button("Speed") { send("speed") }
+        .font(.caption)
+        .disabled(!reachable)
+        .accessibilityLabel("Change playback speed")
       if !reachable { Text("iPhone not reachable").font(.caption2).foregroundStyle(.secondary) }
     }
     .padding(.horizontal, 4)

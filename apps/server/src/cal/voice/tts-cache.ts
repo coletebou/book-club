@@ -14,7 +14,7 @@ const PRUNE_EVERY_MS = 60_000;
  * from disk instead of being synthesised and paid for again. The key is everything that changes
  * the audio: the provider, its model and output format, the voice (Cal's own, by the id the
  * server is configured with, or the narrator's voice id with its settings and seed) and the text.
- * Only a clip that was spoken to its end is kept (a reply is spoken a sentence at a time, D347); one
+ * Only a clip that was spoken to its end is kept (a reply is spoken a sentence at a time, D354); one
  * cut off by a barge-in never is, so a later hit is never half a sentence.
  *
  * It lives in the data directory's `derived/` (safe to delete, never served over HTTP), bounded

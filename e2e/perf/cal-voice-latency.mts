@@ -31,7 +31,7 @@ import { type CalVoiceProbe, type ProbeEntry, calVoiceProbe } from './cal-voice-
  *     --metric both --runs 12 --out <results dir> --label baseline
  *
  * Reply path (L1): --stream on|off|both (default on). "on" is the page as it ships (it asks for the reply
- * clip by clip, D347); "off" leaves `streamSpeech` out of the page's start message, so the server answers as it
+ * clip by clip, D354); "off" leaves `streamSpeech` out of the page's start message, so the server answers as it
  * did before; "both" runs the two interleaved, run by run, from this one build and writes both to one file.
  * --play-out waits for every clip to play to its end and reports the played length against the audio sent.
  * --real (needs BOOKCLUB_REAL_PROVIDERS=1 and the ElevenLabs and Anthropic keys in the environment, by name)

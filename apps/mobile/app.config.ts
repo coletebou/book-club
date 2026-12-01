@@ -161,7 +161,7 @@ const config: ExpoConfig = {
   updates,
   ios: {
     bundleIdentifier: BUNDLE_ID,
-    buildNumber: '10',
+    buildNumber: '12',
     supportsTablet: true,
     // Native "Sign in with Apple" (D178): adds the `com.apple.developer.applesignin` entitlement
     // at prebuild time. The App ID itself must also have the Sign In with Apple capability turned
@@ -221,6 +221,7 @@ const config: ExpoConfig = {
     // granted the audio entitlement on 2026-11-27 and the App ID carries it); BOOKCLUB_CARPLAY=1
     // only matters to a build of a checkout where that is off.
     ['./plugins/with-carplay', { enabled: carPlayEnabled() } satisfies CarPlayProps],
+    './plugins/with-siri-intents',
     // The Messages extension in targets/messages (D220) is an app extension, not the sticker pack
     // @bacons/apple-targets makes of its `imessage` type: listed before it, so this runs after it.
     ...(targets.includes('messages') ? ['./plugins/with-messages-extension'] : []),

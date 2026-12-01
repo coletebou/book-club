@@ -770,7 +770,7 @@ export function MarkerSheet({
                   {c.deleted ? <p className="muted small">This note was deleted.</p> : null}
                   {c.quote ? <blockquote className="note-quote">{c.quote}</blockquote> : null}
                   {c.text ? <p className="note-text" data-testid="sheet-note-text">{c.text}</p> : null}
-                  <NoteMedia comment={c} />
+                  <NoteMedia comment={c} transcriptExpanded />
                   <Replies
                     note={c}
                     replies={replies.get(c.id) ?? []}

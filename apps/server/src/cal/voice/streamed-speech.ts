@@ -1,7 +1,7 @@
 import { type TtsProvider, type TtsVoice } from './types';
 
 /**
- * The speaker of a reply that is spoken while it is still being written (D347): pieces of text go
+ * The speaker of a reply that is spoken while it is still being written (D354): pieces of text go
  * in as they are cut (`offer`), and one at a time, in order, each is synthesised and sent as a clip
  * of its own: `onClipStart(seq)`, its audio chunks, `onClipEnd(seq)`. At most one synthesis is
  * under way at any moment, so a long reply never opens a crowd of provider calls, and a piece

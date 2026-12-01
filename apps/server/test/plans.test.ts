@@ -56,12 +56,12 @@ describe('a club’s plan and what it allows (D208)', () => {
     expect(used).toBeLessThan(400_000);
   });
 
-  it('one that does not fit is refused before a byte is sent, saying how much room is left and where more is', async () => {
+  it('refuses an upload before accepting any bytes and suggests how to make room', async () => {
     const res = await declare(ana, club.id, 221_210, 'pdf');
     expect(res.statusCode).toBe(413);
     const error = res.json<{ error: { code: string; message: string } }>().error;
     expect(error.code).toBe('storage_full');
-    expect(error.message).toMatch(/^This club has room for [\d.]+ KB more, and this is 216 KB\./);
+    expect(error.message).toMatch(/^This club does not have room for this 216 KB upload\./);
     expect(error.message).toContain('Club Pro');
     expect(t.ctx.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM imports WHERE club_id = ? AND kind = ?', [club.id, 'pdf'])?.n).toBe(0);
     // The real file, the same way.

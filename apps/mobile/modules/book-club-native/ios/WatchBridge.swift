@@ -8,9 +8,9 @@ import WatchConnectivity
 
 public final class BookClubWatch: NSObject, WCSessionDelegate {
   public static let shared = BookClubWatch()
-  /** Posted on the main thread with `userInfo["command"]`: "toggle", "back" or "forward". */
+  /** Posted on the main thread with the supported watch command in `userInfo["command"]`. */
   static let command = Notification.Name("ai.badland.books.watch-command")
-  static let commands: Set<String> = ["toggle", "back", "forward"]
+  static let commands: Set<String> = ["toggle", "back", "forward", "speed"]
 
   private var started = false
   /** The newest state, sent once the session is active (the app may be told before it is). */

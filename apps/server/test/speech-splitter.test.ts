@@ -15,7 +15,7 @@ const pieces = (deltas: readonly string[]): string[] => run(deltas).map((p) => p
 /** The same text cut into deltas of `size` characters, as a model's tokens might arrive. */
 const chunked = (text: string, size: number): string[] => Array.from({ length: Math.ceil(text.length / size) }, (_, i) => text.slice(i * size, (i + 1) * size));
 
-describe('speech splitter: where a spoken piece ends (D347)', () => {
+describe('speech splitter: where a spoken piece ends (D354)', () => {
   const table: { name: string; text: string; expected: string[] }[] = [
     { name: 'a sentence at a time', text: 'First one is here. Second one is here. Third one is here.', expected: ['First one is here.', 'Second one is here.', 'Third one is here.'] },
     { name: 'questions and exclamations end a piece, a lone one waits for what follows', text: 'Really? Yes it is so! Good.', expected: ['Really? Yes it is so!', 'Good.'] },
@@ -131,7 +131,7 @@ function randomChunks(text: string, seed: number, max: number): string[] {
   return out;
 }
 
-describe('speech splitter: text is never held without bound (D347)', () => {
+describe('speech splitter: text is never held without bound (D354)', () => {
   const words = Array.from({ length: 120 }, (_, i) => `word${i}`).join(' ');
   const cjk = '字'.repeat(500);
   const withMarkers = `${'plain words go here '.repeat(9)}[[cite:abc-12]] ${'and more words follow '.repeat(8)}[[cite:def_34]] [3] ${'the end is near '.repeat(6)}`;

@@ -127,7 +127,7 @@ export interface ChatRequest {
   /**
    * A round of the model's writing is over and the next begins only after a tool has run. Text
    * already given to `onDelta` is never withdrawn: a retry on the fallback model happens only
-   * before any text was given, and every round's text ends up in the answer (D347).
+   * before any text was given, and every round's text ends up in the answer (D354).
    */
   readonly onRoundEnd?: () => void;
 }

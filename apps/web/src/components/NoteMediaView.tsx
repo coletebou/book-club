@@ -1,6 +1,6 @@
 import { type SyntheticEvent, useContext, useState } from 'react';
 import { NoteSheetRetention, useNoteSheetRetention } from './note-sheet-retention';
-import { type CommentView, type HiddenNoteMedia, type NoteMediaView as NoteMediaViewModel } from '@bookclub/shared';
+import { type CommentView, type HiddenNoteMedia, type NoteMediaView as NoteMediaViewModel, formatDuration } from '@bookclub/shared';
 import { usePauseAudiobookWhile } from '../player/pauseWhile';
 import { Icon } from './Icon';
 
@@ -51,19 +51,21 @@ function hasTranscript(media: NoteMediaViewModel): boolean {
   return media.transcriptStatus === 'ready' && !!media.transcript;
 }
 
-function VoiceNotePlayer({ media }: { media: NoteMediaViewModel }) {
-  const [showTranscript, setShowTranscript] = useState(false);
-  const controls = useNoteMediaControls(media.id, showTranscript);
+function VoiceNotePlayer({ media, transcriptExpanded }: { media: NoteMediaViewModel; transcriptExpanded: boolean }) {
+  const [transcriptChoice, setTranscriptChoice] = useState<boolean>();
+  const showTranscript = transcriptChoice ?? transcriptExpanded;
+  const controls = useNoteMediaControls(media.id, transcriptChoice === true && hasTranscript(media));
   return (
     <div className="note-voice" data-testid="note-voice">
       {media.url ? (
-        <audio controls src={media.url} {...controls} data-testid="note-voice-player" />
+        <audio controls preload="none" aria-label="Play voice note" src={media.url} {...controls} data-testid="note-voice-player" />
       ) : (
         <p className="muted small">This voice note could not be made playable.</p>
       )}
+      {media.durationMs !== null ? <span className="small muted" data-testid="note-voice-duration">{formatDuration(media.durationMs)}</span> : null}
       {hasTranscript(media) ? (
         <>
-          <button type="button" className="btn btn-ghost btn-small" onClick={() => setShowTranscript((s) => !s)} data-testid="note-voice-transcript-toggle">
+          <button type="button" className="btn btn-ghost btn-small" onClick={() => setTranscriptChoice(!showTranscript)} data-testid="note-voice-transcript-toggle">
             {showTranscript ? 'Hide transcript' : 'Show transcript'}
           </button>
           {showTranscript ? <p className="note-voice-transcript small" data-testid="note-voice-transcript">{media.transcript}</p> : null}
@@ -91,10 +93,10 @@ function VideoNotePlayer({ media }: { media: NoteMediaViewModel }) {
 
 /** A note's media, in full, once it is open to you (D140): the voice player with its transcript
  * under it, a photo grid, or a video with its poster frame. */
-export function NoteMediaGallery({ media }: { media: readonly NoteMediaViewModel[] }) {
+export function NoteMediaGallery({ media, transcriptExpanded = false }: { media: readonly NoteMediaViewModel[]; transcriptExpanded?: boolean }) {
   if (media.length === 0) return null;
   const kind = media[0]!.kind;
-  if (kind === 'voice') return <VoiceNotePlayer media={media[0]!} />;
+  if (kind === 'voice') return <VoiceNotePlayer media={media[0]!} transcriptExpanded={transcriptExpanded} />;
   if (kind === 'video') return <VideoNotePlayer media={media[0]!} />;
   return (
     <ul className="note-photos" data-testid="note-photos" aria-label={`${media.length} ${media.length === 1 ? 'photo' : 'photos'}`}>
@@ -116,13 +118,13 @@ export function NoteMediaGallery({ media }: { media: readonly NoteMediaViewModel
 }
 
 /** Either side of the gate (D140): the gallery when a note is open, else its kind alone. */
-export function NoteMedia({ comment }: { comment: CommentView }) {
+export function NoteMedia({ comment, transcriptExpanded = false }: { comment: CommentView; transcriptExpanded?: boolean }) {
   if (comment.hidden) {
     const media = comment.media ?? [];
     return media.length > 0 ? <HiddenNoteMediaMarker media={media} /> : null;
   }
   const media = comment.media ?? [];
-  return media.length > 0 ? <NoteMediaGallery media={media} /> : null;
+  return media.length > 0 ? <NoteMediaGallery media={media} transcriptExpanded={transcriptExpanded} /> : null;
 }
 
 /** Matches the links, players and transcript toggle rendered by the gallery. */

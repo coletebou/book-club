@@ -31,7 +31,7 @@ export interface VoiceTurnInput {
   readonly mimeType: string;
   readonly handsFree?: boolean;
   /**
-   * The client asked for the reply to be spoken sentence by sentence while it is written (D347): each
+   * The client asked for the reply to be spoken sentence by sentence while it is written (D354): each
    * clip is announced by `onClipStart`, its audio goes through `onAudioChunk`, and `onClipEnd` closes it.
    * Without it the whole reply is spoken in one stream after it is written, as before.
    */
@@ -122,7 +122,7 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
   if (conversation && conversation.title === '') renameConversation(input.ctx.db, conversation.id, threadTitle(transcript));
 
   const bookId = conversation?.book_id ?? null;
-  // D347: the reply is spoken as it is written. What the model writes is never withdrawn once given (runChatTurn's `onDelta`, `onRoundEnd`).
+  // D354: the reply is spoken as it is written. What the model writes is never withdrawn once given (runChatTurn's `onDelta`, `onRoundEnd`).
   const splitter = input.streamSpeech ? new SpeechSplitter() : null;
   const speech = splitter ? streamedSpeech(input, bookId, verifyActive) : null;
   // What has been handed to the speaker, to compare with the finished reply.
@@ -193,7 +193,7 @@ function unsaid(said: string, reply: string): string {
   return reply.slice(at);
 }
 
-/** The speaker of a reply spoken while it is written (D347): the same voice choice, cost log and consent check as `speakCalReply`, per clip. */
+/** The speaker of a reply spoken while it is written (D354): the same voice choice, cost log and consent check as `speakCalReply`, per clip. */
 function streamedSpeech(input: VoiceTurnInput, bookId: string | null, verify: () => void): StreamedSpeech {
   const voice = replyVoiceFor(input.ctx, input.tts, bookId);
   return new StreamedSpeech({

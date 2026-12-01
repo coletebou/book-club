@@ -3,6 +3,8 @@ import { Link, useLocation, useNavigate } from 'react-router';
 import { SKIP_BACK_SECONDS, formatDuration } from '@bookclub/shared';
 import { coverSrc } from '../components/BookCard';
 import { Icon } from '../components/Icon';
+import { AudioVoiceMemo } from '../components/QuickVoiceMemo';
+import { showNote } from '../lib/note-opener';
 import { textFor } from '../lib/two-formats';
 import { useAudio, useAudioElapsedSeconds, useAudioNowPlaying, useAudioTransportPlaying } from './AudioProvider';
 import { trackName } from './tracks';
@@ -98,6 +100,7 @@ export const MiniPlayer = memo(function MiniPlayer({ footer = false, onPlay }: {
       <button type="button" className="icon-btn" aria-label="Stop and close the player" onClick={() => audio.stop()}>
         <Icon name="close" />
       </button>
+      <AudioVoiceMemo bookId={book.id} testId="quick-voice-memo-mini" onSaved={(id) => showNote(navigate, { bookId: book.id, noteId: id })} />
     </div>
   );
 });

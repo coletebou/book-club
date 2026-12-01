@@ -17,7 +17,7 @@
  * Prints one line per provider pair and nothing else; never logs a key.
  *
  * `--models [--out FILE]` instead times ElevenLabs' text-to-speech models on Cal's own voice and
- * settings, changing only the model (D347): `eleven_flash_v2_5` (Cal's) against `eleven_multilingual_v2`
+ * settings, changing only the model (D354): `eleven_flash_v2_5` (Cal's) against `eleven_multilingual_v2`
  * (a narrator's, D223), on a sentence of about sixty characters and a reply of about a hundred and
  * eighty, three runs each, the models taking turns. It prints a table and, with --out, writes the runs.
  */

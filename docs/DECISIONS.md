@@ -8488,7 +8488,154 @@ gateway credential to direct Anthropic crosses its configured scope. Letting mem
 arbitrary URLs or embedding providers could send private data to another service or break
 existing search indexes.
 
-## D347. Cal speaks a spoken reply sentence by sentence while the model is still writing it
+## D347. A quick voice memo starts private and can be shared once
+
+Tap the microphone in the reader or player to capture at the place shown when recording starts.
+Tap again to save, or let recording stop at two minutes. A connected car cancels capture, including
+an in-flight permission request. The web client uploads through D140 and creates the note with
+`visibility: 'private'`. Text notes use the same contract. Existing composers and clients that omit
+the field keep club visibility. `GET /api/session` advertises `privateNotes: true` so clients can
+check support before writing a private note.
+
+Private notes, their markers and their media are visible only to the author, even when a club
+owner could otherwise review reported content. The live note list uses POST so already installed
+service workers cannot cache the author's private notes. Offline book packs contain club notes.
+Club summaries, moderation and notifications exclude
+private notes, and Cal never uses them as sources. The author can search their own private notes.
+Storage limits include the actual bytes, while member-facing club totals count shared media.
+Upload refusals give the attempted size without disclosing remaining storage. Deleting an account
+erases its private notes and attached media. Shared notes stay with the club as “Former member”.
+
+Only the author can share a note. Sharing is one-way and a retry is safe. It preserves the note's
+spoiler horizon and queues D143 transcription for a voice memo if configured. The memo sheet shows
+the transcript when ready. Keeping the audio out of transcription until sharing avoids sending a
+private recording through the recogniser as a side effect of pressing Stop.
+
+**Rejected.** Treating private notes as hidden spoiler markers reveals their existence. Sharing
+by default makes a personal recording visible as soon as the member stops the microphone.
+
+## D348. Siri asks Cal with the active audiobook's authenticated listening place
+
+Build 11 registers release App Shortcuts in the iOS app target. The person invokes Siri and
+dictates a required text parameter. The app supplies a short intent dialog and uses its
+playback-only CarPlay session (D266). It does not record, open a phone scene for the intent,
+start a second player, or retain an intent's input or account credentials on disk.
+
+Use App Intents' requires-authentication policy. An authenticated initiating device can run the
+action while the iPhone is locked; the system may require authentication when no participating
+device is unlocked. Both actions still need the same signed-in Book Club session and the active
+audiobook's account, edition, and track. An intent-only launch without the running player
+returns a short status. We do not guess from the kept place or rehydrate a player in Siri.
+
+The in-process broker confirms a progress save and calls the existing spoken Cal route with
+the expected account and exact audio locator. It uses D245's bounded place reread and keeps the
+provider consent, current session, transcript ranges, spoiler gate, per-person allowance and
+monthly caps. The free-text question can use only the last ten minutes of gated passages and no
+tools. The question and dialog are each limited to 400 characters. Siri is the speaker for this
+variant, so the server returns the dialog alone. The prepared-tap clients still receive their
+audio. The native turn allows 27 seconds, with a 22-second server deadline, to leave time for
+Siri's background dialog. Cancelling Siri aborts outstanding work without touching audiobook
+transport. A seek or source change invalidates the captured place, and ordinary playback can
+continue during the turn.
+
+## D349. A Siri note uses a private-only comment path and a confirmed audiobook place
+
+The release Add a Book Club note intent takes dictated text from Siri and saves one author-only
+text note. The broker binds it to the live account and audiobook locator and confirms progress
+before submitting. There is no captured audio attachment and no offline delivery queue.
+
+The broker asks the server for private-note capability before sending text. A distinct write URL
+uses the existing authenticated comment handler. A server without the visibility contract
+refuses that URL, so an old deployment or rollback cannot silently treat the note as public.
+The private path requires the current account and exact audible locator and checks that the
+row was stored as private before committing. If a background save wins between confirmation
+and submission, Siri retries once at a saved locator within one second on the same edition
+and track. A replay uses the same invocation ID and returns the existing private note even
+after progress has moved. The player-lane visibility contract keeps private
+notes author-only on every read path. If that contract is absent, Siri reports that private
+notes are unavailable. Cancelling before submission leaves no note. A save already committed
+when Siri stops is a private note, and the UUID prevents duplicate writes of that invocation.
+
+## D350. The audio engine pauses a player before it lets it go
+
+A member heard two audiobook streams at once in CarPlay. The native engine (D130) holds one
+`expo-audio` player and makes a new one for each source. Before opening the next source it
+called `remove()` on the old player and nothing else. On iOS, expo-audio 58's `remove()` takes
+the player off the module's registry and unregisters its session keeper. It does not pause the
+AVPlayer. The AVPlayer stops only when JavaScript collects the player object, and with the page
+asleep in a car that can take minutes. So any source change during playback left the old
+stream sounding under the new one: another book or chapter chosen in CarPlay, a CarPlay start
+over what the phone played, a phone tap over the car's book, or a restore after a failed car
+start. A player off the registry is also out of reach of expo-audio's interruption handling.
+Chapter advance did not show it, because the finished player was already silent, and `unload`
+did not, because it paused first.
+
+The engine now lets a player go in one place, `retirePlayer`: pause, then `remove()`. `load`
+and `unload` both use it. `unload` also clears the lock-screen controls, as before. A source
+change leaves them in place so Now Playing does not blank while the next track opens.
+
+One path remains while the next source opens. expo-audio sends the lock screen's and the car's
+Play to its last lock-screen player, natively, and that is still the old player until the new
+one takes the lock screen (after its first seek, D196 and D241). The engine therefore keeps
+listening to a player it let go, and pauses it if it ever reports playing. Its statuses still
+never reach the page or the saved place.
+
+Rejected: releasing the shared object at once (`release()`), which clears Now Playing while a
+car start seeks; `setActiveForLockScreen(false)` on the old player, for the same reason;
+`keepAudioSessionActive`, which changes when other apps get the session back; and one player
+reused with `replace()` for every source, a larger change to the load sequencing (PR #13) and
+its recovery paths than this defect needs. Pausing the old player lets expo-audio release the
+session 100 ms later if nothing plays, which a track's natural end already does today.
+
+The tests model the real behaviour, players whose `remove()` does not stop them, and assert at
+most one plays after each source change (`NativeAudioEngine.test.ts`, "one audible stream").
+
+## D351. Draw the selected narration speed in Now Playing
+
+Build 11 still showed 0× on the Jeep while playing and paused, even though its binary
+published the chosen MediaPlayer default rate. Build 12 uses a template image with the
+engine's selected speed, sized for the car's display. The JS model changes at the point
+the engine selects a rate, before any AVPlayer status, and preserves the label during pause.
+The phone's rate command also covers a book speed restored by the page. The Book Club watch
+can cycle the same speeds as the car with the same engine command. The wire button still
+includes `system: 'rate'` for older native shells, and build 12 accepts models without text.
+
+The image is the car's 20 by 20 point button size. The label takes the largest bold system
+face that fits it: the standard width for "1×" and "2×", a condensed or compressed width for
+"1.25×" and "1.75×", and only then a horizontal squeeze. One small face squeezed to fit drew
+fractional speeds thin and hard to read when rendered beside the other buttons' symbols.
+
+**Rejected.** Another Now Playing rate metadata change would still depend on the head unit
+choosing the right field. Reading the playback clock's rate directly would show zero when
+paused and arrives too late to reflect a speed selected before playback.
+
+## D352. Push CarPlay menus with Back and retain all choices at either display limit
+
+The Jeep showed only three action-sheet buttons. Build 12 advertises a native list capability
+and pushes Sleep, React and Ask Cal onto the Now Playing stack so the system supplies Back.
+If the vehicle's list item cap is smaller than the menu, More in the navigation bar replaces
+the rows on that same screen. The CarPlay session delegate repages an open menu when the
+vehicle changes that limit. Selecting an action returns to Now Playing before the action runs.
+A newer navigation takes precedence over an in-flight transition or bookmark confirmation.
+A failed push gives a short, dismissible status. Earlier shells receive action sheets
+with at most three visible actions, each with a regular Cancel. More reaches the remaining
+choices. The one-action alert still dismisses on its timer or through OK, and the final Cal
+voice status has a Done button.
+
+**Rejected.** Putting Cancel last in a longer sheet hides it along with the other choices on
+this head unit. Putting Cancel first without paging still drops choices.
+
+## D353. Ask anything points to Siri from the CarPlay menu
+
+The first Ask Cal choice says “Ask anything” when the app has the D348 Siri bridge. Selecting
+it shows “Say ‘Ask Cal in Book Club’” in a short dismissible message and leaves narration alone.
+The three prepared questions remain below it. D232 and D266 keep the connected audio session
+playback-only. Dictation belongs to Siri.
+
+**Rejected.** Recording in the audio-entitlement app, including in an app-owned voice template,
+would require an audio session and entitlement combination that the CarPlay guide excludes.
+
+## D354. Cal speaks a spoken reply sentence by sentence while the model is still writing it
 
 **Decision.** A voice reply used to be spoken only after the model had written all of it, and the
 page played it only after all of its audio had arrived. With scripted speech-to-text (0.6 s), model

@@ -7,7 +7,7 @@
  * The function is serialised to a string, so it must not refer to anything outside itself.
  *
  * It reads one switch the harness may set before the page loads: `window.__calNoStream = true` makes the
- * page's `start` message leave out `streamSpeech`, so the server answers as it did before D347.
+ * page's `start` message leave out `streamSpeech`, so the server answers as it did before D354.
  */
 export interface ProbeEntry {
   readonly t: number;

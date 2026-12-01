@@ -49,6 +49,7 @@ import { keys, mergeComment, mergeRevealed, removeComment, useChatUnread, useRea
 import { useSheetComments } from '../lib/threads';
 import { useBookPresence } from '../lib/realtime';
 import { ChatSheet } from '../live/ChatSheet';
+import { QuickVoiceMemo } from '../components/QuickVoiceMemo';
 import { MARKER_TARGET, type PageGeometry, type ReaderSettings, THEMES, layoutSignature, pageGeometry } from './epub/layout';
 import { type BookPage, type PageCounts, PageCounter, bookPage, tocPageNumbers } from './epub/pagecount';
 import { type Relocation, type SelectionInfo, EpubView, handleKey } from './epub/view';
@@ -941,6 +942,7 @@ export function EpubReader({ book, edition, publication, start, startSource, sta
         >
           <Icon name="quill" />
         </button>
+        {reloc ? <QuickVoiceMemo bookId={book.id} testId="quick-voice-memo-reader" anchor={() => ({ editionId: edition.id, locator: reloc.start })} onSaved={(id) => setSheet([id])} /> : null}
         <button type="button" className="icon-btn chat-sheet-btn" aria-label="Open the club's chat and voice" data-testid="open-chat-sheet" onClick={() => setChatOpen(true)}>
           <Icon name="comment" />
           {chatUnread.data && chatUnread.data.unread > 0 ? (
@@ -1086,7 +1088,7 @@ export function EpubReader({ book, edition, publication, start, startSource, sta
           onCloseChapterEnd={() => setChapterEnd(null)}
         />
         {readerAudio.docked ? (
-          <ReaderDock book={book} prev={prevButton} next={nextButton} info={pageInfo} onPlay={readerAudio.play} onStop={readerAudio.stop} onOpenPlayer={readerAudio.openPlayer} />
+          <ReaderDock book={book} prev={prevButton} next={nextButton} info={pageInfo} onPlay={readerAudio.play} onStop={readerAudio.stop} onOpenPlayer={readerAudio.openPlayer} onVoiceMemo={(id) => setSheet([id])} />
         ) : (
           <>
             {prevButton}

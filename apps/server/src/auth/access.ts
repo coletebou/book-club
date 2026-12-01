@@ -2,7 +2,7 @@ import { type Db } from '../db/db';
 import { forbidden, notFound } from '../lib/errors';
 import { type BookRow, type EditionRow, bookById, editionById } from '../repos/books';
 import { type ClubRow, type MembershipRow, clubById, membership } from '../repos/clubs';
-import { type CommentWithAuthor, commentById } from '../repos/comments';
+import { type CommentWithAuthor, commentById, commentVisibleTo } from '../repos/comments';
 import { type BareNomination, type RoundRow, bareNomination, roundById } from '../repos/nominations';
 
 /*
@@ -62,7 +62,7 @@ export interface CommentAccess extends BookAccess {
 
 export function requireComment(db: Db, commentId: string, userId: string): CommentAccess {
   const comment = commentById(db, commentId);
-  if (!comment) throw notFound('Comment not found.');
+  if (!comment || !commentVisibleTo(comment, userId)) throw notFound('Comment not found.');
   try {
     return { ...requireBook(db, comment.book_id, userId), comment };
   } catch {

@@ -5,6 +5,7 @@ import { type CarPlayModel } from '../carplay/model';
 
 const mocks = vi.hoisted(() => ({
   carCommand: undefined as ((event: { id: string }) => void) | undefined,
+  watchCommand: undefined as ((event: { command: string }) => void) | undefined,
   appState: undefined as ((state: string) => void) | undefined,
   setCarPlayModel: vi.fn<(json: string) => void>(),
   widgetJson: null as string | null,
@@ -21,6 +22,7 @@ vi.mock('../../modules/book-club-native', () => ({
   BookClubNative: {
     addListener: (name: string, listener: (event: { id: string }) => void) => {
       if (name === 'onCarPlayCommand') mocks.carCommand = listener;
+      if (name === 'onWatchCommand') mocks.watchCommand = listener as unknown as typeof mocks.watchCommand;
     },
     clearWidgets: vi.fn(() => { mocks.widgetJson = null; }), widgetSnapshot: () => mocks.widgetJson, setWidgetSnapshot: mocks.setWidgetSnapshot,
     setCarPlayModel: mocks.setCarPlayModel, setWatchNowPlaying: vi.fn(),
@@ -93,6 +95,45 @@ describe('CarPlay Cal controls in the app shell', () => {
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it('publishes the selected speed before the first play and without waiting for an audio status', async () => {
+    const { engine } = await import('./appAudio');
+    const speed = () => {
+      const model = JSON.parse(mocks.setCarPlayModel.mock.calls.at(-1)![0]) as CarPlayModel;
+      return model.controls?.buttons.find(({ id }) => id === 'speed');
+    };
+    expect(speed()).toEqual({ id: 'speed', system: 'rate', text: '1×' });
+    engine.handle(JSON.stringify({ type: 'setRate', rate: 1.25 }));
+    expect(speed()).toMatchObject({ text: '1.25×' });
+    engine.setRate(1.75, 'car');
+    expect(speed()).toMatchObject({ text: '1.75×' });
+  });
+
+  it('keeps the selected speed label through play and pause and updates it from a watch tap', async () => {
+    const player = audioPlayer();
+    mocks.createPlayer.mockReturnValue(player);
+    const { engine } = await import('./appAudio');
+    const url = 'https://books.test/chapter.m4a';
+    const send = (command: object) => engine.handle(JSON.stringify(command));
+    const speed = () => {
+      const model = JSON.parse(mocks.setCarPlayModel.mock.calls.at(-1)![0]) as CarPlayModel;
+      return model.controls?.buttons.find(({ id }) => id === 'speed');
+    };
+    send({ type: 'queue', queue: { bookId: 'book', editionId: 'edition', userId: 'reader', advance: false,
+      tracks: [{ url, title: 'Chapter' }] } });
+    send({ type: 'load', url });
+    send({ type: 'setRate', rate: 1.75 }); // The page applied the book's remembered speed.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(speed()).toMatchObject({ text: '1.75×' });
+    const report = player.addListener.mock.calls[0]![1];
+    for (const playing of [true, false]) {
+      report({ isLoaded: true, playing, currentTime: 12, duration: 60, playbackRate: playing ? 1.75 : 0 } as AudioStatus);
+      expect(speed()).toMatchObject({ text: '1.75×' });
+    }
+    mocks.watchCommand!({ command: 'speed' });
+    expect(player.setPlaybackRate).toHaveBeenLastCalledWith(2, 'high');
+    expect(speed()).toMatchObject({ text: '2×' });
   });
 
   it('keeps Cal hidden until the account allows it and coalesces checks on connect', async () => {

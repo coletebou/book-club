@@ -247,6 +247,22 @@ describe('createComment', () => {
     });
     const keptNotes = () => JSON.parse(localStorage.getItem('bookclub:pending-notes:user_ana') ?? '[]') as { bookId: string; body: CreateCommentBody }[];
 
+    it('never retries a private note to a server that no longer advertises support', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      setPageUser('user_ana');
+      const user = { id: 'user_ana' };
+      const { calls } = server(() => json({ user, privateNotes: true }), serverError, () => json({ user }));
+      const sent = api.createComment('book_123', { ...body, visibility: 'private' });
+      const refused = expect(sent).rejects.toMatchObject({ code: 'private_notes_unavailable' });
+      await vi.advanceTimersByTimeAsync(800);
+      await refused;
+      expect(calls.map(({ url }) => url)).toEqual([
+        '/api/session?privateNotes=1', '/api/books/book_123/comments', '/api/session?privateNotes=1',
+      ]);
+      expect(bodyOf(calls[1]!)).toMatchObject({ visibility: 'private' });
+      expect(keptNotes()).toEqual([]);
+    });
+
     it('keeps the note on the device at once, sending nothing, when the browser says it is offline', async () => {
       setPageUser('user_ana');
       vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
