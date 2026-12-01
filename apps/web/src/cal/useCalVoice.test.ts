@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useCalVoice } from './useCalVoice';
 
 /** The audiobook player's controller, as `usePauseAudiobookWhile` finds it: none outside a provider (most tests), a recording one for the hold tests. */
-const player = vi.hoisted(() => ({ controller: null as { hold: (options?: { resumeAlone?: boolean }) => () => void } | null }));
+const player = vi.hoisted(() => ({ controller: null as { hold: (options?: { resumeAlone?: boolean | (() => boolean) }) => () => void } | null }));
 vi.mock('../player/AudioProvider', () => ({ useAudioMaybe: () => player.controller }));
 
 class FakeSocket {
@@ -1114,7 +1114,7 @@ describe('Cal voice holds the audiobook from the question until the reply (D355)
     const log: string[] = [];
     let open = 0;
     let rejoins = 0;
-    let options: { resumeAlone?: boolean } | undefined;
+    let options: { resumeAlone?: boolean | (() => boolean) } | undefined;
     player.controller = {
       hold: (given) => {
         options = given;
@@ -1184,8 +1184,10 @@ describe('Cal voice holds the audiobook from the question until the reply (D355)
       act(() => FakeAudio.last!.onended?.()); // The last clip ends: the reply is over.
       expect(audiobook.log).toEqual(['hold', 'release']);
       expect(audiobook.rejoins()).toBe(1); // a party plays again here, from the shared clock
-      // A solo player is not resumed by Cal: the hold says so.
-      expect(audiobook.options()).toEqual({ resumeAlone: false });
+      // A solo player is not resumed by Cal once a question was asked (D169): the hold says so when it ends, and would have said the
+      // opposite if no question had been (F14).
+      const resumeAlone = audiobook.options()?.resumeAlone;
+      expect(typeof resumeAlone === 'function' && resumeAlone()).toBe(false);
     } finally {
       vi.useRealTimers();
     }

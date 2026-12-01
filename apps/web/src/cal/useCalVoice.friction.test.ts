@@ -305,3 +305,93 @@ describe('Cal voice speech failure after the answer was saved (F4)', () => {
     expect(result.current.error).toBe('Cal had trouble with that.');
   });
 });
+
+describe('Cal voice and the audiobook when no question is asked (F14)', () => {
+  /** What the player sees: whether it is held, and the `resumeAlone` the hold asked with. */
+  function audiobook() {
+    const seen = { open: 0, taken: 0, resumeAlone: undefined as boolean | (() => boolean) | undefined };
+    player.controller = {
+      hold: (options) => {
+        seen.open += 1;
+        seen.taken += 1;
+        seen.resumeAlone = options?.resumeAlone;
+        let released = false;
+        return () => { if (!released) { released = true; seen.open -= 1; } };
+      },
+    };
+    return seen;
+  }
+  /** Would the player bring the book back now, as it asks the hold when the last one ends. */
+  const resumes = (seen: ReturnType<typeof audiobook>) => (typeof seen.resumeAlone === 'function' ? seen.resumeAlone() : seen.resumeAlone !== false);
+
+  it('does not hold the book while the microphone and connection are still being set up', async () => {
+    let grant!: (value: MediaStream) => void;
+    stubDevices(() => new Promise((resolve) => { grant = resolve as typeof grant; }));
+    vi.stubGlobal('AudioContext', class {
+      createMediaStreamSource = () => ({ connect() {} });
+      createAnalyser = () => ({ fftSize: 0, getFloatTimeDomainData: (samples: Float32Array) => samples.fill(0) });
+      resume = vi.fn().mockResolvedValue(undefined);
+      close = vi.fn().mockResolvedValue(undefined);
+    });
+    const book = audiobook();
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    let starting!: Promise<void>;
+    act(() => { starting = result.current.start(undefined, 'hands-free'); });
+    await flush();
+    expect(result.current.handsFree).toBe(true);
+    expect(result.current.connecting).toBe(true);
+    expect(book.taken).toBe(0);
+    await act(async () => { grant(stream(track())); await starting; });
+    expect(book.open).toBe(1);
+  });
+
+  it('never holds the book for a turn whose microphone was refused', async () => {
+    stubDevices(() => Promise.reject(Object.assign(new Error('denied'), { name: 'NotAllowedError' })));
+    const book = audiobook();
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await result.current.start(undefined, 'hands-free'); });
+    expect(result.current.error).toMatch(/blocked/);
+    expect(book.taken).toBe(0);
+    expect(book.open).toBe(0);
+  });
+
+  it('would bring the book back when the turn ended before a question was heard, and not after one was', async () => {
+    stubDevices(() => Promise.resolve(stream(track())));
+    const book = audiobook();
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await result.current.start(); });
+    expect(book.open).toBe(1);
+    // Nothing asked yet (an idle timeout, a closed connection): the book may come back.
+    expect(resumes(book)).toBe(true);
+    const ws = SlowSocket.last!;
+    act(() => ws.open());
+    act(() => { result.current.stop(); });
+    // The words reached the server: from here Cal's answer is why the book is paused, and it stays paused (D169).
+    act(() => ws.say({ type: 'transcript', text: 'Who is the narrator?' }));
+    expect(resumes(book)).toBe(false);
+  });
+
+  it('counts a recording the server could not understand as no question', async () => {
+    stubDevices(() => Promise.resolve(stream(track())));
+    const book = audiobook();
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await result.current.start(); });
+    const ws = SlowSocket.last!;
+    act(() => ws.open());
+    act(() => { result.current.stop(); });
+    act(() => { ws.say({ type: 'transcript', text: '' }); ws.say({ type: 'turnDone', outcome: 'silent' }); });
+    expect(resumes(book)).toBe(true);
+  });
+
+  it('asks again for each turn: a new press starts with no question asked', async () => {
+    stubDevices(() => Promise.resolve(stream(track())));
+    const book = audiobook();
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await result.current.start(); });
+    act(() => { SlowSocket.last!.open(); result.current.stop(); SlowSocket.last!.say({ type: 'transcript', text: 'one' }); });
+    expect(resumes(book)).toBe(false);
+    act(() => { SlowSocket.last!.shut(1000); });
+    await act(async () => { await result.current.start(); });
+    expect(resumes(book)).toBe(true);
+  });
+});

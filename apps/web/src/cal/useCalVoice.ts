@@ -190,6 +190,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   /** A new socket that has not opened yet: when it does not within CAL_CONNECT_TIMEOUT_MS the turn is given up (F1). */
   const connectTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const keptSocket = useRef<KeptSocket | null>(null);
+  /** The server has the words of a question in this session (U2 F14): from then on Cal's answer is why the audiobook is paused. */
+  const questionAsked = useRef(false);
   /** The wait cue (D355): armed when the question ends, played if no reply has begun by then, cut when it does. */
   const cueRef = useRef<WaitCue | null>(null);
   /** A cue being faded out while the reply's first clip plays. */
@@ -523,6 +525,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     replyMimeType.current = 'audio/mpeg';
     setBusy(true);
     setConnecting(true);
+    questionAsked.current = false;
 
     const current = () => !disposed.current && generation.current === turnGeneration && listeningCaptureAllowed() && !document.hidden;
     const fail = (message: string) => {
@@ -776,6 +779,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
               setWaiting(false);
               if (!continuous) setBusy(false);
             } else if (!interrupting.current) {
+              questionAsked.current = true;
               // The model's wait begins here, and so does the cue's count (D355).
               armCue();
             }
@@ -936,8 +940,11 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   // The audiobook is held (D169, D355), by this hook: from the moment the listener starts to speak until Cal's reply is over, one
   // hold with no gap between the question, the wait (and the cue in it), the reply, and the end of the turn. A listening party
   // rejoins the shared clock whenever its last hold lets go, so a gap anywhere would let the book play and pause again.
-  const held = handsFree || recording || waiting || speaking || replying;
-  usePauseAudiobookWhile(held, { resumeAlone: false });
+  // Not while the microphone and the connection are still being set up (F14): a turn that never starts (the microphone refused, the
+  // socket never opened) has not interrupted the book. And when the hold ends with no question asked, nothing was answered and the
+  // book comes back; after a question Cal's answer is why it is paused, and a solo player stays paused (D169).
+  const held = (handsFree && !connecting) || recording || waiting || speaking || replying;
+  usePauseAudiobookWhile(held, { resumeAlone: () => !questionAsked.current });
 
   const captureAllowed = useListeningCaptureAllowed();
   const supported = captureAllowed && supportsVoiceRecording();
