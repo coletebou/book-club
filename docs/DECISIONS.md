@@ -8842,3 +8842,63 @@ Tests: `anthropic.test.ts`, `cal-voice-stream.test.ts`, `mantle.test.ts`, web `u
 `oneMoment.test.ts`, `CalPanel.test.tsx` and shared `one-moment.test.ts`; benches `scripts/cal-turn-bench.ts`
 (it stops before a turn the cap cannot hold) and `e2e/perf/cal-voice-latency.mts` (its probe tells the cue
 from the reply and records when the cue starts to fade).
+
+## D358. The voice path asks a failed provider once more, then a named second one, and says what failed
+
+**Decision.** A spoken turn's speech calls (D160, D167) are bounded, retried where that is safe, covered by a
+second provider the operator names, and when they fail the listener is told which kind of failure it was and what to
+do. The consent, access and spoiler checks, the model, the persona and what is logged are as they were (D168, D223,
+D354). The code is `cal/voice/errors.ts`, `provider-call.ts`, `resilient.ts` and the two providers.
+
+1. **Deadlines.** Speech to text has `CAL_STT_TIMEOUT_SECONDS` (default 20) for the request and its answer.
+   Text to speech has `CAL_TTS_TIMEOUT_SECONDS` (default 10) for the first audio of a sentence and again for each
+   piece after it. The clock runs only while a provider is being waited on, never while the listener is taking a
+   piece. Before this, speech to text had no deadline of its own (a dictation had 20 s from its route, a spoken turn
+   none) and text to speech none at all, so a provider that went quiet held the turn open until the listener left.
+2. **One bounded retry, only where it is safe.** A call that failed on a 5xx, a 429, a 408 or a broken connection is
+   asked again once, 250 ms later. Not after a timeout (the wait is already spent: the next step is the second
+   provider), not after a refused key or an exhausted quota (asking again changes nothing), not when the listener has
+   left. A transcription is safe to repeat (it changes nothing; the bill is logged for what answered). A synthesis is
+   safe to repeat only before any of its audio has reached the listener: after the first piece it is never retried and
+   never switched, because a second voice would speak the sentence over the first.
+3. **A second provider, only when the operator names it.** `CAL_STT_FALLBACK_PROVIDER` and
+   `CAL_TTS_FALLBACK_PROVIDER` (`none`, `elevenlabs` or `openai`; default `none`). It is used when it is named, has a
+   key, is not the first provider and the first is real (the stand-in is never backed up). It gets the same bounded
+   tries and the same refusals. A recording the provider refused as unintelligible (400, 415, 422) or too long (413)
+   goes nowhere else: it is the listener's to fix. A narrator's reply (D223) is never spoken by a provider that cannot
+   speak that voice, nor in another audio format than the client was told at `speakingStart`; Cal's own voice is. Each
+   provider keeps its own spoken-reply copies (the cache key already names the provider), so a backup's voice is never
+   served later as the first provider's. The cost log names the provider that answered and prices it at its own rate.
+4. **What is told.** The privacy policy lists a named second provider with what it receives and when ("only when
+   ElevenLabs cannot turn it into text"), and the consent members give (D272) changes with it, so they are asked
+   again; with none named neither changes by a byte. The listener's message: the voice service is not answering (try
+   again, or type); the recording could not be made out (check the microphone); it was too long (shorter); and, when
+   the answer was written and saved but could not be spoken, where it is. A failure that is not the speech providers' keeps
+   "Cal had trouble with that. Try again."
+
+**Why not the obvious thing.** The brief's plain reading is "fall back to the second provider whenever both have a
+key". `OPENAI_API_KEY` is set on most servers for embeddings (D161), so that would have started sending members'
+recordings to OpenAI on a server whose members consented to ElevenLabs alone; consent here is per recipient and per
+what they receive (D272). Naming it is the operator saying so, and the policy and the consent say so too.
+
+**Rejected.** Retrying on a timeout (doubles the wait of the case that already waited longest). Retrying or switching
+mid-synthesis (a double voice). One deadline for everything (a transcription of a long clip and the first byte of a
+sentence are not the same wait). Wrapping the first provider and its backup in one cache (the backup's audio would be
+served as the first provider's voice). Telling the listener the provider's own wording (it names keys and quotas).
+
+**Bounds.** With defaults the longest a transcription can take before the listener is told is about 41 s with a second
+provider (20 s timeout, then 20 s) and about 21 s without one; the first audio of a sentence about 21 s with one. These
+deadlines bound one provider call; a limit on a whole spoken turn, if one is added, sits above them.
+
+**Not done.** Dictation (`routes/dictation.ts`) shares the retry and the second provider (it asks the same
+`sttProviderFor`) but keeps its own 20 s deadline and its single "Could not transcribe that recording. Try again."
+(a 502 the web client already reads); CarPlay and Siri answers (`routes/car-cal.ts`) get the deadlines, the retry and
+the second provider through the same cached provider and keep their own errors. Which provider answered is in the cost
+log, not in the server log: a quiet fallback is visible only by what it cost.
+
+Tests: `cal-voice-providers.test.ts` (both providers against hand-written recorded responses, errors included),
+`cal-voice-tts-cache.test.ts` (a sentence cut off by a barge-in, or one that failed part-way, is never kept; the
+sentences before it are), `cal-voice-resilience.test.ts` (classification and deadlines), `cal-voice-fallback.test.ts`
+(retry and fallback rules), `cal-voice-wiring.test.ts` (settings, the second provider only when named, its own cache
+copies, the policy and the consent), `cal-voice-errors.test.ts` (what the listener is told over the real WebSocket,
+through the real providers on a scripted network).
