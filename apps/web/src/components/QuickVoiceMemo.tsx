@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { type Locator } from '@bookclub/shared';
 import { ApiError, api, newClientId } from '../lib/api';
-import { pickVoiceMimeType, stopCaptureOnCarPlay, stopCaptureWhenHidden, suggestedFilename, supportsVoiceRecording } from '../lib/media-capture';
+import { microphoneErrorMessage, pickVoiceMimeType, stopCaptureOnCarPlay, stopCaptureWhenHidden, suggestedFilename, supportsVoiceRecording } from '../lib/media-capture';
 import { currentUser } from '../lib/outbox';
 import { keys, mergeComment, useSession } from '../lib/queries';
 import { useAudio } from '../player/AudioProvider';
@@ -122,12 +122,12 @@ export function QuickVoiceMemo({ bookId, anchor, onSaved, testId }: {
     capture.current = active;
     liveCapture = active;
     setPhase('opening');
-    const fail = () => {
+    const fail = (error?: unknown) => {
       if (capture.current !== active) return;
       capture.current = null;
       closeCapture(active);
       setPhase('idle');
-      toast.show('Could not record. Check microphone permission and try again.', 'error');
+      toast.show(microphoneErrorMessage(error, 'Could not record. Check microphone permission and try again.'), 'error');
     };
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -146,7 +146,7 @@ export function QuickVoiceMemo({ bookId, anchor, onSaved, testId }: {
       active.recorder = recorder;
       const chunks: Blob[] = [];
       recorder.ondataavailable = ({ data }) => { if (data.size) chunks.push(data); };
-      recorder.onerror = fail;
+      recorder.onerror = () => fail();
       recorder.onstop = () => {
         if (capture.current !== active) return;
         capture.current = null;
@@ -165,8 +165,8 @@ export function QuickVoiceMemo({ bookId, anchor, onSaved, testId }: {
         if (capture.current === active && recorder.state === 'recording') recorder.stop();
       }, MAX_RECORDING_MS);
       setPhase('recording');
-    } catch {
-      fail();
+    } catch (error) {
+      fail(error);
     }
   };
 

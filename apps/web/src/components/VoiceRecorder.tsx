@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { LIMITS } from '@bookclub/shared';
-import { pickVoiceMimeType, supportsVoiceRecording } from '../lib/media-capture';
+import { microphoneErrorMessage, pickVoiceMimeType, supportsVoiceRecording } from '../lib/media-capture';
 import { listeningCaptureAllowed, subscribeCarPlay, useListeningCaptureAllowed } from '../player/native-bridge';
 import { usePauseAudiobookWhile } from '../player/pauseWhile';
 import { Icon } from './Icon';
@@ -197,9 +197,9 @@ export function VoiceRecorder({ onUse, onCancel, autoStart = false }: { onUse: (
       setState('recording');
       setElapsedMs(0);
       meter();
-    } catch {
+    } catch (err) {
       if (requestRef.current !== request) return;
-      setError('Could not reach the microphone. Check its permission and try again.');
+      setError(microphoneErrorMessage(err, 'Could not reach the microphone. Check its permission and try again.'));
       teardown();
       setState('idle');
     }
