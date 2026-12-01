@@ -1,0 +1,426 @@
+{
+ "rate": 8000,
+ "utterances": [
+  {
+   "id": "u01",
+   "voice": "en-us",
+   "wordsPerMinute": 150,
+   "pitch": 50,
+   "level": 0.09,
+   "text": "Who is the narrator talking to",
+   "speech": [
+    {
+     "startMs": 0,
+     "endMs": 1664
+    }
+   ],
+   "pausesMs": []
+  },
+  {
+   "id": "u02",
+   "voice": "en-gb",
+   "wordsPerMinute": 160,
+   "pitch": 45,
+   "level": 0.07,
+   "text": "Stop",
+   "speech": [
+    {
+     "startMs": 0,
+     "endMs": 384
+    }
+   ],
+   "pausesMs": []
+  },
+  {
+   "id": "u03",
+   "voice": "en-us+f3",
+   "wordsPerMinute": 155,
+   "pitch": 55,
+   "level": 0.12,
+   "text": "What does the letter in chapter four say",
+   "speech": [
+    {
+     "startMs": 0,
+     "endMs": 2317
+    }
+   ],
+   "pausesMs": []
+  },
+  {
+   "id": "u04",
+   "voice": "en-gb-x-rp",
+   "wordsPerMinute": 145,
+   "pitch": 40,
+   "level": 0.08,
+   "text": "Is the stranger on the road the same man as before",
+   "speech": [
+    {
+     "startMs": 0,
+     "endMs": 2943
+    }
+   ],
+   "pausesMs": []
+  },
+  {
+   "id": "u05",
+   "voice": "en-us",
+   "wordsPerMinute": 150,
+   "pitch": 50,
+   "level": 0.1,
+   "text": "What happened at the lighthouse / when the storm came in",
+   "speech": [
+    {
+     "startMs": 0,
+     "endMs": 1687
+    },
+    {
+     "startMs": 1987,
+     "endMs": 3509
+    }
+   ],
+   "pausesMs": [
+    300
+   ]
+  },
+  {
+   "id": "u06",
+   "voice": "en-gb+f2",
+   "wordsPerMinute": 165,
+   "pitch": 60,
+   "level": 0.06,
+   "text": "Remind me who owns the house / at the top of the hill",
+   "speech": [
+    {
+     "startMs": 0,
+     "endMs": 1806
+    },
+    {
+     "startMs": 2156,
+     "endMs": 3274
+    }
+   ],
+   "pausesMs": [
+    350
+   ]
+  },
+  {
+   "id": "u07",
+   "voice": "en-us+m3",
+   "wordsPerMinute": 140,
+   "pitch": 35,
+   "level": 0.14,
+   "text": "Why did she leave / before the wedding",
+   "speech": [
+    {
+     "startMs": 0,
+     "endMs": 1171
+    },
+    {
+     "startMs": 1571,
+     "endMs": 2638
+    }
+   ],
+   "pausesMs": [
+    400
+   ]
+  },
+  {
+   "id": "u08",
+   "voice": "en-gb-scotland",
+   "wordsPerMinute": 155,
+   "pitch": 50,
+   "level": 0.09,
+   "text": "Can you tell me / what the old man meant / by that last line",
+   "speech": [
+    {
+     "startMs": 0,
+     "endMs": 872
+    },
+    {
+     "startMs": 1322,
+     "endMs": 2687
+    },
+    {
+     "startMs": 2987,
+     "endMs": 4041
+    }
+   ],
+   "pausesMs": [
+    450,
+    300
+   ]
+  },
+  {
+   "id": "u09",
+   "voice": "en-us+f4",
+   "wordsPerMinute": 150,
+   "pitch": 65,
+   "level": 0.05,
+   "text": "Where were they / when the bell started to ring",
+   "speech": [
+    {
+     "startMs": 0,
+     "endMs": 892
+    },
+    {
+     "startMs": 1392,
+     "endMs": 3251
+    }
+   ],
+   "pausesMs": [
+    500
+   ]
+  },
+  {
+   "id": "u10",
+   "voice": "en-gb-x-rp+m2",
+   "wordsPerMinute": 160,
+   "pitch": 45,
+   "level": 0.16,
+   "text": "Does the captain know / about the letter / hidden in the boat",
+   "speech": [
+    {
+     "startMs": 0,
+     "endMs": 1355
+    },
+    {
+     "startMs": 1705,
+     "endMs": 2732
+    },
+    {
+     "startMs": 3232,
+     "endMs": 4172
+    }
+   ],
+   "pausesMs": [
+    350,
+    500
+   ]
+  },
+  {
+   "id": "u11",
+   "voice": "en-us",
+   "wordsPerMinute": 145,
+   "pitch": 50,
+   "level": 0.1,
+   "text": "Who gave her the key / at the start of the story",
+   "speech": [
+    {
+     "startMs": 0,
+     "endMs": 1228
+    },
+    {
+     "startMs": 1778,
+     "endMs": 3343
+    }
+   ],
+   "pausesMs": [
+    550
+   ]
+  },
+  {
+   "id": "u12",
+   "voice": "en-gb",
+   "wordsPerMinute": 170,
+   "pitch": 55,
+   "level": 0.08,
+   "text": "What was the name / of the ship that sank",
+   "speech": [
+    {
+     "startMs": 0,
+     "endMs": 927
+    },
+    {
+     "startMs": 1527,
+     "endMs": 2731
+    }
+   ],
+   "pausesMs": [
+    600
+   ]
+  },
+  {
+   "id": "u13",
+   "voice": "en-us+f3",
+   "wordsPerMinute": 150,
+   "pitch": 60,
+   "level": 0.12,
+   "text": "Why does he keep going back / to the garden behind the church",
+   "speech": [
+    {
+     "startMs": 0,
+     "endMs": 1794
+    },
+    {
+     "startMs": 2444,
+     "endMs": 4214
+    }
+   ],
+   "pausesMs": [
+    650
+   ]
+  },
+  {
+   "id": "u14",
+   "voice": "en-gb+m7",
+   "wordsPerMinute": 155,
+   "pitch": 40,
+   "level": 0.07,
+   "text": "Is it true that she lied / to her sister / about the money",
+   "speech": [
+    {
+     "startMs": 0,
+     "endMs": 1440
+    },
+    {
+     "startMs": 1840,
+     "endMs": 2599
+    },
+    {
+     "startMs": 3299,
+     "endMs": 4203
+    }
+   ],
+   "pausesMs": [
+    400,
+    700
+   ]
+  },
+  {
+   "id": "u15",
+   "voice": "en-us+m3",
+   "wordsPerMinute": 150,
+   "pitch": 45,
+   "level": 0.11,
+   "text": "Tell me again / who the doctor was working for",
+   "speech": [
+    {
+     "startMs": 0,
+     "endMs": 904
+    },
+    {
+     "startMs": 1604,
+     "endMs": 3415
+    }
+   ],
+   "pausesMs": [
+    700
+   ]
+  },
+  {
+   "id": "u16",
+   "voice": "en-gb-x-rp",
+   "wordsPerMinute": 150,
+   "pitch": 50,
+   "level": 0.13,
+   "text": "So the two brothers / never met / before the fire",
+   "speech": [
+    {
+     "startMs": 0,
+     "endMs": 1142
+    },
+    {
+     "startMs": 1642,
+     "endMs": 2314
+    },
+    {
+     "startMs": 2964,
+     "endMs": 3925
+    }
+   ],
+   "pausesMs": [
+    500,
+    650
+   ]
+  },
+  {
+   "id": "u17",
+   "voice": "en-us",
+   "wordsPerMinute": 155,
+   "pitch": 55,
+   "level": 0.09,
+   "text": "What is the book trying to say / about forgiveness",
+   "speech": [
+    {
+     "startMs": 0,
+     "endMs": 1819
+    },
+    {
+     "startMs": 2569,
+     "endMs": 3639
+    }
+   ],
+   "pausesMs": [
+    750
+   ]
+  },
+  {
+   "id": "u18",
+   "voice": "en-gb-scotland+f2",
+   "wordsPerMinute": 150,
+   "pitch": 50,
+   "level": 0.06,
+   "text": "How does the story end / for the girl with the red coat",
+   "speech": [
+    {
+     "startMs": 0,
+     "endMs": 1450
+    },
+    {
+     "startMs": 2250,
+     "endMs": 3818
+    }
+   ],
+   "pausesMs": [
+    800
+   ]
+  },
+  {
+   "id": "u19",
+   "voice": "en-us+f4",
+   "wordsPerMinute": 145,
+   "pitch": 60,
+   "level": 0.12,
+   "text": "Wait / who was at the door",
+   "speech": [
+    {
+     "startMs": 0,
+     "endMs": 545
+    },
+    {
+     "startMs": 1395,
+     "endMs": 2733
+    }
+   ],
+   "pausesMs": [
+    850
+   ]
+  },
+  {
+   "id": "u20",
+   "voice": "en-gb",
+   "wordsPerMinute": 150,
+   "pitch": 45,
+   "level": 0.08,
+   "text": "I think I missed something / in the part with the river / can you go over it",
+   "speech": [
+    {
+     "startMs": 0,
+     "endMs": 1574
+    },
+    {
+     "startMs": 2174,
+     "endMs": 3488
+    },
+    {
+     "startMs": 4388,
+     "endMs": 5458
+    }
+   ],
+   "pausesMs": [
+    600,
+    900
+   ]
+  }
+ ]
+}
