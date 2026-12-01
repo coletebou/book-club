@@ -36,6 +36,8 @@ const CAL_CONNECT_TIMEOUT_MS = 8_000;
 const MICROPHONE_BLOCKED = "Cal can't hear you because microphone access is blocked. Allow the microphone for this site in your browser settings, or type your question.";
 /** How long after the question is understood, with no reply begun, the panel says Cal is still thinking (F10): a sign, not a sound. */
 const STILL_THINKING_MS = 6_000;
+/** How long the line that says where a saved answer is waits for the chat to bring that answer in (F4). */
+const SAVED_REFRESH_WAIT_MS = 3_000;
 const LEFT_THE_APP = 'Cal stopped listening because you left the app.';
 const CONNECTION_DROPPED = 'Cal’s connection dropped. Try again.';
 const CHAT_GONE = 'This chat is gone. Start a new chat.';
@@ -112,8 +114,11 @@ const freshClips = (): ClipReply => ({ active: false, open: null, ready: new Map
 export interface CalVoiceOptions {
   /** Save any pending book progress before the server uses it to fence the answer. */
   readonly beforeTurn?: () => Promise<void>;
-  /** `info.spokenEnd`: the offset in the reply's text where the voice stopped, when the reply was cut for speech (D357). */
-  readonly onTurnDone?: (conversationId: string, replyId?: string, info?: { readonly spokenEnd: number }) => void;
+  /**
+   * `info.spokenEnd`: the offset in the reply's text where the voice stopped, when the reply was cut for speech (D357). A promise
+   * says when the chat has the saved answer; after a speech failure the line that points to it waits for that (F4).
+   */
+  readonly onTurnDone?: (conversationId: string, replyId?: string, info?: { readonly spokenEnd: number }) => unknown;
 
   /**
    * The rate a reply in this voice plays at: a narrator's voice at the listener's own speed for
@@ -817,7 +822,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
         socket.onopen = () => {
           clearTimeout(connectTimer.current);
           connectTimer.current = undefined;
-          if (!current()) return;
+          // A question already spoken is sent from a page that was hidden meanwhile (F13); only the capture needs a page that is seen.
+          if (!alive()) return;
           for (const data of outbox.splice(0)) ws.send(data);
         };
         socket.onmessage = (event) => {
@@ -908,9 +914,14 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
             serverLimited = msg.limitReached === true;
             reopen();
           } else if (msg.type === 'error') {
-            // An error after the answer was saved (speaking it failed) names it: the chat shows it before the line says where it is (F4).
-          if (typeof msg.replyId === 'string' && msg.replyId) optionsRef.current.onTurnDone?.(threadId, msg.replyId);
-          fail(msg.message ?? 'Cal had trouble with that.');
+            // An error after the answer was saved (speaking it failed) names it: the chat brings it in, and the line that says where it is
+            // waits for that (at most SAVED_REFRESH_WAIT_MS), so it never shows before the answer does (F4).
+            const message = msg.message ?? 'Cal had trouble with that.';
+            const refreshing = typeof msg.replyId === 'string' && msg.replyId ? optionsRef.current.onTurnDone?.(threadId, msg.replyId) : undefined;
+            if (typeof (refreshing as PromiseLike<unknown> | undefined)?.then === 'function') {
+              const shown = () => fail(message);
+              void Promise.race([refreshing as PromiseLike<unknown>, new Promise((resolve) => setTimeout(resolve, SAVED_REFRESH_WAIT_MS))]).then(shown, shown);
+            } else fail(message);
           }
         };
         socket.onerror = () => fail('Lost the connection to Cal.');

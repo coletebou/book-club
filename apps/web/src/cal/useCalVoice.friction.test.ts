@@ -298,6 +298,37 @@ describe('Cal voice speech failure after the answer was saved (F4)', () => {
     expect(order).toEqual(['refresh', 'message:Read it there.']);
   });
 
+  it('waits for the refresh before saying where the answer is, when the chat says how long it takes', async () => {
+    stubDevices(() => Promise.resolve(stream(track())));
+    let refreshed!: () => void;
+    const onTurnDone = vi.fn(() => new Promise<void>((resolve) => { refreshed = resolve; }));
+    const { result } = renderHook(() => useCalVoice('club', 'conversation', undefined, { onTurnDone }));
+    await act(async () => { await result.current.start(); });
+    const ws = SlowSocket.last!;
+    act(() => ws.open());
+    act(() => { result.current.stop(); });
+    act(() => { ws.say({ type: 'transcript', text: 'a question' }); ws.say({ type: 'error', message: 'Read it there.', replyId: 'm_7' }); });
+    expect(onTurnDone).toHaveBeenCalledWith('conversation', 'm_7');
+    expect(result.current.error).toBeNull();
+    await act(async () => { refreshed(); await Promise.resolve(); });
+    expect(result.current.error).toBe('Read it there.');
+  });
+
+  it('says it anyway if the refresh takes too long', async () => {
+    vi.useFakeTimers();
+    stubDevices(() => Promise.resolve(stream(track())));
+    const onTurnDone = vi.fn(() => new Promise<void>(() => undefined));
+    const { result } = renderHook(() => useCalVoice('club', 'conversation', undefined, { onTurnDone }));
+    await act(async () => { await result.current.start(); });
+    const ws = SlowSocket.last!;
+    act(() => ws.open());
+    act(() => { result.current.stop(); });
+    act(() => { ws.say({ type: 'transcript', text: 'a question' }); ws.say({ type: 'error', message: 'Read it there.', replyId: 'm_7' }); });
+    expect(result.current.error).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(3_100); });
+    expect(result.current.error).toBe('Read it there.');
+  });
+
   it('names the thread and the reply to refresh', async () => {
     const { onTurnDone } = await failedSpeech({ type: 'error', message: 'Read it there.', replyId: 'm_7' });
     expect(onTurnDone).toHaveBeenCalledWith('conversation', 'm_7');
@@ -531,6 +562,29 @@ describe('Cal voice when the page is hidden mid-reply (F13)', () => {
     act(() => { ws.say({ type: 'speakingEnd' }); ws.say({ type: 'turnDone', outcome: 'answered', replyId: 'm_1' }); });
     act(() => FakeAudio.last!.onended?.());
     expect(result.current.replying).toBe(false);
+    expect(result.current.error).toBeNull();
+    expect(result.current.busy).toBe(false);
+  });
+
+  it('sends a question that was already spoken when the socket opens after the page was hidden, and the reply still arrives', async () => {
+    const mic = track();
+    stubDevices(() => Promise.resolve(stream(mic)));
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await result.current.start(); });
+    const ws = SlowSocket.last!;
+    act(() => { recorders[0]!.chunk(100); });
+    await act(async () => { result.current.stop(); });
+    // The member locks the phone before the slow socket has opened: the microphone goes, the question stays.
+    hide();
+    expect(mic.stop).toHaveBeenCalled();
+    expect(ws.sent).toEqual([]);
+    act(() => ws.open());
+    expect(ws.sent.map((data) => (typeof data === 'string' ? (JSON.parse(data) as { type: string }).type : 'audio'))).toEqual(['start', 'audio', 'end']);
+    act(() => { ws.say({ type: 'transcript', text: 'a question' }); });
+    reply(ws, false);
+    expect(result.current.replying).toBe(true);
+    act(() => { ws.say({ type: 'speakingEnd' }); ws.say({ type: 'turnDone', outcome: 'answered', replyId: 'm_1' }); });
+    act(() => FakeAudio.last!.onended?.());
     expect(result.current.error).toBeNull();
     expect(result.current.busy).toBe(false);
   });

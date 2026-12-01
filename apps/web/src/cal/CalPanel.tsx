@@ -270,10 +270,11 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
         setMessages(detail.messages);
       }, () => undefined);
       voiceHistory.current = { threadId: id, pending };
-      void pending.then(() => {
+      const cleared = pending.then(() => {
         if (voiceHistory.current?.pending === pending) voiceHistory.current = null;
       });
       void refreshThreads();
+      return cleared;
     },
   });
   /** A reply is on its way, typed or spoken, into the thread shown: it stays fixed (no switching, new chat or delete) until the reply is in. */
