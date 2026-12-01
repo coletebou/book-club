@@ -22,11 +22,13 @@
  * eighty, three runs each, the models taking turns. It prints a table and, with --out, writes the runs.
  */
 import { writeFileSync } from 'node:fs';
+import { loadConfig } from '../src/config';
 import { ElevenLabsSttProvider, ElevenLabsTtsProvider } from '../src/cal/voice/elevenlabs';
 import { OpenAiSttProvider, OpenAiTtsProvider } from '../src/cal/voice/openai';
 import { type SttProvider, type TtsProvider } from '../src/cal/voice/types';
 
-const DEFAULT_VOICE_ID = 'JBFqnCBsd6RMkjVDRZzb';
+// Cal's default voice, read from the server's own configuration so the two cannot drift apart.
+const DEFAULT_VOICE_ID = loadConfig({}).ELEVENLABS_VOICE_ID;
 
 const SAMPLE_REPLY =
   "The Caterpillar asks Alice who she is, and she admits she hardly knows any more, since she has " +

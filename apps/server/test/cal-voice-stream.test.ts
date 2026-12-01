@@ -331,6 +331,9 @@ describe('Cal voice turns spoken sentence by sentence (D354)', () => {
     expect(types.filter((t) => t === 'speakingEnd')).toHaveLength(1);
     const detail = await owner.json<{ messages: { role: string }[] }>(owner.get(`/api/cal/conversations/${id}`), 200);
     expect(detail.messages.map((m) => m.role)).toEqual(['user']);
+    // The one synthesis that happened was paid for and logged, once, and no other was.
+    const costs = app.ctx.db.all<{ model: string; input_units: number }>("SELECT model, input_units FROM cal_cost_log WHERE kind = 'voice_tts' ORDER BY created_at, rowid");
+    expect(costs).toEqual([{ model: 'fake-tts', input_units: 'Our heroine is bored and restless today.'.length }]);
   });
 
   it('speaks only the rest of the reply once, when the streamed text covers only the start of it', async () => {
@@ -344,6 +347,19 @@ describe('Cal voice turns spoken sentence by sentence (D354)', () => {
     expect(spokenTexts(speak)).toEqual(['That chapter opens with a quiet morning.', 'The narrator then waits for the reply.', 'It ends here.']);
     expect(squash(spokenTexts(speak).join(' '))).toBe(squash(await storedText(id)));
     expect(clipsOf(turn.frames).map((c) => c.seq)).toEqual([0, 1, 2]);
+  });
+
+  it('speaks nothing more, and no second clip, when what is left of the reply has nothing to say', async () => {
+    // A real stream: the whole reply was given as deltas, and the splitter drops a piece with no letter or digit in it. The stored
+    // reply still ends with the emoji, so the finished text is longer than what was spoken: the rest is cut again and is silent.
+    scriptModel(['Hello there my dear friend. ', '🙂']);
+    const speak = speakSpy();
+    const id = await thread();
+    const turn = await begin(id, true);
+    await turn.until((types) => types.includes('turnDone'));
+    expect(spokenTexts(speak)).toEqual(['Hello there my dear friend.']);
+    expect(clipsOf(turn.frames).map((c) => c.seq)).toEqual([0]);
+    expect(await storedText(id)).toBe('Hello there my dear friend. 🙂');
   });
 
   it('adds nothing to what was heard when the finished reply parts ways with the streamed text', async () => {

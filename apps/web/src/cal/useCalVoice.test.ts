@@ -712,7 +712,7 @@ describe('Cal voice replies played clip by clip (D354)', () => {
     expect(result.current.replying).toBe(true);
   });
 
-  it('stops the clips when the page is left, and a clip that arrives later is not played', async () => {
+  it('stops the player and detaches the socket and player handlers when the page is left', async () => {
     stubClipDevices();
     const { result, unmount } = renderHook(() => useCalVoice('club', 'conversation'));
     await act(async () => { await result.current.start(); });

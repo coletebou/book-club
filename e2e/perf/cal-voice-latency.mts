@@ -370,16 +370,17 @@ try {
 
   if (values.metric === 'l1' || values.metric === 'both') {
     // Run by run, the modes take turns (and swap who goes first each round), so a drift in the machine hits both alike.
-    type L1Run = ReturnType<typeof l1Milestones> & { mode: ReplyMode; loadavg: Load };
+    type L1Run = ReturnType<typeof l1Milestones> & { mode: ReplyMode; loadavg: Load; /** Which round of the interleave this run was (from 0), and when it began, so the order of the runs can be read from the file. */ round: number; startedAtUtc: string };
     const results = Object.fromEntries(replyModes.map((m) => [m, { runs: [] as L1Run[], voided: [] as { loadavg: Load; reason: string }[] }])) as Record<ReplyMode, { runs: L1Run[]; voided: { loadavg: Load; reason: string }[] }>;
     for (let round = 0; round < runsWanted; round += 1) {
       for (const mode of round % 2 === 0 ? replyModes : [...replyModes].reverse()) {
         const { runs, voided } = await collect(async () => {
+          const startedAtUtc = new Date().toISOString();
           const { context, page } = await openCal(mode);
           try {
             // Unless --play-out, the page is thrown away after this turn, so the reply need not play out: audible is the last milestone that matters.
             const log = await turn(page, recordMs, playOut);
-            return { mode, ...l1Milestones(log, [...server.marks]) };
+            return { mode, round, startedAtUtc, ...l1Milestones(log, [...server.marks]) };
           } finally {
             await context.close();
           }
