@@ -26,6 +26,8 @@ interface StartMessage {
   readonly type: 'start';
   readonly mimeType: string;
   readonly handsFree?: boolean;
+  /** The client plays a reply clip by clip as it is spoken (D347); absent, it gets the whole reply in one stream, as it always did. */
+  readonly streamSpeech?: boolean;
 }
 interface EndMessage {
   readonly type: 'end';
@@ -56,6 +58,11 @@ function parseControl(raw: string): ControlMessage | null {
  * or pause whatever audiobook is playing. `speakingStart` says whose voice the reply is in: Cal's,
  * or the conversation's book's narrator's (D223). A `{type:"bargeIn"}` message (the listener starts
  * talking over Cal) aborts whatever is still being generated or sent.
+ *
+ * A client whose `start` says `streamSpeech: true` is spoken to while Cal is still writing (D347):
+ * after `speakingStart`, each sentence is a clip, `{type:"clipStart",seq}` (seq counts from 0), the
+ * clip's binary audio chunks, `{type:"clipEnd",seq}`, each clip a complete file; `speakingEnd` follows
+ * the last. Without the field the reply is one stream of audio between `speakingStart` and `speakingEnd`.
  */
 export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
   const rateLimiter = voiceRateLimiterFor(ctx);
@@ -84,7 +91,7 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
 
     const userId = request.user.id;
     if (!calConsentFor(ctx, userId).allowed) return socket.close(4003, 'AI access disabled');
-    let turn: { audio: TurnBuffer; mimeType: string; handsFree: boolean } | null = null;
+    let turn: { audio: TurnBuffer; mimeType: string; handsFree: boolean; streamSpeech: boolean } | null = null;
     let abort: AbortController | null = null;
     let speaking: AbortController | null = null;
     let handsFreeTurns = 0;
@@ -196,6 +203,7 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
         audio,
         mimeType: clip.mimeType,
         handsFree: clip.handsFree,
+        streamSpeech: clip.streamSpeech,
         signal: controller.signal,
         verifyAccess: () => {
           if (!canSend(config)) controller.abort();
@@ -206,9 +214,11 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
           speaking = controller;
           sendTurn({ type: 'speakingStart', voice, mimeType: tts.outputMimeType });
         },
+        onClipStart: (seq) => sendTurn({ type: 'clipStart', seq }),
         onAudioChunk: (chunk) => {
           if (!controller.signal.aborted && canSend(config)) socket.send(chunk);
         },
+        onClipEnd: (seq) => sendTurn({ type: 'clipEnd', seq }),
         onSpeakingEnd: () => endSpeech(controller),
       }).then((result) => {
         sendTurn({ type: 'turnDone', ...result, ...(bounded && handsFreeTurns >= CAL_HANDS_FREE_MAX_TURNS ? { limitReached: true } : {}) });
@@ -246,7 +256,7 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
           handsFreeTimer = setTimeout(stopAtLimit, CAL_HANDS_FREE_MAX_MS).unref();
         }
         interrupt();
-        turn = { audio: new TurnBuffer(MAX_TURN_BYTES), mimeType: msg.mimeType, handsFree: msg.handsFree === true };
+        turn = { audio: new TurnBuffer(MAX_TURN_BYTES), mimeType: msg.mimeType, handsFree: msg.handsFree === true, streamSpeech: msg.streamSpeech === true };
       } else if (msg.type === 'end') {
         endTurn();
       } else if (msg.type === 'bargeIn') {
