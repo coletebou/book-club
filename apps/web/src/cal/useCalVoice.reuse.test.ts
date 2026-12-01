@@ -2,7 +2,26 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useCalVoice } from './useCalVoice';
 
-vi.mock('../player/AudioProvider', () => ({ useAudioMaybe: () => null }));
+/** The one player's hold on the audiobook (D169): counts what is held now and how many holds were taken. */
+const player = vi.hoisted(() => {
+  const state = { taken: 0, active: 0 };
+  return {
+    state,
+    audio: {
+      hold: () => {
+        state.taken += 1;
+        state.active += 1;
+        let released = false;
+        return () => {
+          if (released) return;
+          released = true;
+          state.active -= 1;
+        };
+      },
+    },
+  };
+});
+vi.mock('../player/AudioProvider', () => ({ useAudioMaybe: () => player.audio }));
 
 /** Push-to-talk within one voice session (D362): the microphone and the socket outlive a press, for a short idle window. */
 
@@ -33,10 +52,13 @@ class FakeAudio {
 }
 
 const IDLE_MS = 30_000;
+const STUCK_MS = 300_000;
 const CHROME = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36';
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1';
 
 afterEach(() => {
+  player.state.taken = 0;
+  player.state.active = 0;
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -66,11 +88,14 @@ function rig(setup: Setup = {}) {
   Object.defineProperty(navigator, 'userAgent', { value: setup.userAgent ?? CHROME, configurable: true });
   Object.defineProperty(navigator, 'maxTouchPoints', { value: setup.maxTouchPoints ?? 0, configurable: true });
   if (setup.native) Object.defineProperty(window, 'BookClubNative', { value: { postMessage: vi.fn() }, configurable: true });
+  const recorders: { state: string; onerror: (() => void) | null }[] = [];
   vi.stubGlobal('MediaRecorder', Object.assign(class {
     mimeType = 'audio/webm';
     state = 'inactive';
     ondataavailable: ((e: { data: Blob }) => void) | null = null;
     onstop: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor() { recorders.push(this); }
     start() { this.state = 'recording'; }
     stop() {
       this.state = 'inactive';
@@ -86,7 +111,8 @@ function rig(setup: Setup = {}) {
   });
   Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia }, configurable: true });
   const stopped = () => tracks.filter((track) => track.stop.mock.calls.length > 0).length;
-  return { getUserMedia, tracks, stopped };
+  const recording = () => recorders.filter((recorder) => recorder.state === 'recording').length;
+  return { getUserMedia, tracks, stopped, recorders, recording };
 }
 
 /** Press and release once: the turn has been sent. A new socket is opened by the page; a kept one is already open. */
@@ -155,6 +181,68 @@ describe('push-to-talk reuse within a voice session (D362)', () => {
     expect(stopped()).toBe(1);
     expect(ws.close).toHaveBeenCalledOnce();
     expect(result.current.busy).toBe(false);
+  });
+
+  it('records nothing and sends nothing to the socket while it waits for the next press', async () => {
+    const { recording, recorders } = rig();
+    const { result } = renderHook(() => useCalVoice('club', 'thread'));
+    const ws = await ask(result);
+    await answer(ws);
+    const sentBefore = ws.send.mock.calls.length;
+    const recordersBefore = recorders.length;
+    expect(recording()).toBe(0);
+    for (let second = 0; second < IDLE_MS; second += 1000) {
+      act(() => { vi.advanceTimersByTime(1000); });
+      expect(recording()).toBe(0);
+      expect(ws.send.mock.calls.length).toBe(sentBefore);
+    }
+    expect(recorders).toHaveLength(recordersBefore);
+    expect(result.current.recording).toBe(false);
+  });
+
+  it('lets the microphone go at the window while the turn is still in flight, keeps the socket, and starts the window again at the end of the turn', async () => {
+    const { stopped } = rig();
+    const { result } = renderHook(() => useCalVoice('club', 'thread'));
+    const ws = await ask(result);
+    // The question is sent and no turnDone has come: the timer fires with the turn open.
+    act(() => { vi.advanceTimersByTime(IDLE_MS); });
+    expect(stopped()).toBe(1);
+    expect(ws.close).not.toHaveBeenCalled();
+    expect(result.current.busy).toBe(true);
+    await answer(ws);
+    act(() => { vi.advanceTimersByTime(IDLE_MS - 1); });
+    expect(ws.close).not.toHaveBeenCalled();
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(ws.close).toHaveBeenCalledOnce();
+    expect(result.current.busy).toBe(false);
+  });
+
+  it('closes a socket whose turn never completes, a bounded time after the microphone went', async () => {
+    const { stopped } = rig();
+    const { result } = renderHook(() => useCalVoice('club', 'thread'));
+    const ws = await ask(result);
+    act(() => { vi.advanceTimersByTime(IDLE_MS); });
+    expect(stopped()).toBe(1);
+    expect(ws.close).not.toHaveBeenCalled();
+    act(() => { vi.advanceTimersByTime(STUCK_MS - 1); });
+    expect(ws.close).not.toHaveBeenCalled();
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(ws.close).toHaveBeenCalledOnce();
+    expect(result.current.busy).toBe(false);
+    const next = await ask(result);
+    expect(next).not.toBe(ws);
+  });
+
+  it('does not close under a turn that completes inside the bound', async () => {
+    rig();
+    const { result } = renderHook(() => useCalVoice('club', 'thread'));
+    const ws = await ask(result);
+    act(() => { vi.advanceTimersByTime(IDLE_MS + STUCK_MS - 1000); });
+    await answer(ws);
+    act(() => { vi.advanceTimersByTime(2000); });
+    expect(ws.close).not.toHaveBeenCalled();
+    act(() => { vi.advanceTimersByTime(IDLE_MS); });
+    expect(ws.close).toHaveBeenCalledOnce();
   });
 
   it('counts the window from the end of a reply that is still playing, and never closes under it', async () => {
@@ -233,13 +321,125 @@ describe('push-to-talk reuse within a voice session (D362)', () => {
     expect(result.current.error).toBeNull();
   });
 
-  it('keeps the hold on the audiobook as it is: no hold between a finished reply and the next press', async () => {
+  it('holds the audiobook from the press to the end of the reply as one hold, and not while it waits for the next press', async () => {
     rig();
     const { result } = renderHook(() => useCalVoice('club', 'thread'));
-    await answer(await ask(result));
-    expect(result.current.recording).toBe(false);
-    expect(result.current.replying).toBe(false);
-    expect(result.current.speaking).toBe(false);
+    const ws = await ask(result);
+    expect(player.state).toEqual({ taken: 1, active: 1 });
+    await answer(ws, { play: false });
+    expect(player.state).toEqual({ taken: 1, active: 1 });
+    await act(async () => { FakeAudio.last!.onended?.(); });
+    expect(player.state).toEqual({ taken: 1, active: 0 });
+    act(() => { vi.advanceTimersByTime(IDLE_MS - 1); });
+    expect(player.state.active).toBe(0);
+    await ask(result);
+    expect(player.state).toEqual({ taken: 2, active: 1 });
+  });
+
+  it('opens a new socket when the kept one has closed without telling the page', async () => {
+    const { getUserMedia } = rig();
+    const { result } = renderHook(() => useCalVoice('club', 'thread'));
+    const first = await ask(result);
+    await answer(first);
+    first.readyState = 3;
+    const second = await ask(result);
+    expect(second).not.toBe(first);
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens a new socket for another club, once the turn it was kept after has ended', async () => {
+    const { getUserMedia } = rig();
+    const { result, rerender } = renderHook(({ club }) => useCalVoice(club, 'thread'), { initialProps: { club: 'club' } });
+    const first = await ask(result);
+    // The club changes with the turn still open: nothing is let go yet.
+    rerender({ club: 'other-club' });
+    expect(first.close).not.toHaveBeenCalled();
+    await answer(first);
+    const second = await ask(result);
+    expect(second).not.toBe(first);
+    expect(first.close).toHaveBeenCalledOnce();
+    expect(second.url).toContain('clubId=other-club');
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets the microphone and the socket go at once when the club or the thread changes while it waits for a press', async () => {
+    const { stopped } = rig();
+    const { result, rerender } = renderHook(({ club, thread }) => useCalVoice(club, thread), { initialProps: { club: 'club', thread: 'thread' } });
+    const first = await ask(result);
+    await answer(first);
+    rerender({ club: 'club', thread: 'thread' });
+    expect(stopped()).toBe(0);
+    rerender({ club: 'club', thread: 'other-thread' });
+    expect(stopped()).toBe(1);
+    expect(first.close).toHaveBeenCalledOnce();
+    const second = await ask(result);
+    await answer(second);
+    rerender({ club: 'other-club', thread: 'other-thread' });
+    expect(second.close).toHaveBeenCalledOnce();
+    expect(stopped()).toBe(2);
+  });
+
+  it('keeps the socket when the thread the press itself named becomes the panel\'s thread', async () => {
+    const { stopped } = rig();
+    const { result, rerender } = renderHook(({ thread }: { thread: string | null }) => useCalVoice('club', thread), { initialProps: { thread: null as string | null } });
+    const ws = await ask(result, 'new-thread');
+    await answer(ws);
+    rerender({ thread: 'new-thread' });
+    expect(stopped()).toBe(0);
+    expect(ws.close).not.toHaveBeenCalled();
+    const again = await ask(result);
+    expect(again).toBe(ws);
+  });
+
+  it('puts the next press on a new socket after a barge-in, and the old turn\'s acknowledgement never reaches it', async () => {
+    const { getUserMedia } = rig();
+    const { result } = renderHook(() => useCalVoice('club', 'thread'));
+    const first = await ask(result);
+    act(() => {
+      say(first, { type: 'transcript', text: 'Who is she?' });
+      say(first, { type: 'speakingStart', voice: { kind: 'cal' }, mimeType: 'audio/mpeg' });
+    });
+    act(() => result.current.bargeIn());
+    expect(sent(first)).toContain('bargeIn');
+    const second = await ask(result);
+    expect(second).not.toBe(first);
+    expect(first.close).toHaveBeenCalledOnce();
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    // The server answers the barge-in on the old socket: nobody is listening to it any more.
+    act(() => first.onmessage?.({ data: JSON.stringify({ type: 'turnDone', outcome: 'aborted' }) }));
+    expect(result.current.busy).toBe(true);
+    expect(sent(second)[0]).toBe('start');
+    expect(sent(second)[sent(second).length - 1]).toBe('end');
+    await answer(second);
+    expect(result.current.busy).toBe(false);
+  });
+
+  it('puts the press on a new socket when the kept one closes while the press waits for the microphone', async () => {
+    const { getUserMedia, tracks } = rig();
+    const { result } = renderHook(() => useCalVoice('club', 'thread'));
+    const first = await ask(result);
+    await answer(first);
+    // The track went muted (a call): the next press asks again, and waits for the permission.
+    tracks[0]!.muted = true;
+    let grant: (stream: MediaStream) => void = () => {};
+    getUserMedia.mockImplementationOnce(() => new Promise<MediaStream>((resolve) => { grant = resolve; }));
+    let pressing: Promise<void> = Promise.resolve();
+    await act(async () => { pressing = result.current.start(); });
+    // The server goes away while the browser shows its prompt.
+    act(() => { first.readyState = 3; first.onclose?.({ code: 1006 }); });
+    const track = { stop: vi.fn(), readyState: 'live', muted: false };
+    await act(async () => { grant({ getTracks: () => [track] } as unknown as MediaStream); await pressing; });
+    expect(FakeSocket.all).toHaveLength(2);
+    const second = FakeSocket.all[1]!;
+    act(() => second.onopen?.());
+    expect(result.current.recording).toBe(true);
+    await act(async () => { result.current.stop(); });
+    expect(sent(second)).toContain('start');
+    expect(sent(second)).toContain('end');
+    expect(sent(first).filter((type) => type === 'start')).toHaveLength(1);
+    await answer(second);
+    expect(result.current.busy).toBe(false);
+    expect(result.current.error).toBeNull();
   });
 
   describe('lets everything go on every way out of the session', () => {
@@ -292,6 +492,27 @@ describe('push-to-talk reuse within a voice session (D362)', () => {
       expect(result.current.error).toBe('Cal had trouble with that.');
     });
 
+    it('a recorder fault in a press on the kept socket', async () => {
+      const { stopped, ws, result, recorders } = await open();
+      await act(async () => { await result.current.start(); });
+      expect(result.current.recording).toBe(true);
+      act(() => recorders[recorders.length - 1]!.onerror?.());
+      expect(stopped()).toBe(1);
+      expect(ws.close).toHaveBeenCalledOnce();
+      expect(result.current.error).toBe('Recording stopped. Try speaking to Cal again.');
+      expect(result.current.busy).toBe(false);
+    });
+
+    it('a car connecting', async () => {
+      const { stopped, ws } = await open();
+      act(() => {
+        window.BookClubNative = { postMessage: vi.fn(), carPlayConnected: true };
+        window.dispatchEvent(new Event('bookclub:carplay-connection'));
+      });
+      expect(stopped()).toBe(1);
+      expect(ws.close).toHaveBeenCalledOnce();
+    });
+
     it('the server closing the socket while it is idle', async () => {
       const { stopped, ws, result } = await open();
       act(() => { ws.readyState = 3; ws.onclose?.({ code: 1006 }); });
@@ -314,6 +535,30 @@ describe('push-to-talk reuse within a voice session (D362)', () => {
       expect(getUserMedia).toHaveBeenCalledTimes(2);
       expect(getUserMedia).toHaveBeenLastCalledWith({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       expect(FakeSocket.all).toHaveLength(2);
+    });
+  });
+
+  describe('hands-free and push-to-talk do not share a session', () => {
+    it('a push-to-talk press after hands-free asks for its own microphone and socket', async () => {
+      const { getUserMedia, stopped } = rig();
+      vi.stubGlobal('AudioContext', class {
+        createMediaStreamSource = () => ({ connect() {} });
+        createAnalyser = () => ({ fftSize: 0, getFloatTimeDomainData: (samples: Float32Array) => samples.fill(0) });
+        resume = vi.fn().mockResolvedValue(undefined);
+        close = vi.fn().mockResolvedValue(undefined);
+      });
+      const { result } = renderHook(() => useCalVoice('club', 'thread'));
+      await act(async () => { await result.current.start(undefined, 'hands-free'); });
+      const handsFree = FakeSocket.all[0]!;
+      act(() => handsFree.onopen?.());
+      expect(getUserMedia).toHaveBeenLastCalledWith({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      await act(async () => { await result.current.start(undefined, 'push-to-talk'); });
+      expect(stopped()).toBe(1);
+      expect(handsFree.close).toHaveBeenCalledOnce();
+      expect(getUserMedia).toHaveBeenCalledTimes(2);
+      expect(getUserMedia).toHaveBeenLastCalledWith({ audio: true });
+      expect(FakeSocket.all).toHaveLength(2);
+      expect(result.current.handsFree).toBe(false);
     });
   });
 
