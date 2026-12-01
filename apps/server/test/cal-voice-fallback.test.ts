@@ -402,7 +402,9 @@ describe('a provider\'s budget covers its retry (D358, S3)', () => {
     await new ResilientSttProvider(primary, null, { backoffMs: 10, budgetMs: 300, minRetryMs: 0 }).transcribe(new Uint8Array(1), 'audio/wav');
     expect(primary.offered[0]).toBeUndefined();
     expect(primary.offered[1]).toBeGreaterThan(0);
-    expect(primary.offered[1]).toBeLessThanOrEqual(300 - 60 - 10);
+    // Elapsed time is read with Date.now(), and a timer can fire about a millisecond early against it, so allow 2 ms of
+    // rounding: the point is that the time already spent (60 ms plus the 10 ms pause) is taken off the retry's budget.
+    expect(primary.offered[1]).toBeLessThanOrEqual(300 - 60 - 10 + 2);
   });
 
   it('does not retry once the budget is spent, and turns to the second provider with a budget of its own', async () => {
@@ -418,7 +420,9 @@ describe('a provider\'s budget covers its retry (D358, S3)', () => {
     await heard(new ResilientTtsProvider(primary, null, { backoffMs: 10, budgetMs: 300, minRetryMs: 0 }).speak('Hi.', options()));
     expect(primary.offered[0]).toBeUndefined();
     expect(primary.offered[1]).toBeGreaterThan(0);
-    expect(primary.offered[1]).toBeLessThanOrEqual(300 - 60 - 10);
+    // Elapsed time is read with Date.now(), and a timer can fire about a millisecond early against it, so allow 2 ms of
+    // rounding: the point is that the time already spent (60 ms plus the 10 ms pause) is taken off the retry's budget.
+    expect(primary.offered[1]).toBeLessThanOrEqual(300 - 60 - 10 + 2);
   });
 
   it('does not retry a synthesis once the budget is spent', async () => {
