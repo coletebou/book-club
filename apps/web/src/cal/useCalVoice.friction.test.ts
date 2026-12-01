@@ -163,3 +163,60 @@ describe('Cal voice connecting (F1)', () => {
     expect(result.current.busy).toBe(false);
   });
 });
+
+describe('Cal voice microphone refusals (F3)', () => {
+  const refused = (name: string) => Object.assign(new Error(name), { name });
+  const attempt = async (error: unknown) => {
+    stubDevices(() => Promise.reject(error));
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await result.current.start(); });
+    return result.current;
+  };
+
+  it.each(['NotAllowedError', 'PermissionDeniedError', 'SecurityError'])('says how to allow the microphone, or to type instead, when the browser refuses it (%s)', async (name) => {
+    const { error } = await attempt(refused(name));
+    expect(error).toMatch(/microphone access is blocked/i);
+    expect(error).toMatch(/allow the microphone for this site in your browser/i);
+    expect(error).toMatch(/type your question/i);
+  });
+
+  it('says there is no microphone, or that another app has it, from the error name', async () => {
+    expect((await attempt(refused('NotFoundError'))).error).toMatch(/no microphone was found/i);
+    expect((await attempt(refused('NotReadableError'))).error).toMatch(/in use by another app/i);
+  });
+
+  it('keeps the plain sentence for an error that says nothing of why', async () => {
+    expect((await attempt(new Error('denied'))).error).toBe('Could not use the microphone.');
+  });
+
+  it('uses the same words when the microphone is refused again after a hands-free reply', async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    stubDevices(() => (++calls === 1 ? Promise.resolve({ getTracks: () => [{ stop: vi.fn(), readyState: 'ended', muted: false }] }) : Promise.reject(refused('NotAllowedError'))));
+    let level = 0;
+    vi.stubGlobal('AudioContext', class {
+      createMediaStreamSource = () => ({ connect() {} });
+      createAnalyser = () => ({ fftSize: 0, getFloatTimeDomainData: (samples: Float32Array) => samples.fill(level) });
+      resume = vi.fn().mockResolvedValue(undefined);
+      close = vi.fn().mockResolvedValue(undefined);
+    });
+    const { result } = renderHook(() => useCalVoice('club', 'conversation', undefined, { onTurnDone: vi.fn() }));
+    await act(async () => { await result.current.start(undefined, 'hands-free'); });
+    const ws = SlowSocket.last!;
+    act(() => ws.open());
+    // A quiet room, then a voice, then quiet again: the question ends and is sent.
+    act(() => { vi.advanceTimersByTime(400); });
+    level = 0.1;
+    act(() => { vi.advanceTimersByTime(300); });
+    level = 0;
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_200); });
+    expect(ws.sent.map((data) => (typeof data === 'string' ? JSON.parse(data).type : 'audio'))).toContain('end');
+    act(() => {
+      ws.say({ type: 'transcript', text: 'hello' });
+      ws.say({ type: 'turnDone', outcome: 'answered' });
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(calls).toBe(2);
+    expect(result.current.error).toMatch(/microphone access is blocked/i);
+  });
+});

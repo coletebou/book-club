@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CAL_HANDS_FREE_MAX_MS, CAL_HANDS_FREE_MAX_TURNS } from '@bookclub/shared';
-import { pickVoiceMimeType, stopCaptureOnCarPlay, stopCaptureWhenHidden, supportsVoiceRecording } from '../lib/media-capture';
+import { microphoneErrorMessage, pickVoiceMimeType, stopCaptureOnCarPlay, stopCaptureWhenHidden, supportsVoiceRecording } from '../lib/media-capture';
 import { isIos } from '../lib/ios';
 import { isNativeApp, listeningCaptureAllowed, useListeningCaptureAllowed } from '../player/native-bridge';
 import { usePauseAudiobookWhile } from '../player/pauseWhile';
@@ -30,7 +30,15 @@ const CAL_PUSH_TO_TALK_STUCK_MS = 300_000;
 const HANDS_FREE_LIMIT = 'Hands-free listening ended. Tap Talk hands-free to start again.';
 /** How long a new voice socket may take to open before the page says so and lets the microphone go (U2 F1). Not counted while a microphone prompt is open and the socket is. */
 const CAL_CONNECT_TIMEOUT_MS = 8_000;
+/** What the browser's refusal of the microphone is told as (F3): where to change it, and the way round it. */
+const MICROPHONE_BLOCKED = "Cal can't hear you because microphone access is blocked. Allow the microphone for this site in your browser settings, or type your question.";
 const CONNECT_FAILED = 'Could not reach Cal. Check your connection and try again.';
+/** The sentence for a microphone request or recorder that threw: a refusal says how to allow it, a missing or busy one says so, anything else keeps `fallback`. */
+function microphoneFailure(error: unknown, fallback: string): string {
+  const name = typeof error === 'object' && error !== null ? (error as { name?: unknown }).name : undefined;
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') return MICROPHONE_BLOCKED;
+  return microphoneErrorMessage(error, fallback);
+}
 /** `WebSocket.CONNECTING`: the constant itself is not on every stand-in. */
 const SOCKET_CONNECTING = 0;
 
@@ -697,8 +705,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
               record(input);
             } else fail('Cal did not hear a question.');
           }, roomLevel);
-        } catch {
-          fail('Could not start the microphone.');
+        } catch (err) {
+          fail(microphoneFailure(err, 'Could not start the microphone.'));
         }
       };
       const reopen = () => {
@@ -728,7 +736,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           if (!current() || ws.readyState !== WebSocket.OPEN) return;
           void openMicrophone().then((input) => {
             if (input) record(input);
-          }).catch(() => fail('Could not reopen the microphone.')).finally(() => { reopening = false; });
+          }).catch((err: unknown) => fail(microphoneFailure(err, 'Could not reopen the microphone.'))).finally(() => { reopening = false; });
         }, REPLY_SETTLE_MS);
       };
 
@@ -897,8 +905,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
         attach(ws);
       }
       record(stream);
-    } catch {
-      fail('Could not use the microphone.');
+    } catch (err) {
+      fail(microphoneFailure(err, 'Could not use the microphone.'));
     }
   }, [clubId, conversationId, setSpeakingBoth, playQueued, pumpClips, resetSession, endSession, holdIdle, releaseMic, releaseRecorder, stopListeningOver, bargeIn, clearTimers, cancelCue]);
 
