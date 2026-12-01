@@ -918,8 +918,7 @@ export class NativeAudioEngine {
     this.statusPausedAt = null;
     this.currentUrl = url;
     this.playingLocal = false;
-    this.player?.remove();
-    this.player = null;
+    this.retirePlayer();
     this.prev = INITIAL_PREV;
     this.lastStatus = null;
     if (autoplay === true) this.wantPlaying = true;
@@ -945,6 +944,12 @@ export class NativeAudioEngine {
     // page hears its metadata and sends them again: native plays from the first sample at them.
     player.setPlaybackRate(this.rate, PITCH_QUALITY);
     player.addListener('playbackStatusUpdate', (status) => {
+      // A player the engine let go stays silent (D350): the lock screen or the car can still send
+      // it a Play while the next one opens, and nothing else would stop it.
+      if (this.player !== player) {
+        if (status.playing) silence(player);
+        return;
+      }
       // A failure can arrive while the initial seek is pending, and Expo reports it only once.
       if (!this.loadSequencer.isCurrent(token) || (this.holdingFor === token && !status.error)) return;
       if (checkingPageStart && status.error && restoreMode === 'page') {
@@ -1146,11 +1151,23 @@ export class NativeAudioEngine {
     this.clearHeldSeek();
     this.lastStatus = null;
     this.onNowPlaying?.(null);
-    this.player?.pause(); // Release of the native shared object may happen later.
-    this.player?.clearLockScreenControls();
-    this.player?.remove();
-    this.player = null;
+    this.retirePlayer(true);
     this.prev = INITIAL_PREV;
+  }
+
+  /**
+   * Stops the player, then lets it go (D350). expo-audio's `remove()` only takes the player off its
+   * registry: the AVPlayer behind it plays on until JavaScript collects the object, which can be
+   * minutes with the page asleep. A source changed during playback (a CarPlay row, a tap on the
+   * phone, a restore) would otherwise sound over the next one, out of reach of pause and interruptions.
+   */
+  private retirePlayer(clearLockScreen = false): void {
+    const player = this.player;
+    this.player = null;
+    if (!player) return;
+    silence(player);
+    if (clearLockScreen) player.clearLockScreenControls();
+    player.remove();
   }
 
   private emit(event: string, status: Pick<AudioStatus, 'currentTime' | 'duration' | 'playing' | 'didJustFinish' | 'playbackRate' | 'isLoaded' | 'error'>, trackEnd = this.sleepTrackEnd): void {
@@ -1341,6 +1358,12 @@ function waitForSourceError(signal: AbortSignal): Promise<void> {
     const timer = setTimeout(finish, CAR_SOURCE_ERROR_GRACE_MS);
     signal.addEventListener('abort', finish, { once: true });
   });
+}
+
+/** Pauses a player the engine is letting go or no longer owns (D350); one already released has nothing to stop. */
+function silence(player: AudioPlayer): void {
+  try { player.pause(); }
+  catch { /* released */ }
 }
 
 function seekForRestore(player: AudioPlayer, seconds: number, toleranceMs: number | undefined, signal: AbortSignal): Promise<boolean> {
