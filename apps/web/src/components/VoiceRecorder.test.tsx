@@ -258,3 +258,33 @@ describe('a note that stops early (Q4-04)', () => {
     expect(screen.getByTestId('voice-recorder').getAttribute('data-state')).toBe('preview');
   });
 });
+
+describe('a microphone that cannot be opened (Q4-28)', () => {
+  const refuseWith = (name: string) =>
+    vi.stubGlobal('navigator', { onLine: true, mediaDevices: { getUserMedia: async () => { throw Object.assign(new Error('browser words'), { name }); } } });
+  const tryRecording = async () => {
+    render(<VoiceRecorder onUse={vi.fn()} onCancel={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('voice-record-start'));
+    return waitFor(() => screen.getByRole('alert'));
+  };
+
+  it('says no microphone was found, not to check a permission, when there is none', async () => {
+    refuseWith('NotFoundError');
+    expect((await tryRecording()).textContent).toBe('No microphone was found. Check that one is connected.');
+    expect(screen.getByTestId('voice-recorder').getAttribute('data-state')).toBe('idle');
+  });
+
+  it('says the microphone is in use by another app when it cannot be read', async () => {
+    refuseWith('NotReadableError');
+    expect((await tryRecording()).textContent).toBe('The microphone is in use by another app or could not start. Close other apps that use it and try again.');
+  });
+
+  it('keeps the permission sentence for a refusal and for any other failure', async () => {
+    refuseWith('NotAllowedError');
+    expect((await tryRecording()).textContent).toBe('Could not reach the microphone. Check its permission and try again.');
+    cleanup();
+    refuseWith('SomethingElse');
+    expect((await tryRecording()).textContent).toBe('Could not reach the microphone. Check its permission and try again.');
+  });
+});
+

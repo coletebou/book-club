@@ -3,7 +3,7 @@ import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from 'rea
 import { ApiError, api } from '../lib/api';
 import { calApi } from '../lib/cal-api';
 import { calConsentKey, calStatusKey } from '../lib/cal-consent';
-import { pickVoiceMimeType, suggestedFilename, supportsVoiceRecording } from '../lib/media-capture';
+import { microphoneErrorMessage, pickVoiceMimeType, suggestedFilename, supportsVoiceRecording } from '../lib/media-capture';
 import { listeningCaptureAllowed, subscribeCarPlay, useListeningCaptureAllowed } from '../player/native-bridge';
 import { usePauseAudiobookWhile } from '../player/pauseWhile';
 import { Icon } from './Icon';
@@ -164,9 +164,9 @@ export function DictationButton({ clubId, userId, disabled = false, onText, onAc
         recorder.start();
         setPhase('recording');
         timer = setTimeout(stop, RECORDING_MS);
-      } catch {
+      } catch (err) {
         releaseMic();
-        fail('Could not start recording. Check your microphone permission and try again.');
+        fail(microphoneErrorMessage(err, 'Could not start recording. Check your microphone permission and try again.'));
       }
     };
     void open();
