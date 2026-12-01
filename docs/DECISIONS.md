@@ -8600,6 +8600,11 @@ The phone's rate command also covers a book speed restored by the page. The Book
 can cycle the same speeds as the car with the same engine command. The wire button still
 includes `system: 'rate'` for older native shells, and build 12 accepts models without text.
 
+The image is the car's 20 by 20 point button size. The label takes the largest bold system
+face that fits it: the standard width for "1×" and "2×", a condensed or compressed width for
+"1.25×" and "1.75×", and only then a horizontal squeeze. One small face squeezed to fit drew
+fractional speeds thin and hard to read when rendered beside the other buttons' symbols.
+
 **Rejected.** Another Now Playing rate metadata change would still depend on the head unit
 choosing the right field. Reading the playback clock's rate directly would show zero when
 paused and arrives too late to reflect a speed selected before playback.
