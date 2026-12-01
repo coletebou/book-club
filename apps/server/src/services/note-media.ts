@@ -216,16 +216,24 @@ async function processPhoto(ctx: AppContext, bytes: Buffer): Promise<ProcessedMe
   }
 }
 
-/** The playback encoding shared by note and chat recordings (D141, D276). */
-export async function encodeVoice(ctx: AppContext, file: string, size: number, stopAfterSeconds?: number, signal?: AbortSignal): Promise<{ bytes: Buffer; durationMs: number | null }> {
+/**
+ * How far past the five-minute cap one voice encode may run: a little over the 2 s the length check
+ * allows, so a file that lies about its length (or gives none) stops here and is then measured.
+ */
+const NOTE_ENCODE_BOUND_SECONDS = LIMITS.voiceNoteSeconds + 3;
+
+/**
+ * The playback encoding shared by note and chat recordings (D141, D276). The safety arguments are
+ * never optional, so a note's upload and its retry carry them as chat voice does: format and
+ * protocol whitelists, the first audio stream only, no container metadata (a phone's location and
+ * date) or chapters, and an output bound. `stopAfterSeconds` tightens the bound for a caller with
+ * a lower cap; it never lifts it.
+ */
+export async function encodeVoice(ctx: AppContext, file: string, size: number, stopAfterSeconds: number = NOTE_ENCODE_BOUND_SECONDS, signal?: AbortSignal): Promise<{ bytes: Buffer; durationMs: number | null }> {
   const out = path.join(ctx.storage.tmpDir, `voice-${newId()}.m4a`);
   try {
-    const input = stopAfterSeconds === undefined ? [] : [
-      '-protocol_whitelist', 'file,pipe', '-format_whitelist', 'aac,flac,matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,mp3,ogg,wav',
-    ];
-    const output = stopAfterSeconds === undefined ? [] : [
-      '-map', '0:a:0', '-map_metadata', '-1', '-map_chapters', '-1', '-t', String(stopAfterSeconds),
-    ];
+    const input = ['-protocol_whitelist', 'file,pipe', '-format_whitelist', 'aac,flac,matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,mp3,ogg,wav'];
+    const output = ['-map', '0:a:0', '-map_metadata', '-1', '-map_chapters', '-1', '-t', String(stopAfterSeconds)];
     await run('ffmpeg', ['-y', ...input, '-i', file, ...output, '-vn', '-ac', '1', '-ar', '44100', '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart', out], timeoutFor(size), signal);
     const info = await probe(out, 15_000, signal).catch(() => null);
     signal?.throwIfAborted();
@@ -235,6 +243,10 @@ export async function encodeVoice(ctx: AppContext, file: string, size: number, s
   }
 }
 
+/** The longest a note's recording may measure after its encode: the five-minute cap and the clock's rounding. */
+const NOTE_VOICE_MAX_MS = LIMITS.voiceNoteSeconds * 1000 + 2000;
+const NOTE_VOICE_TOO_LONG = `That recording is longer than ${Math.round(LIMITS.voiceNoteSeconds / 60)} minutes.`;
+
 async function processVoice(ctx: AppContext, mediaId: string, file: string, bytes: Buffer, size: number): Promise<ProcessedMedia> {
   if (!looksLikeAudio(headBytes(bytes))) return failed('That is not an audio recording we can play.');
   let durationMs: number | null = null;
@@ -243,18 +255,30 @@ async function processVoice(ctx: AppContext, mediaId: string, file: string, byte
   } catch {
     durationMs = null;
   }
-  if (durationMs !== null && durationMs > LIMITS.voiceNoteSeconds * 1000 + 2000) return failed(`That recording is longer than ${Math.round(LIMITS.voiceNoteSeconds / 60)} minutes.`);
+  if (durationMs !== null && durationMs > NOTE_VOICE_MAX_MS) return failed(NOTE_VOICE_TOO_LONG);
   const claim = (column: 'original_blob_id' | 'derived_blob_id') => (blobId: string) => {
     if (!claimProcessingMediaBlob(ctx.db, mediaId, column, blobId)) throw notFound('Upload not found.');
   };
   // Stored under the type its bytes say, so a recording served as recorded (below) has a real one (D359).
-  const original = await storeBlob(ctx, bytes, audioMimeFromHead(headBytes(bytes)) ?? 'application/octet-stream', claim('original_blob_id'));
+  const mediaType = audioMimeFromHead(headBytes(bytes)) ?? 'application/octet-stream';
   if (!ffmpegAvailable()) {
+    const original = await storeBlob(ctx, bytes, mediaType, claim('original_blob_id'));
     // Served as its own bytes: the browser that recorded it always plays them (D141's fallback).
     return { status: 'ready', originalBlobId: original.id, derivedBlobId: original.id, posterBlobId: null, mime: null, durationMs, width: null, height: null, transcriptStatus: 'none', error: null };
   }
+  // Encoded before anything is stored, so a recording whose measured length is over the cap (a file
+  // that lies about its length, or gives none, as Chrome's WebM does) is refused with nothing kept.
+  let encoded: { bytes: Buffer; durationMs: number | null } | undefined;
+  let encodeFailure: unknown;
   try {
-    const encoded = await encodeVoice(ctx, file, size);
+    encoded = await encodeVoice(ctx, file, size);
+  } catch (err) {
+    encodeFailure = err;
+  }
+  if (encoded && (encoded.durationMs ?? 0) > NOTE_VOICE_MAX_MS) return failed(NOTE_VOICE_TOO_LONG);
+  const original = await storeBlob(ctx, bytes, mediaType, claim('original_blob_id'));
+  try {
+    if (!encoded) throw encodeFailure;
     const derived = await storeBlob(ctx, encoded.bytes, 'audio/mp4', claim('derived_blob_id'));
     return {
       status: 'ready',
@@ -299,7 +323,8 @@ export async function retryVoiceTranscode(ctx: AppContext, media: CommentMediaRo
       if (!original) throw new Error('the stored recording is missing');
       const encoded = await encodeVoice(ctx, ctx.storage.blobPath(original.id), original.size);
       const comment = media.comment_id ? commentById(ctx.db, media.comment_id) : undefined;
-      // A recording whose length was unknown when its note was posted skipped the private note's cap; the heal measures it.
+      // A recording whose length was unknown when its note was posted skipped the caps; the heal measures it.
+      if ((encoded.durationMs ?? 0) > NOTE_VOICE_MAX_MS) throw new ToolFailure('longer than a voice note may be', 'other');
       if (comment?.visibility === 'private' && (encoded.durationMs ?? 0) > PRIVATE_VOICE_NOTE_MAX_MS) {
         throw new ToolFailure('longer than a private voice note may be', 'other');
       }
