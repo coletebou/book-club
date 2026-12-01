@@ -1,5 +1,5 @@
 import AppIntents
-import BookClubNative
+internal import BookClubNative
 import Foundation
 
 @available(iOS 16.0, *)
