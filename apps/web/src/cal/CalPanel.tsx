@@ -9,7 +9,7 @@ import { useToast } from '../components/Toasts';
 import { browserOffline, getPageUser, getPageUserGeneration } from '../lib/api';
 import { appendDictation, stopCaptureOnCarPlay, stopCaptureWhenHidden } from '../lib/media-capture';
 import { keepBottomVisibleOnResize } from '../lib/scroll-viewport';
-import { useAudioState } from '../player/AudioProvider';
+import { useAudioMaybe, useAudioState } from '../player/AudioProvider';
 import { listeningCaptureAllowed } from '../player/native-bridge';
 import { type CalContentPart, type CalConversationSummary, type CalMessage, calApi } from '../lib/cal-api';
 import { draftStorageKey, readStoredDraft, writeStoredDraft } from '../lib/composer-drafts';
@@ -233,6 +233,7 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
   // D223: a reply in the narrator's voice plays at the speed the listener hears that audiobook at,
   // so stepping out of the narration keeps its pace; Cal's own voice plays as spoken.
   const audio = useAudioState();
+  const audioController = useAudioMaybe();
   const threadBookId = current ? current.bookId : bookId ?? null;
   const listenerSpeed = useRef(1);
   listenerSpeed.current = threadBookId && audio.book?.id === threadBookId ? audio.speed : 1;
@@ -579,6 +580,9 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
   }
 
   const showingThreads = view === 'threads';
+  // A spoken turn about the audiobook that is loaded has ended, and the book is paused: Cal's hold leaves a solo player paused after
+  // an answer (D169), so the way back is here, not only in the player.
+  const resumable = !!audioController && !!audio.book && audio.book.id === threadBookId && !audio.playing && !voice.busy && voiceThread === conversationId && !!voice.transcript;
   // One meaning for the button at a time (F8): stop the recording, cancel the connecting, stop Cal, or talk.
   const micLabel = voice.recording ? 'Stop talking to Cal' : voice.connecting ? 'Cancel' : calTalking ? 'Stop Cal' : 'Talk to Cal';
 
@@ -654,6 +658,14 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
               </p>
             )}
           </div>
+          {resumable && (
+            <div className="cal-voice-controls">
+              {/* D169: Cal's answer leaves the book paused; this is the way back to it (U2 F14). */}
+              <button type="button" className="btn btn-small btn-ghost" data-testid="cal-resume-book" onClick={() => void audioController?.play()}>
+                Resume audiobook
+              </button>
+            </div>
+          )}
           {canRefreshHistory && conversationId && (
             <div className="cal-voice-controls">
               {/* D344: a broken connection can lose the confirmation for a saved answer. */}

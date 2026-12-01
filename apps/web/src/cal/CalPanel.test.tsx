@@ -35,6 +35,13 @@ vi.mock('../lib/cal-api', () => ({
 }));
 vi.mock('./text-reply', () => ({ streamCalMessage: api.stream }));
 vi.mock('../player/pauseWhile', () => ({ usePauseAudiobookWhile: () => undefined }));
+/** The audiobook player, as the panel sees it: what is loaded and whether it plays, and the one control it uses (Play). */
+const player = vi.hoisted(() => ({ state: { book: null as { id: string } | null, playing: false, speed: 1 }, play: vi.fn(() => Promise.resolve()) }));
+vi.mock('../player/AudioProvider', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../player/AudioProvider')>()),
+  useAudioState: () => player.state,
+  useAudioMaybe: () => ({ play: player.play }),
+}));
 
 /** A stand-in for push-to-talk (jsdom has no microphone): a turn's state is set by each test. */
 const voice = vi.hoisted(() => ({
@@ -103,6 +110,7 @@ beforeEach(() => {
   });
   vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => setTimeout(() => cb(0), 0));
   voice.state = { supported: true, handsFree: false, handsFreeSupported: false, recording: false, speaking: false, replying: false, connecting: false, waiting: false, transcript: null, error: null, busy: false };
+  player.state = { book: null, playing: false, speed: 1 };
   // jsdom lays nothing out, so it has no scrollTo for the panel's keep-the-latest-in-view effect.
   Element.prototype.scrollTo = vi.fn();
 });
@@ -565,6 +573,32 @@ describe('Cal panel threads (D183)', () => {
     await settle();
     expect(voice.bargeIn).toHaveBeenCalledOnce();
     expect(voice.start).not.toHaveBeenCalled();
+  });
+
+  it('offers to resume the audiobook once a spoken turn is over and the book it was about is still paused (F14)', async () => {
+    player.state = { book: { id: 'b_alice' }, playing: false, speed: 1 };
+    const view = renderPanel('b_alice');
+    await settle();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Talk to Cal' })); });
+    await settle();
+    const rerender = (state: Partial<typeof voice.state>) => {
+      voice.state = { ...voice.state, ...state };
+      view.rerender(<MemoryRouter><CalPanel clubId="club_1" bookId="b_alice" onClose={() => undefined} /></MemoryRouter>);
+    };
+    // Not while the turn is under way, and not before anything was asked.
+    expect(screen.queryByRole('button', { name: 'Resume audiobook' })).toBeNull();
+    rerender({ busy: true, transcript: 'Why is he late?' });
+    expect(screen.queryByRole('button', { name: 'Resume audiobook' })).toBeNull();
+    rerender({ busy: false });
+    fireEvent.click(screen.getByRole('button', { name: 'Resume audiobook' }));
+    expect(player.play).toHaveBeenCalledOnce();
+    // A book that plays again, or another book, needs no button.
+    player.state = { book: { id: 'b_alice' }, playing: true, speed: 1 };
+    rerender({});
+    expect(screen.queryByRole('button', { name: 'Resume audiobook' })).toBeNull();
+    player.state = { book: { id: 'b_other' }, playing: false, speed: 1 };
+    rerender({});
+    expect(screen.queryByRole('button', { name: 'Resume audiobook' })).toBeNull();
   });
 
   it('the voice transcript belongs to the thread it was spoken in', async () => {
