@@ -75,6 +75,8 @@ export interface ChatModel {
     max_tokens: number;
     thinking?: { type: 'adaptive' };
     output_config?: { effort: Config['CAL_EFFORT'] };
+    /** The provider's fast mode (D355): the same model, output at up to 2.5 times the speed, at twice the price. */
+    speed?: 'fast';
     system: Anthropic.TextBlockParam[];
     messages: Anthropic.MessageParam[];
     tools: Anthropic.Tool[];
@@ -118,6 +120,12 @@ export interface ChatRequest {
   readonly checkConsent?: () => void;
   /** A small, single-answer budget for callers that do not need adaptive thinking. */
   readonly maxOutputTokens?: number;
+  /**
+   * Run this turn's model calls in the provider's fast mode (D355), for a caller whose listener is waiting: a spoken turn's first
+   * words wait on the model's thinking, which fast mode shortens. Counted at its own price. If fast mode is rate limited before
+   * anything was written, the turn goes on at the standard speed.
+   */
+  readonly fast?: true;
   /** A short line of dynamic context: the asker's current book and place, if any (never cached). */
   readonly contextLine: string;
   /** Prior turns of this conversation, final text only (no tool scaffolding is persisted, see store.ts). */
@@ -159,6 +167,17 @@ export function clientFor(config: Config): Anthropic | null {
     openTelemetry: false,
     defaultHeaders: config.ANTHROPIC_TENANT_ID ? { [config.ANTHROPIC_TENANT_HEADER]: config.ANTHROPIC_TENANT_ID } : {},
   });
+}
+
+/** What fast mode costs against the standard rate (claude-opus-5-5: 8 and 40 USD per million tokens against 4 and 20, checked 2026-12-01). */
+const FAST_MODE_PRICE_MULTIPLIER = 2;
+
+/**
+ * Whether a spoken turn is run in fast mode (D355): asked for by the operator (CAL_VOICE_SPEED), and the model has it. Fast
+ * mode is claude-opus-5-5 on the direct API; a provider-prefixed id (a gateway) or any other model runs at the standard speed.
+ */
+export function fastModeFor(config: Pick<Config, 'CAL_VOICE_SPEED' | 'CAL_MODEL'>): boolean {
+  return config.CAL_VOICE_SPEED === 'fast' && config.CAL_MODEL === 'claude-opus-5-5';
 }
 
 function adaptiveThinking(config: Config) {
@@ -239,6 +258,17 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
   let inputTokens = 0;
   let outputTokens = 0;
   let finalText = '';
+  // Fast mode (D355): the Sol fallback never has it, and a rate limit on it ends it for the rest of the turn.
+  let fast = req.fast === true;
+  const ranFast = () => fast && !usedSol;
+  /** Tokens billed at fast mode's price, counted once more at the standard rate in the cost log. */
+  let fastInputTokens = 0;
+  let fastOutputTokens = 0;
+  const countUsage = (input: number, output: number) => {
+    inputTokens += input;
+    outputTokens += output;
+    if (ranFast()) { fastInputTokens += input; fastOutputTokens += output; }
+  };
 
   try {
     for (let turn = 0; turn < MAX_TOOL_TURNS; turn++) {
@@ -248,7 +278,7 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
         const budget = req.maxOutputTokens === undefined
           ? { max_tokens: 16000, ...adaptiveThinking(config) }
           : { max_tokens: req.maxOutputTokens };
-        const params = { model, ...budget, system, messages, tools };
+        const params = { model, ...budget, ...(ranFast() ? { speed: 'fast' as const } : {}), system, messages, tools };
         const stream = req.signal ? activeModel.stream(params, { signal: req.signal }) : activeModel.stream(params);
         let outputChars = 0;
         try {
@@ -268,15 +298,24 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
           if (reported || partial || outputChars > 0 || req.signal?.aborted) {
             // A cancelled stream can be billed without a final usage message. Use the
             // provider's snapshot where available and estimate from the text otherwise.
-            inputTokens += reported?.input_tokens ?? partial?.usage.input_tokens ?? Math.ceil(JSON.stringify({ system, messages, tools }).length / 4);
-            outputTokens += reported?.output_tokens ?? Math.max(partial?.usage.output_tokens ?? 0, Math.ceil(outputChars / 4));
+            countUsage(
+              reported?.input_tokens ?? partial?.usage.input_tokens ?? Math.ceil(JSON.stringify({ system, messages, tools }).length / 4),
+              reported?.output_tokens ?? Math.max(partial?.usage.output_tokens ?? 0, Math.ceil(outputChars / 4)),
+            );
           }
           throw error;
         }
       };
       let response: Awaited<ReturnType<ReturnType<ChatModel['stream']>['finalMessage']>>;
-      try { response = await call(); }
-      catch (error) {
+      try {
+        try { response = await call(); }
+        catch (error) {
+          // Fast mode has a rate limit of its own: before any word was given, say it again at the standard speed (D355).
+          if (!ranFast() || (error as { status?: number }).status !== 429 || visibleText || primaryStreamStarted || req.signal?.aborted) throw error;
+          fast = false;
+          response = await call();
+        }
+      } catch (error) {
         // Never mix answers, replay executed tools, hide refusals or cross an auth boundary.
         if (!fallback || usedSol || turn !== 0 || visibleText || primaryStreamStarted || req.signal?.aborted || !transientModelFailure(error)) throw error;
         activeModel = fallback;
@@ -284,8 +323,7 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
         model = config.CAL_SOL_MODEL;
         response = await call();
       }
-      inputTokens += response.usage.input_tokens;
-      outputTokens += response.usage.output_tokens;
+      countUsage(response.usage.input_tokens, response.usage.output_tokens);
       req.signal?.throwIfAborted();
 
       const textBlocks = response.content.filter((b): b is Anthropic.TextBlock => b.type === 'text');
@@ -325,7 +363,9 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
           model,
           inputUnits: inputTokens,
           outputUnits: outputTokens,
-          costUsd: usedSol ? (inputTokens * config.CAL_SOL_INPUT_USD_PER_MILLION! + outputTokens * config.CAL_SOL_OUTPUT_USD_PER_MILLION!) / 1_000_000 : estimateChatCostUsd(model, inputTokens, outputTokens),
+          costUsd: usedSol
+            ? (inputTokens * config.CAL_SOL_INPUT_USD_PER_MILLION! + outputTokens * config.CAL_SOL_OUTPUT_USD_PER_MILLION!) / 1_000_000
+            : estimateChatCostUsd(model, inputTokens, outputTokens) + (FAST_MODE_PRICE_MULTIPLIER - 1) * estimateChatCostUsd(model, fastInputTokens, fastOutputTokens),
         });
       } catch {
         deps.ctx.log.error('Could not record Cal model usage');

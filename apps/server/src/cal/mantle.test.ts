@@ -19,6 +19,8 @@ describe('explicit Mantle client configuration', () => {
     expect(client.apiKey).toBe('test-key');
     expect(client.authToken).toBeNull();
     expect(loadConfig(BASE).CAL_EFFORT).toBe('low');
+    expect(loadConfig(BASE).CAL_VOICE_SPEED).toBe('standard');
+    expect(loadConfig({ ...BASE, CAL_VOICE_SPEED: 'fast' }).CAL_VOICE_SPEED).toBe('fast');
   });
 
   it('rejects ambient custom headers before either auth mode can send a polluted request', () => {
@@ -67,6 +69,7 @@ describe('explicit Mantle client configuration', () => {
     }
     expect(() => loadConfig({ ...BASE, ANTHROPIC_BASE_URL: 'http://127.0.0.1:8443', ANTHROPIC_TENANT_ID: 'bad\r\nheader' })).toThrow();
     expect(() => loadConfig({ ...BASE, CAL_EFFORT: 'nonsense' })).toThrow();
+    expect(() => loadConfig({ ...BASE, CAL_VOICE_SPEED: 'nonsense' })).toThrow();
   });
 
 

@@ -405,6 +405,23 @@ describe('Cal voice turns spoken sentence by sentence (D354)', () => {
     }
   });
 
+  it.each([
+    ['fast', 'claude-opus-5-5', 'fast'],
+    ['standard', 'claude-opus-5-5', undefined],
+    ['fast', 'anthropic.claude-opus-5-5', undefined],
+    ['fast', 'claude-sonnet-5-5', undefined],
+  ] as const)('asks the model for fast mode on a spoken turn only when it is configured and the model has it (CAL_VOICE_SPEED=%s, model %s) (D355)', async (speed, model, expected) => {
+    scriptModel(['A short reply that is spoken.']);
+    const stream = vi.spyOn(DeterministicFakeChatModel.prototype, 'stream');
+    const ownerId = app.ctx.db.get<{ user_id: string }>("SELECT user_id FROM memberships WHERE club_id = ? AND role = 'owner'", [clubId])!.user_id;
+    await runVoiceTurn({
+      ctx: app.ctx, config: { ...app.ctx.config, CAL_VOICE_SPEED: speed, CAL_MODEL: model }, stt: new FakeSttProvider(), tts: new FakeTtsProvider(), clubId, userId: ownerId, conversationId: await thread(), wholeSeries: false,
+      audio: new Uint8Array([1, 2, 3]), mimeType: 'audio/webm', streamSpeech: true, signal: new AbortController().signal,
+      onAudioChunk: () => undefined,
+    });
+    expect(stream.mock.calls.map(([params]) => (params as { speed?: string }).speed)).toEqual([expected]);
+  });
+
   it.each([undefined, false])('gives a client that did not ask for streamed speech exactly today’s messages (streamSpeech: %s)', async (flag) => {
     scriptModel(['One reply in a single piece. And a second one follows here.']);
     const speak = speakSpy();

@@ -8731,3 +8731,82 @@ gap between consecutive real MP3 clips, and prosody at clip boundaries (encoder 
 can add silence or a click that the WAV figure does not show); the real-turn numbers have no old-path
 comparison (three turns were allowed on the new path).
 Tests: `speech-splitter.test.ts`, `cal-voice-stream.test.ts`, web `useCalVoice.test.ts`.
+
+## D355. A spoken turn's wait is the model's thinking: an opt-in fast mode for it, and a short local cue while it is silent
+
+**Decision.** Two changes, both for the voice path only; text chat, CarPlay and Siri are untouched, and
+the model, persona, tools, spoiler rule and every consent, access and spoiler check are as they were
+(D160, D167).
+
+1. `CAL_VOICE_SPEED=fast` (default `standard`) runs a spoken turn's model calls in the provider's fast
+   mode: the same model (`claude-opus-5-5` on the direct API; any other model, or a provider-prefixed
+   id behind a gateway, runs at the standard speed), the same thinking and effort, output at up to 2.5
+   times the speed, at twice the price (8 and 40 USD per million tokens against 4 and 20). `runChatTurn`
+   takes `fast: true` from the voice pipeline only. If fast mode is rate limited (it has a limit of its
+   own) before any word was written, the turn goes on at the standard speed; after a word it is an error,
+   as before. The cost log counts fast tokens at twice the rate, so the club and instance spend caps
+   (D168) still hold. It is off by default because it doubles what a spoken turn costs and a gateway or
+   an account may not have it: the operator turns it on in `deploy/.env`.
+2. A short local "one moment" (the recording CarPlay already plays) starts in the web voice mode when two
+   seconds after the question ended no reply has begun, and is cut when the reply's first clip plays. It is
+   no provider call and says nothing about the answer. It is held like a reply (`replying`), so the
+   audiobook stays paused under it (D169); a barge-in, an error, a turn that heard nothing, leaving the
+   page or the socket closing cancel it; it never starts once `speakingStart` has arrived. It shortens the
+   silence, not the wait.
+
+**Where the 4 to 6 s went** (`scripts/cal-turn-bench.ts`: five spoken questions, each twice in a row, the
+real model, the real embeddings, a seeded demo book, the asker in chapter 6; milliseconds from "transcript
+ready"; every number below is the median of the turns it names, the raw runs are in the campaign
+measurements). Our own work before the model request is 4 ms (history, access, consent, prompt, tools).
+The prompt cache works: all 7,147 tokens of tools and persona are read from it on every request, a second
+read for the second round of a tool turn. Retrieval happens only when the model asks for it (a tool call),
+and a tool call, embedding included, takes 184 ms from the end of the model's message to the next request.
+Round trips to the first words: a turn with no lookup is one model request (median first sentence 1.7 s of
+four turns); a turn that looks something up is two (median 7.0 s of six turns). What is slow is the model's
+own thinking: after the tool result it thought 5.1, 3.8, 5.7 and 3.9 s before its first word (a recap and a
+who-is-this, twice each), against 0.4 to 1.3 s in the first round of any turn and none after a short result.
+That is the whole difference between a 2 s and a 7 to 10 s answer.
+
+**Measured, before and after** (real Anthropic model and embeddings, instant stand-ins for speech; first
+sound adds the 188 ms a first clip takes on `eleven_flash_v2_5`):
+
+| first sentence, ms | recap | who is X | club places | general | past my place |
+|---|---|---|---|---|---|
+| standard (2 runs) | 9299, 10202 | 6870, 7165 | 2103, 2403 | 1719, 1699 | 1573, 1998 |
+| fast (1 to 2 runs) | 4145, 5053 | 2749, 2929 | 1371, 1494 | 775 | 2604 |
+
+All 10 standard turns: first sentence p50 2253 ms, p95 9796 ms; first sound 2441 and 9984 ms. All 8 fast
+turns: p50 2677 ms, p95 4735 ms; first sound 2865 and 4923 ms. The p50 of the mixture says little (it moves
+with how many of the questions need a lookup: 6 of 10 and 6 of 8): the lookup turns went from a median 7018
+ms to 2839 ms, the p95 halved, and the turns with no lookup did not change within the noise (1.7 s, two
+samples). Three of the eight fast turns ran through the product setting (`CAL_VOICE_SPEED=fast`) and five by
+rewriting the request in the bench; the run through the product setting stopped after three turns when the
+real-provider budget of the task was spent, so there are fewer turns than the ten asked for, and they were
+not interleaved with standard turns. The scripted latency harness (no
+provider): first audible 2025.4 ms p50 / 2032.7 ms p95 over 12 runs, against 2021.6 / 2034.5 before, so
+nothing regressed, and the cue never plays there (the first words come at 1.3 s). With the scripted model
+slowed to start at 1.25 s the cue plays at 2013 ms and is cut at 2967 ms, 3 ms after the first clip is whole
+and 9 ms before it is audible (5 runs).
+
+**Rejected, with the evidence.**
+*Switching thinking off for speech* (what CarPlay's missing `thinking` field suggests): this model refuses
+it (`"thinking.type.disabled" is not supported for this model`), and leaving the field out still thinks (five
+turns, four with a thinking block, none faster). *A lower effort*: Cal already runs at `low`, the lowest.
+*Prompt caching*: it already hits on every request (above); nothing to move. *Warming the connection*: TCP
+and TLS to the provider are 8 and 41 ms from the host. *Work before the request*: 4 ms. *Retrieval for every
+turn in parallel with the first request*: it would put passages in front of the model that it did not ask for,
+changing what it sees and so how it answers, to save a tool call that takes 184 ms. *Starting a tool when its
+block closes rather than when the message ends*: the two are tens of milliseconds apart. *An output cap for
+speech* (CarPlay's 512): it does not move the first words, so it is left for its own change (a spoken reply has
+no cap today; thinking tokens count towards one). *Making the model say something while it looks things up*:
+that is a change to the persona. *Fast mode on by default*: see above.
+
+**What this does not settle.** Fast mode shortens the thinking; it does not remove it, so a lookup turn is still
+2.7 to 5 s to its first words, and the cue is what covers the silence. The cost log has always left prompt
+cache reads and writes out of its token counts (`usage.input_tokens` excludes them), so the logged cost is
+below the bill by the cached share; this change keeps that and doubles what it counts. Not measured: a real
+listener's cue on a device (a headless browser played it), and whether a spoken answer thinks less well in fast
+mode (the model is the same; the one question about the book's ending asked in fast mode was held back
+correctly, a single sample).
+Tests: `anthropic.test.ts`, `cal-voice-stream.test.ts`, `mantle.test.ts`, web `useCalVoice.test.ts`; benches
+`scripts/cal-turn-bench.ts` and `e2e/perf/cal-voice-latency.mts` (its probe tells the cue from the reply).
