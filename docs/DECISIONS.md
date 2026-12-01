@@ -8986,4 +8986,6 @@ Tests: `cal-voice-providers.test.ts` (both providers against hand-written record
 sentences before it are), `cal-voice-resilience.test.ts` (classification and deadlines), `cal-voice-fallback.test.ts`
 (retry and fallback rules), `cal-voice-wiring.test.ts` (settings, the second provider only when named, its own cache
 copies, the policy and the consent), `cal-voice-errors.test.ts` (what the listener is told over the real WebSocket,
-through the real providers on a scripted network).
+through the real providers on a scripted network), `cal-voice-cap-resilience.test.ts` (with D357: the cap reached
+while a retry or a second provider is pending, the hand-off line through the same deadline, retry, second provider and
+access check, the closed speaker counting against no deadline).
