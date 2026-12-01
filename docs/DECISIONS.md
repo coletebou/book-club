@@ -9007,20 +9007,36 @@ that follow are not lost to the settle delay. A listener who speaks while the re
 written (nothing playing yet) is heard the same way. Push-to-talk is unchanged: it holds the microphone
 only while it records.
 
+This is off on iOS (an iPhone or an iPad, in any browser, found as the install hint finds one) and in the
+native app shell (`window.BookClubNative`), until it has been tried on a phone and with Bluetooth
+headphones: an input held open through playback can change an iPhone's audio session (the volume, the
+route, headphones dropping to the call profile) and can meet the shell's native audio engine, and none of
+that was run. There hands-free is as D273 had it: the microphone is let go of after the question and asked
+for again after the reply, and speaking over Cal does nothing. The condition is one line in `useCalVoice.ts`
+(`holdMicrophone`); turning iOS or the shell on is deleting a clause of it, after a device check.
+
 Nothing here changes the microphone request: the constraints stay `echoCancellation`, `noiseSuppression`
 and `autoGainControl` all true, so recording quality is the same, and the same stream now serves the next
 question instead of a second `getUserMedia` after the reply (no second permission or device open). The
 stream is let go of in every place it was before (a hidden page, a CarPlay connection, the end of the
-session, an error), and a track that has ended is not reused. What the page listens to never leaves the
-device: it is a level read every 50 ms, as D273's silence detector already does, and nothing is recorded
-for it. The recording of an interruption starts when the voice is heard, so the first 100 to 250 ms of it
+session, an error), and also when the listening over the reply cannot start (the page refuses a second audio
+context), when it goes back to the old way at once. A track that has ended or gone muted (a call or Siri
+took the microphone) is not reused. The levels the page reads for the listening never leave the device: it
+is a level read every 50 ms, as D273's silence detector already does, and nothing is recorded for it (what
+a false stop then records is in Consequences). The recording of an interruption starts when the voice is heard, so the first 100 to 250 ms of it
 are not in the clip; the room level the listening measured is handed to the end-of-speech detector so it
 does not take a voice already speaking for the room.
 
 **The rule** (`cal/speak-over.ts`). Every 50 ms it reads the microphone's level (rms of the latest 4096
 samples, 85 ms) and Cal's. Cal's level is read from the player where the browser lets a page (`captureStream`
 on the reply element and on the wait cue's, which does not change what is heard); where it does not, Cal is
-taken to play at a fixed level whenever a player runs. The echo canceller leaves what is left of Cal in the
+taken to play at a fixed level whenever a player runs. A streamed reply (D354) plays one clip after another
+on the one element, changing its `src` for each, and a captured stream stays with the track it was made
+with, which goes dead after its clip (the review of this row showed it in Chromium: the analyser read 0
+while the clip played at full level, and the rule fell back to a plain level test). So the tap lasts one
+source: when the element's source changes the old one is dropped and a new one made from a fresh
+`captureStream()`, and until that one has filled its window (100 ms) or while it has no live audio track
+Cal's level is taken as unread, never as zero. The echo canceller leaves what is left of Cal in the
 microphone at about a fixed share of what he plays, which the reads of the last two seconds show (the level
 9 in 10 of them were at, not the loudest, so a voice that begins below the line does not teach the rule that
 it is echo); until ten such reads, the share is a poor canceller's (30%), so the first half second of a
@@ -9035,13 +9051,16 @@ recording, nothing paid for; `speak-over-fixtures/`, made by `scripts/make-speak
 replies of Cal's of 8 to 11 s leaking into the microphone through a seeded room response (a delay of 30 to
 120 ms and 24 reflections over 250 ms) at -8 to -26 dB, and ten phrases of 0.05 to 0.16 rms (the level a
 voice has after the browser's gain control is an assumption, as in D273) spoken over them while Cal is
-loud, at three alignments of the 50 ms clock each. With the reference: no false call in 30 of 30 echo runs,
+loud, at three alignments of the 50 ms clock each. Each reply is played as three clips on one element,
+the source changing between them, with a `captureStream` that goes dead after the clip it was taken in (the
+failure above: a tap built once per element, which passed when measured with one clip, gives 4 of 10 echo
+runs called a listener, at -8 to -14 dB, with this model). With the reference: no false call in 30 of 30 echo runs,
 and the voice heard 35 to 185 ms after it became audible in 30 of 30. Without it: no false call in 30 of
 30, and the voice heard in 7 of the 10 within 300 ms at every alignment; the other three are over leaks of
 -8 and -10 dB with loud voices, and the quietest voice at one alignment. A plain level test (the shipped
 speech test, with no idea what Cal plays) calls three of the ten echo runs a listener. Beyond this range
-the rule gives way, as no level rule can: at -6 dB, with the reference, 6 of 10 echo runs are called a
-listener, and at -8 dB, 2 of 10. The sweep is in the report of row Q3.
+the rule gives way, as no level rule can: at -6 dB, with the reference, 5 of 10 echo runs are called a
+listener, and at -8 dB, 1 of 10. The sweep is in the report of row Q3.
 
 **Rejected.** *Streaming the microphone to a speech service to detect the interruption*: D273 rejects
 sending room audio between turns, and this is the same audio. *A second `getUserMedia` for the listening*: a
@@ -9057,12 +9076,16 @@ the words that cause it are the question.
 
 **Consequences.** The microphone indicator stays on through Cal's reply in hands-free mode; it used to blink
 off. A noise louder than 0.035 rms and well above the room (a cough, a door, someone else in the room)
-stops the reply as a voice would, and the session then waits for a question that may not come (the 12 s
-idle limit ends it with "Cal did not hear a question"). A listener quieter than 0.035 rms after the browser's
+stops the reply as a voice would. The recording that starts then hears no one and, instead of ending
+hands-free, the session goes back to listening for a question with the whole 12 s wait (a silence after
+that ends it with "Cal did not hear a question", as after any reply); the reply that was stopped is not
+resumed, and the member can read it in the chat. Such a false stop also starts a recording that can be a
+television or another room, which goes to the speech provider like any question, up to 25 s. A listener quieter than 0.035 rms after the browser's
 gain control cannot interrupt and uses the control. The unit harness runs synthetic voices, not a person,
 a speaker or a room: what a real device leaves of Cal in its microphone, and whether Safari on a phone lets
-a page read the player, were not measured. Tests: `speak-over.test.ts` (the rule, with timings),
+a page read the player, were not measured, nor was Firefox's `mozCaptureStream` (that it leaves playback audible
+is checked only for Chromium's `captureStream`). iOS and the shell are off until a device check. Tests: `speak-over.test.ts` (the rule, with timings),
 `useCalVoice.speak-over.test.ts` (the hook: the stop, the cancel, the recording that follows, the stream
-kept and let go of), and the hands-free case in `useCalVoice.test.ts`, whose expectations changed with
+kept and let go of, the iOS and shell condition, a detector that cannot start, a stop that hears no one), and the hands-free case in `useCalVoice.test.ts`, whose expectations changed with
 this: it used to assert that the microphone was let go of when the question ended and asked for again after
 the reply, and now asserts that it is held and reused.
