@@ -82,7 +82,16 @@ export class StreamedSpeech {
       if (!this.signal.aborted) this.failure = { error };
     } finally {
       this.closed = true;
-      if (this.started) this.options.onEnd();
+      // `done` is awaited only by `finish` and `cancel`, which may come long after this (the model is still writing when a clip
+      // fails or the turn is aborted): an error thrown here must not escape as a rejection nobody is listening for, which
+      // would end the shared server process. It is kept as the speech's failure unless an earlier one already is.
+      if (this.started) {
+        try {
+          this.options.onEnd();
+        } catch (error) {
+          this.failure ??= { error };
+        }
+      }
     }
   }
 

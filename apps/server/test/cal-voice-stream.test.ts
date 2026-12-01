@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { DeterministicFakeChatModel } from '../src/cal/fake-model';
-import { FakeTtsProvider } from '../src/cal/voice/fake';
+import { FakeSttProvider, FakeTtsProvider } from '../src/cal/voice/fake';
 import { NARRATOR_DEFAULTS, saveNarratorVoice } from '../src/cal/voice/narrator';
-import { textForSpeech } from '../src/cal/voice/pipeline';
+import { runVoiceTurn, textForSpeech } from '../src/cal/voice/pipeline';
+import { StreamedSpeech } from '../src/cal/voice/streamed-speech';
+import { CAL_VOICE } from '../src/cal/voice/types';
 import { createBook } from '../src/repos/books';
 import { type CalContentPart } from '../src/cal/types';
 import { type Client, type TestApp, allowCal, closeApp, makeTestApp, setupOwner } from './helpers';
@@ -23,8 +25,11 @@ const gate = () => {
   return { opened, open };
 };
 
-/** A model that writes `steps` as they are given: a string is a delta, a promise is a wait. Its final message is the strings joined. */
-function scriptModel(steps: readonly (string | Promise<void>)[]) {
+/**
+ * A model that writes `steps` as they are given: a string is a delta, a promise is a wait. Its final message is the strings joined,
+ * or `final` when given (a model whose stream and finished text differ), or it fails with `failure` once the steps are done.
+ */
+function scriptModel(steps: readonly (string | Promise<void>)[], options: { final?: string; failure?: Error } = {}) {
   const model = vi.spyOn(DeterministicFakeChatModel.prototype, 'stream');
   const state = { finished: false, started: 0 };
   model.mockImplementation(() => {
@@ -43,6 +48,8 @@ function scriptModel(steps: readonly (string | Promise<void>)[]) {
         }
       }
       state.finished = true;
+      if (options.failure) throw options.failure;
+      if (options.final !== undefined) text = options.final;
       return { content: [{ type: 'text', text, citations: null }] as never, stop_reason: 'end_turn' as const, usage: { input_tokens: 10, output_tokens: 10 } as never };
     })();
     final.catch(() => undefined);
@@ -301,6 +308,87 @@ describe('Cal voice turns spoken sentence by sentence (D347)', () => {
     expect(detail.messages.map((m) => m.role)).toEqual(['user', 'assistant']);
   });
 
+  it('stops speaking and sends the error when the model fails after some of the reply was spoken, and keeps no reply', async () => {
+    const heard = gate();
+    // The first sentence is spoken once the second begins; the model then fails, after the member has heard it.
+    scriptModel([THREE[1]!, THREE[2]!, heard.opened], { failure: new Error('model down') });
+    const speak = speakSpy();
+    const id = await thread();
+    const turn = await begin(id, true);
+    await turn.until((types) => types.includes('clipEnd'));
+    heard.open();
+    await turn.until((types) => types.includes('error'));
+    const types = turn.types();
+    expect(types.slice(types.lastIndexOf('clipEnd'))).toEqual(['clipEnd', 'speakingEnd', 'error']);
+    expect(types).not.toContain('turnDone');
+    expect(spokenTexts(speak)).toEqual(['Our heroine is bored and restless today.']);
+    const atError = speak.mock.calls.length;
+    const framesAtError = turn.frames.length;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    // No clip starts after the failure, and nothing more is sent.
+    expect(speak.mock.calls.length).toBe(atError);
+    expect(turn.frames.length).toBe(framesAtError);
+    expect(types.filter((t) => t === 'speakingEnd')).toHaveLength(1);
+    const detail = await owner.json<{ messages: { role: string }[] }>(owner.get(`/api/cal/conversations/${id}`), 200);
+    expect(detail.messages.map((m) => m.role)).toEqual(['user']);
+  });
+
+  it('speaks only the rest of the reply once, when the streamed text covers only the start of it', async () => {
+    const beginning = 'That chapter opens with a quiet morning. ';
+    const whole = `${beginning}The narrator then waits for the reply. It ends here.`;
+    scriptModel([beginning], { final: whole });
+    const speak = speakSpy();
+    const id = await thread();
+    const turn = await begin(id, true);
+    await turn.until((types) => types.includes('turnDone'));
+    expect(spokenTexts(speak)).toEqual(['That chapter opens with a quiet morning.', 'The narrator then waits for the reply.', 'It ends here.']);
+    expect(squash(spokenTexts(speak).join(' '))).toBe(squash(await storedText(id)));
+    expect(clipsOf(turn.frames).map((c) => c.seq)).toEqual([0, 1, 2]);
+  });
+
+  it('adds nothing to what was heard when the finished reply parts ways with the streamed text', async () => {
+    // A model that streams one thing and finishes with another breaks runChatTurn's guarantee that the deltas are the reply; the speech still never takes back or adds to what was said.
+    scriptModel(['Hello there my dear friend. '], { final: 'Something else entirely is written here. And more.' });
+    const speak = speakSpy();
+    const id = await thread();
+    const turn = await begin(id, true);
+    await turn.until((types) => types.includes('turnDone'));
+    expect(spokenTexts(speak)).toEqual(['Hello there my dear friend.']);
+    expect(clipsOf(turn.frames).map((c) => c.seq)).toEqual([0]);
+  });
+
+  it('ends the turn cleanly, with no unhandled rejection, when closing the speech throws while the model is still writing', async () => {
+    const release = gate();
+    scriptModel([THREE[0]!, THREE[1]!, release.opened, THREE[2]!]);
+    vi.spyOn(FakeTtsProvider.prototype, 'speak').mockImplementation(() => ({ [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(new Error('provider down')) }) }));
+    const ownerId = app.ctx.db.get<{ user_id: string }>("SELECT user_id FROM memberships WHERE club_id = ? AND role = 'owner'", [clubId])!.user_id;
+    const conversationId = await thread();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    const ended = vi.fn(() => { throw new Error('send failed'); });
+    try {
+      const outcome = runVoiceTurn({
+        ctx: app.ctx, stt: new FakeSttProvider(), tts: new FakeTtsProvider(), clubId, userId: ownerId, conversationId, wholeSeries: false,
+        audio: new Uint8Array([1, 2, 3]), mimeType: 'audio/webm', streamSpeech: true, signal: new AbortController().signal,
+        onAudioChunk: () => undefined, onSpeakingEnd: ended,
+      });
+      outcome.catch(() => undefined);
+      // The first clip fails and the speech closes (and its close throws) while the model is held mid-reply: nobody is waiting on the speech yet.
+      await vi.waitFor(() => expect(ended).toHaveBeenCalledTimes(1), { timeout: 4000 });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(unhandled).toEqual([]);
+      release.open();
+      // The turn ends with the failure that came first: the speech's, not the one from closing it.
+      await expect(outcome).rejects.toThrow('provider down');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      release.open();
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
   it.each([undefined, false])('gives a client that did not ask for streamed speech exactly today’s messages (streamSpeech: %s)', async (flag) => {
     scriptModel(['One reply in a single piece. And a second one follows here.']);
     const speak = speakSpy();
@@ -323,5 +411,68 @@ describe('Cal voice turns spoken sentence by sentence (D347)', () => {
     expect(file.readUInt32LE(4) + 8).toBe(file.length);
     expect(spokenTexts(speak)).toEqual(['One reply in a single piece. And a second one follows here.']);
     expect(turn.types().findIndex((t) => t === 'audio')).toBe(turn.types().indexOf('speakingStart') + 1);
+  });
+});
+
+describe('the speaker of a streamed reply (D347)', () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  beforeEach(() => {
+    unhandled.length = 0;
+    process.on('unhandledRejection', onUnhandled);
+  });
+  afterEach(() => {
+    process.off('unhandledRejection', onUnhandled);
+    vi.restoreAllMocks();
+  });
+
+  const speaker = (over: Partial<ConstructorParameters<typeof StreamedSpeech>[0]> = {}) => {
+    const events: string[] = [];
+    const speech = new StreamedSpeech({
+      tts: new FakeTtsProvider(), voice: CAL_VOICE, signal: new AbortController().signal, verify: () => undefined,
+      onStart: () => events.push('start'), onClipStart: (seq) => events.push(`clipStart ${seq}`), onChunk: () => undefined,
+      onClipEnd: (seq) => events.push(`clipEnd ${seq}`), onEnd: () => events.push('end'), onSynthesized: () => undefined, ...over,
+    });
+    return { speech, events };
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+  it('has no unhandled rejection when closing throws after a clip failed, and reports the clip’s failure', async () => {
+    vi.spyOn(FakeTtsProvider.prototype, 'speak').mockImplementation(() => ({ [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(new Error('provider down')) }) }));
+    const { speech } = speaker({ onEnd: () => { throw new Error('send failed'); } });
+    speech.offer(['One piece to speak here.']);
+    // Nobody has called finish yet, as when the model is still writing.
+    await settle();
+    expect(unhandled).toEqual([]);
+    await expect(speech.finish()).rejects.toThrow('provider down');
+    expect(unhandled).toEqual([]);
+  });
+
+  it('reports a closing that throws from finish, once, with no unhandled rejection', async () => {
+    const { speech, events } = speaker({ onEnd: () => { throw new Error('send failed'); } });
+    speech.offer(['One piece to speak here.']);
+    await settle();
+    expect(unhandled).toEqual([]);
+    await expect(speech.finish()).rejects.toThrow('send failed');
+    expect(events).toEqual(['start', 'clipStart 0', 'clipEnd 0']);
+    expect(unhandled).toEqual([]);
+  });
+
+  it('cancels cleanly when closing throws', async () => {
+    const { speech } = speaker({ onEnd: () => { throw new Error('send failed'); } });
+    speech.offer(['One piece to speak here.']);
+    await settle();
+    await expect(speech.cancel()).resolves.toBeUndefined();
+    expect(unhandled).toEqual([]);
+  });
+
+  it('has no unhandled rejection when the turn is aborted and closing throws', async () => {
+    const abort = new AbortController();
+    const { speech } = speaker({ signal: abort.signal, onEnd: () => { throw new Error('send failed'); } });
+    speech.offer(['One piece to speak here.']);
+    abort.abort();
+    await settle();
+    expect(unhandled).toEqual([]);
+    await expect(speech.cancel()).resolves.toBeUndefined();
   });
 });
