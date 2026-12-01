@@ -38,3 +38,22 @@ export class VoiceProviderError extends Error {
     this.timedOut = info.timedOut;
   }
 }
+
+/** What a listener is told of a failure of the voice path, each saying what to do about it (D358). */
+export const VOICE_DOWN_MESSAGE = "Cal's voice service isn't answering right now. Try again in a moment, or type your question.";
+export const VOICE_NOT_UNDERSTOOD_MESSAGE = "Cal couldn't make out that recording. Check your microphone, then try again.";
+export const VOICE_TOO_LONG_MESSAGE = 'That recording was too long for Cal to transcribe. Keep it shorter and try again.';
+export const VOICE_NOT_SPOKEN_MESSAGE = "Cal's answer is saved in this conversation, but the voice service couldn't read all of it aloud. Read it there, or try again in a moment.";
+
+/**
+ * The words for a failed voice turn, or null when the failure is not the speech providers' (the model, the
+ * database, a bug), which keeps the route's general message. Speaking fails after the answer is written and
+ * saved, so its message says where the answer is.
+ */
+export function voiceFailureMessage(error: unknown): string | null {
+  if (!(error instanceof VoiceProviderError)) return null;
+  if (error.stage === 'tts') return VOICE_NOT_SPOKEN_MESSAGE;
+  if (error.failure === 'unclear') return VOICE_NOT_UNDERSTOOD_MESSAGE;
+  if (error.failure === 'too_long') return VOICE_TOO_LONG_MESSAGE;
+  return VOICE_DOWN_MESSAGE;
+}
