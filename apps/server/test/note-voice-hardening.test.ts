@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { BookDetail, ClubDetail, CommentView, UploadedNoteMedia } from '@bookclub/shared';
@@ -33,6 +33,9 @@ describe.skipIf(!ffmpegAvailable())('a voice note is encoded under the full safe
   let shortNoDuration: string;
   const fakeCtx = () => ({ storage: { tmpDir: scratch } }) as unknown as AppContext;
   const comments = () => `/api/books/${book.id}/comments`;
+  const blobRows = () => app.ctx.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM blobs')!.n;
+  const blobFiles = () => readdirSync(app.ctx.storage.blobsDir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).length;
+  const mediaRow = (id: string) => app.ctx.db.get<{ original_blob_id: string | null; derived_blob_id: string | null; status: string }>('SELECT original_blob_id, derived_blob_id, status FROM comment_media WHERE id = ?', [id])!;
   const voiceUpload = async (file: string, name = 'memo.bin', mime = 'audio/mpeg') => (await uploadNoteMedia(author, book.id, 'voice', readFileSync(file), name, mime)).json<UploadedNoteMedia>();
 
   beforeAll(async () => {
@@ -104,16 +107,32 @@ describe.skipIf(!ffmpegAvailable())('a voice note is encoded under the full safe
     expect(encoded.durationMs!).toBeLessThan(306_000);
   });
 
-  it('refuses an upload whose header claims ten seconds and whose audio runs past five minutes', async () => {
+  it('never lets a caller lift the output bound above the note cap', async () => {
+    const encoded = await encodeVoice(fakeCtx(), lying, readFileSync(lying).length, 3600);
+    expect(encoded.durationMs).not.toBeNull();
+    expect(encoded.durationMs!).toBeLessThan(306_000);
+  });
+
+  it('refuses an upload whose header claims ten seconds and whose audio runs past five minutes, and keeps no blob and no row of it', async () => {
+    const rows = blobRows();
+    const files = blobFiles();
     const media = await voiceUpload(lying, 'lying.mp3');
     expect(media.status).toBe('failed');
     expect(media.error).toMatch(/longer than 5 minutes/);
+    expect(blobRows()).toBe(rows);
+    expect(blobFiles()).toBe(files);
+    expect(mediaRow(media.id)).toEqual({ original_blob_id: null, derived_blob_id: null, status: 'failed' });
   });
 
-  it('refuses a WebM with no duration that runs past five minutes (the length is measured after the encode)', async () => {
+  it('refuses a WebM with no duration that runs past five minutes (the length is measured after the encode), keeping nothing', async () => {
+    const rows = blobRows();
+    const files = blobFiles();
     const media = await voiceUpload(noDuration, 'long.webm', 'audio/webm');
     expect(media.status).toBe('failed');
     expect(media.error).toMatch(/longer than 5 minutes/);
+    expect(blobRows()).toBe(rows);
+    expect(blobFiles()).toBe(files);
+    expect(mediaRow(media.id)).toEqual({ original_blob_id: null, derived_blob_id: null, status: 'failed' });
   });
 
   it('still takes a short WebM with no duration, and measures it', async () => {
@@ -143,8 +162,16 @@ describe.skipIf(!ffmpegAvailable())('a voice note is encoded under the full safe
     );
     const mediaOf = (c: CommentView) => (c.hidden ? undefined : c.media?.[0]);
     expect(mediaOf(note)).toMatchObject({ transcodeError: 'unavailable' });
+    const rows = blobRows();
+    const files = blobFiles();
+    const served = mediaRow(media.id);
     const res = await author.post(`/api/notes-media/${media.id}/retry`, {});
     expect(res.statusCode).toBe(200);
     expect(mediaOf(res.json<CommentView>())).toMatchObject({ mime: null, transcodeError: 'other', transcodeRetriesLeft: 2 });
+    // A refused retry writes no derived blob and does not point the row at one.
+    expect(blobRows()).toBe(rows);
+    expect(blobFiles()).toBe(files);
+    expect(mediaRow(media.id)).toEqual(served);
+    expect(served.derived_blob_id).toBe(served.original_blob_id);
   });
 });
