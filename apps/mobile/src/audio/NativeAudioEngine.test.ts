@@ -50,6 +50,24 @@ function status(partial: Partial<AudioStatus>): AudioStatus {
   return { playing: false, isLoaded: true, isBuffering: false, playbackRate: 1, error: null, didJustFinish: false, currentTime: 10, duration: 100, ...partial } as AudioStatus;
 }
 
+it('keeps the listening-place revision during narration and changes it on remote and page seeks', async () => {
+  let now = 1_000;
+  engine = new NativeAudioEngine(() => {}, { now: () => now });
+  load();
+  await tick();
+  const update = mocks.player.addListener.mock.calls.find(([event]) => event === 'playbackStatusUpdate')?.[1] as (state: AudioStatus) => void;
+  update(status({ currentTime: 10, playing: true }));
+  const playing = engine.listeningPlaceRevision();
+  now += 1_000;
+  update(status({ currentTime: 11, playing: true }));
+  expect(engine.listeningPlaceRevision()).toBe(playing);
+  update(status({ currentTime: 26, playing: true }));
+  const skipped = engine.listeningPlaceRevision();
+  expect(skipped).toBeGreaterThan(playing);
+  engine.handle(JSON.stringify({ type: 'seek', time: 26.1 }));
+  expect(engine.listeningPlaceRevision()).toBeGreaterThan(skipped);
+});
+
 describe('native audio diagnostics (mocked Expo modules)', () => {
   it('reports local file playback, without transmitting the URL/path/credentials', async () => {
     load(); await tick();

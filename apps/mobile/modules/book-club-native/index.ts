@@ -44,6 +44,15 @@ export interface BookClubNativeApi {
   addListener(event: 'onWatchCommand', listener: (event: { command: string }) => void): EventSubscription;
   /** A row tapped in the car: its id (`parseCarCommand`). */
   addListener(event: 'onCarPlayCommand', listener: (event: { id: string }) => void): EventSubscription;
+  /** Build 11 Siri broker. The request id is matched in native and a late reply is ignored. */
+  finishSiriIntent?(id: string, dialog: string): Promise<void>;
+  addListener(event: 'onSiriAction', listener: (event: SiriAction) => void): EventSubscription;
+}
+
+export interface SiriAction {
+  readonly id: string;
+  readonly action: 'cal' | 'note' | 'cancel';
+  readonly text?: string;
 }
 
 export const BookClubNative: BookClubNativeApi | null = requireOptionalNativeModule<BookClubNativeApi>('BookClubNative');
