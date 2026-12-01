@@ -2,6 +2,10 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useCalVoice } from './useCalVoice';
 
+/** The audiobook player's controller, as `usePauseAudiobookWhile` finds it: none outside a provider (most tests), a recording one for the hold tests. */
+const player = vi.hoisted(() => ({ controller: null as { hold: (options?: { resumeAlone?: boolean }) => () => void } | null }));
+vi.mock('../player/AudioProvider', () => ({ useAudioMaybe: () => player.controller }));
+
 class FakeSocket {
   static last: FakeSocket | null = null;
   static readonly OPEN = 1;
@@ -19,6 +23,7 @@ class FakeSocket {
 class FakeAudio {
   static last: FakeAudio | null = null;
   src = '';
+  volume = 1;
   onended: (() => void) | null = null;
   onerror: (() => void) | null = null;
   play = vi.fn().mockResolvedValue(undefined);
@@ -818,14 +823,19 @@ describe('Cal voice wait cue (D355)', () => {
     Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }) }, configurable: true });
     const blobs: Blob[] = [];
     vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => { blobs.push(blob as Blob); return `blob:${blobs.length}`; });
-    vi.spyOn(URL, 'revokeObjectURL').mockReturnValue(undefined);
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockReturnValue(undefined);
     FakeAudio.last = null;
-    return { blobs };
+    return { blobs, revoke };
   }
 
   const say = (ws: FakeSocket, message: Record<string, unknown>) => ws.onmessage?.({ data: JSON.stringify(message) });
+  const wholeClip = (ws: FakeSocket, seq: number) => act(() => {
+    say(ws, { type: 'clipStart', seq });
+    ws.onmessage?.({ data: new Uint8Array(3).buffer });
+    say(ws, { type: 'clipEnd', seq });
+  });
 
-  /** One push-to-talk question, asked and ended: the moment the listener starts to wait. */
+  /** One push-to-talk question, asked and ended: the listener's words are in, the server has not answered yet. */
   async function askAndEnd() {
     const hook = renderHook(() => useCalVoice('club', 'conversation'));
     await act(async () => { await hook.result.current.start(); });
@@ -835,66 +845,78 @@ describe('Cal voice wait cue (D355)', () => {
     expect(ws.send.mock.calls.map(([m]) => (typeof m === 'string' ? (JSON.parse(m) as { type: string }).type : 'audio'))).toContain('end');
     return { ...hook, ws };
   }
+  /** The server has the words and the model's wait begins: what the cue's two seconds are counted from. */
+  const heard = (ws: FakeSocket, text = 'Who is the narrator?') => act(() => say(ws, { type: 'transcript', text }));
 
   const cueAudio = () => FakeAudio.last;
 
-  it('plays a short local cue when no reply has begun two seconds after the question ended, and cuts it the moment the reply begins', async () => {
+  it('is not armed by the end of the question: speech to text can take as long as it takes', async () => {
     vi.useFakeTimers();
     try {
-      const { blobs } = stubCueDevices();
+      stubCueDevices();
+      await askAndEnd();
+      act(() => { vi.advanceTimersByTime(30_000); });
+      expect(cueAudio()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('plays a short local cue two seconds after the transcript arrived with no reply begun, and fades it out as the reply\'s first clip plays', async () => {
+    vi.useFakeTimers();
+    try {
+      const { blobs, revoke } = stubCueDevices();
       const { result, ws } = await askAndEnd();
+      act(() => { vi.advanceTimersByTime(5_000); }); // Transcription is slow this time: it is not the model's wait.
+      heard(ws);
       act(() => { vi.advanceTimersByTime(1_999); });
       expect(cueAudio()).toBeNull();
-      expect(result.current.replying).toBe(false);
       act(() => { vi.advanceTimersByTime(1); });
       const cue = cueAudio()!;
       expect(cue.play).toHaveBeenCalledTimes(1);
       expect(cue.src).toBe('blob:1');
       expect(blobs.map((b) => [b.type, b.size > 1000])).toEqual([['audio/mpeg', true]]);
-      // Held like a reply, so the audiobook stays paused while it plays, and no claim that Cal has begun to answer.
-      expect(result.current.replying).toBe(true);
+      // Cal has not begun to answer: the cue is not his reply, and the audiobook is held through it.
+      expect(result.current.replying).toBe(false);
       expect(result.current.speaking).toBe(false);
+      expect(result.current.held).toBe(true);
       // The reply is on its way, not yet audible: the cue goes on until the first clip is whole and plays.
       act(() => say(ws, { type: 'speakingStart', mimeType: 'audio/wav' }));
       expect(cue.pause).not.toHaveBeenCalled();
-      act(() => {
-        say(ws, { type: 'clipStart', seq: 0 });
-        ws.onmessage?.({ data: new Uint8Array(3).buffer });
-        say(ws, { type: 'clipEnd', seq: 0 });
-      });
+      expect(cue.volume).toBe(1);
+      wholeClip(ws, 0);
+      const reply = cueAudio()!;
+      expect(reply).not.toBe(cue);
+      expect(reply.play).toHaveBeenCalledTimes(1);
+      expect(result.current.replying).toBe(true);
+      // The cue is not cut dead: it fades over about 150 ms, then stops and lets go of its recording.
+      expect(cue.pause).not.toHaveBeenCalled();
+      expect(cue.volume).toBeLessThan(1);
+      const levels: number[] = [];
+      for (let ms = 0; ms < 150; ms += 25) {
+        act(() => { vi.advanceTimersByTime(25); });
+        levels.push(cue.volume);
+      }
+      expect(levels.slice(0, -1)).toEqual([...levels.slice(0, -1)].sort((a, b) => b - a));
       expect(cue.pause).toHaveBeenCalledTimes(1);
+      expect(revoke).toHaveBeenCalledWith('blob:1');
       expect(cue.onended).toBeNull();
-      const player = cueAudio()!;
-      expect(player).not.toBe(cue);
-      expect(player.play).toHaveBeenCalledTimes(1);
-      expect(result.current.replying).toBe(true); // the reply's own playing, held without a gap
+      act(() => { vi.advanceTimersByTime(10_000); });
+      expect(cue.pause).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('plays no cue when the first words arrive within two seconds, and none after the reply began', async () => {
+  it('plays no cue when the first words arrive within two seconds of the transcript, and none after the reply began', async () => {
     vi.useFakeTimers();
     try {
       stubCueDevices();
       const { ws } = await askAndEnd();
-      act(() => { vi.advanceTimersByTime(1_500); });
+      heard(ws);
+      act(() => { vi.advanceTimersByTime(1_999); });
       act(() => say(ws, { type: 'speakingStart', mimeType: 'audio/wav' }));
       act(() => { vi.advanceTimersByTime(10_000); });
-      expect(cueAudio()).toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('starts no cue once the reply is on its way, even when two seconds have passed', async () => {
-    vi.useFakeTimers();
-    try {
-      stubCueDevices();
-      const { ws } = await askAndEnd();
-      act(() => { vi.advanceTimersByTime(1_900); });
-      act(() => say(ws, { type: 'speakingStart', mimeType: 'audio/wav' }));
-      act(() => { vi.advanceTimersByTime(1_000); });
       expect(cueAudio()).toBeNull();
     } finally {
       vi.useRealTimers();
@@ -904,13 +926,14 @@ describe('Cal voice wait cue (D355)', () => {
   it.each([
     ['a barge-in', (hook: { bargeIn(): void }) => hook.bargeIn()],
     ['an error', (_hook: unknown, ws: FakeSocket) => say(ws, { type: 'error', message: 'Cal had trouble with that.' })],
-    ['a turn that heard nothing', (_hook: unknown, ws: FakeSocket) => say(ws, { type: 'turnDone', outcome: 'silent' })],
+    ['a turn that heard nothing', (_hook: unknown, ws: FakeSocket) => { say(ws, { type: 'transcript', text: '  ' }); say(ws, { type: 'turnDone', outcome: 'silent' }); }],
     ['leaving the page', (_hook: unknown, _ws: FakeSocket, unmount: () => void) => unmount()],
   ] as const)('plays no cue after %s', async (_name, end) => {
     vi.useFakeTimers();
     try {
       stubCueDevices();
       const { result, ws, unmount } = await askAndEnd();
+      if (_name !== 'a turn that heard nothing') heard(ws);
       act(() => { vi.advanceTimersByTime(1_000); });
       act(() => end(result.current, ws, unmount));
       act(() => { vi.advanceTimersByTime(10_000); });
@@ -920,35 +943,206 @@ describe('Cal voice wait cue (D355)', () => {
     }
   });
 
-  it('lets a cue end on its own when no reply has come, and releases the hold', async () => {
+  it('lets a cue end on its own when no reply has come, and goes on holding the audiobook until the turn is over', async () => {
     vi.useFakeTimers();
     try {
       stubCueDevices();
       const { result, ws } = await askAndEnd();
+      heard(ws);
       act(() => { vi.advanceTimersByTime(2_000); });
       const cue = cueAudio()!;
-      expect(result.current.replying).toBe(true);
       act(() => cue.onended?.());
       expect(result.current.replying).toBe(false);
+      expect(result.current.held).toBe(true);
       expect(ws.close).not.toHaveBeenCalled();
+      act(() => say(ws, { type: 'turnDone', outcome: 'aborted' }));
+      expect(result.current.held).toBe(false);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('cuts a cue that is playing when a barge-in comes', async () => {
+  it.each([
+    ['a barge-in', (hook: { bargeIn(): void }) => hook.bargeIn()],
+    ['an error', (_hook: unknown, ws: FakeSocket) => say(ws, { type: 'error', message: 'Cal had trouble with that.' })],
+    ['the turn ending', (_hook: unknown, ws: FakeSocket) => say(ws, { type: 'turnDone', outcome: 'aborted' })],
+    ['leaving the page', (_hook: unknown, _ws: FakeSocket, unmount: () => void) => unmount()],
+  ] as const)('stops a cue that is playing at once, without a fade, on %s', async (_name, end) => {
     vi.useFakeTimers();
     try {
-      stubCueDevices();
-      const { result } = await askAndEnd();
+      const { revoke } = stubCueDevices();
+      const { result, ws, unmount } = await askAndEnd();
+      heard(ws);
       act(() => { vi.advanceTimersByTime(2_000); });
       const cue = cueAudio()!;
-      expect(result.current.replying).toBe(true);
-      act(() => result.current.bargeIn());
-      expect(cue.pause).toHaveBeenCalled();
-      expect(result.current.replying).toBe(false);
+      expect(cue.play).toHaveBeenCalledTimes(1);
+      act(() => end(result.current, ws, unmount));
+      expect(cue.pause).toHaveBeenCalledTimes(1);
+      expect(cue.volume).toBe(1);
+      expect(revoke).toHaveBeenCalledWith('blob:1');
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('stops a cue that is still fading when the page is left', async () => {
+    vi.useFakeTimers();
+    try {
+      stubCueDevices();
+      const { ws, unmount } = await askAndEnd();
+      heard(ws);
+      act(() => { vi.advanceTimersByTime(2_000); });
+      const cue = cueAudio()!;
+      act(() => say(ws, { type: 'speakingStart', mimeType: 'audio/wav' }));
+      wholeClip(ws, 0);
+      expect(cue.pause).not.toHaveBeenCalled();
+      unmount();
+      expect(cue.pause).toHaveBeenCalledTimes(1);
+      act(() => { vi.advanceTimersByTime(1_000); });
+      expect(cue.pause).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cuts a player that cannot change its volume at once rather than letting it play over the reply', async () => {
+    vi.useFakeTimers();
+    try {
+      stubCueDevices();
+      const { ws } = await askAndEnd();
+      heard(ws);
+      act(() => { vi.advanceTimersByTime(2_000); });
+      const cue = cueAudio()!;
+      Object.defineProperty(cue, 'volume', { get: () => 1, set: () => { /* the player keeps its volume */ } });
+      act(() => say(ws, { type: 'speakingStart', mimeType: 'audio/wav' }));
+      wholeClip(ws, 0);
+      expect(cue.pause).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('arms the cue again from each transcript on a connection that carries more than one turn (hands-free)', async () => {
+    vi.useFakeTimers();
+    try {
+      stubCueDevices();
+      const { ws } = await askAndEnd();
+      heard(ws);
+      act(() => { vi.advanceTimersByTime(2_000); });
+      expect(cueAudio()!.play).toHaveBeenCalledTimes(1);
+      const first = cueAudio()!;
+      act(() => say(ws, { type: 'turnDone', outcome: 'aborted' }));
+      expect(first.pause).toHaveBeenCalledTimes(1);
+      heard(ws, 'And the next one?');
+      act(() => { vi.advanceTimersByTime(1_999); });
+      expect(cueAudio()).toBe(first);
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(cueAudio()).not.toBe(first);
+      expect(cueAudio()!.play).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('Cal voice holds the audiobook from the question until the reply (D355)', () => {
+  /** What the audiobook player sees: every hold taken and released, and how often the last hold was released (a party then rejoins the shared clock and plays; a solo player stays paused, as `resumeAlone: false` says). */
+  function stubPlayer() {
+    const log: string[] = [];
+    let open = 0;
+    let rejoins = 0;
+    let options: { resumeAlone?: boolean } | undefined;
+    player.controller = {
+      hold: (given) => {
+        options = given;
+        open += 1;
+        log.push('hold');
+        let released = false;
+        return () => {
+          if (released) return;
+          released = true;
+          open -= 1;
+          log.push('release');
+          if (open === 0) rejoins += 1;
+        };
+      },
+    };
+    return { log, rejoins: () => rejoins, options: () => options };
+  }
+
+  function stubDevices() {
+    vi.stubGlobal('WebSocket', FakeSocket);
+    vi.stubGlobal('Audio', FakeAudio);
+    vi.stubGlobal('MediaRecorder', Object.assign(class {
+      state = 'recording';
+      mimeType = 'audio/webm';
+      onstop: (() => void) | null = null;
+      start = vi.fn();
+      stop = vi.fn(() => this.onstop?.());
+    }, { isTypeSupported: () => true }));
+    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }) }, configurable: true });
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:x');
+    vi.spyOn(URL, 'revokeObjectURL').mockReturnValue(undefined);
+    FakeAudio.last = null;
+  }
+  const say = (ws: FakeSocket, message: Record<string, unknown>) => { act(() => { ws.onmessage?.({ data: JSON.stringify(message) }); }); };
+  afterEach(() => { player.controller = null; });
+
+  // One sequence serves both ways of listening, because both are decided by the player's last release. A listening party rejoins
+  // the shared clock (and so plays) whenever its last hold lets go; a solo player is never resumed by Cal (`resumeAlone: false`).
+  // So the hold is one, taken when the question begins and let go of only when the turn is over: a gap anywhere in between (the
+  // question's end, the cue's start, the cue's own end, the reply's first clip) would let a party's book play and pause again.
+  it('holds once, through the question, the wait, the cue and the whole reply, and lets go when the turn is over', async () => {
+    vi.useFakeTimers();
+    try {
+      stubDevices();
+      const audiobook = stubPlayer();
+      const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+      await act(async () => { await result.current.start(); });
+      const ws = FakeSocket.last!;
+      act(() => ws.onopen?.());
+      expect(audiobook.log).toEqual(['hold']);
+      await act(async () => { result.current.stop(); });
+      say(ws, { type: 'transcript', text: 'Who is the narrator?' });
+      act(() => { vi.advanceTimersByTime(2_000); }); // The cue starts.
+      const cue = FakeAudio.last!;
+      act(() => cue.onended?.()); // And ends on its own before the reply begins.
+      act(() => { vi.advanceTimersByTime(3_000); });
+      say(ws, { type: 'speakingStart', mimeType: 'audio/wav' });
+      act(() => {
+        say(ws, { type: 'clipStart', seq: 0 });
+        ws.onmessage?.({ data: new Uint8Array(3).buffer });
+        say(ws, { type: 'clipEnd', seq: 0 });
+      });
+      say(ws, { type: 'speakingEnd' });
+      say(ws, { type: 'turnDone', outcome: 'answered' });
+      expect(audiobook.log).toEqual(['hold']);
+      expect(audiobook.rejoins()).toBe(0);
+      act(() => FakeAudio.last!.onended?.()); // The last clip ends: the reply is over.
+      expect(audiobook.log).toEqual(['hold', 'release']);
+      expect(audiobook.rejoins()).toBe(1); // a party plays again here, from the shared clock
+      // A solo player is not resumed by Cal: the hold says so.
+      expect(audiobook.options()).toEqual({ resumeAlone: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['a barge-in', (hook: { bargeIn(): void }) => hook.bargeIn()],
+    ['an error', (_hook: unknown, ws: FakeSocket) => say(ws, { type: 'error', message: 'Cal had trouble with that.' })],
+    ['a question that heard nothing', (_hook: unknown, ws: FakeSocket) => { say(ws, { type: 'transcript', text: '' }); say(ws, { type: 'turnDone', outcome: 'silent' }); }],
+    ['the connection closing', (_hook: unknown, ws: FakeSocket) => { ws.onclose?.({ code: 1006 }); }],
+  ] as const)('lets go of the hold once, and not before, when the wait ends in %s', async (_name, end) => {
+    stubDevices();
+    const audiobook = stubPlayer();
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await result.current.start(); });
+    const ws = FakeSocket.last!;
+    act(() => ws.onopen?.());
+    await act(async () => { result.current.stop(); });
+    expect(audiobook.log).toEqual(['hold']);
+    act(() => end(result.current, ws));
+    expect(audiobook.log).toEqual(['hold', 'release']);
   });
 });
