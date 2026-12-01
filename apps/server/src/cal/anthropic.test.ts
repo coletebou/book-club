@@ -95,6 +95,49 @@ describe('runChatTurn', () => {
     expect(whole.reasons).toEqual(['end_turn']);
   });
 
+  it('does not send an empty earlier reply back to the model, so a turn that ran out of room before any text cannot break the thread (D357)', async () => {
+    const { owner, club } = await setupOwner(t);
+    const thinkingOnly: FinalMessage = {
+      content: [{ type: 'thinking', thinking: 'Let me think about chapter one at length.', signature: 'sig' }] as unknown as Anthropic.ContentBlock[],
+      stop_reason: 'max_tokens',
+      usage,
+    };
+    const first = await runChatTurn(
+      { ctx: t.ctx, embeddings: null, model: new ScriptedModel([thinkingOnly]) },
+      { clubId: club.id, userId: await userId(owner), wholeSeries: false, contextLine: '', history: [], message: 'Tell me about chapter one.' },
+    );
+    // The starved turn stores a reply with no words in it.
+    expect(first.truncated).toBe(true);
+    expect(first.content).toEqual([{ type: 'text', text: '' }]);
+
+    // The next turn replays the thread the way the routes build it, empty reply included.
+    const second = new ScriptedModel([textOnly('Chapter one opens at the harbour.')]);
+    await runChatTurn(
+      { ctx: t.ctx, embeddings: null, model: second },
+      {
+        clubId: club.id,
+        userId: await userId(owner),
+        wholeSeries: false,
+        contextLine: '',
+        history: [
+          { role: 'user', text: 'Tell me about chapter one.' },
+          { role: 'assistant', text: '' },
+          { role: 'user', text: 'Tell me about chapter one.' },
+          { role: 'assistant', text: '   ' },
+        ],
+        message: 'Try again.',
+      },
+    );
+    const sent = second.params[0]!.messages;
+    // No message with nothing in it (the provider refuses one that is not last), and nothing else lost.
+    expect(sent.filter((m) => (typeof m.content === 'string' ? m.content.trim() === '' : m.content.length === 0))).toEqual([]);
+    expect(sent).toEqual([
+      { role: 'user', content: 'Tell me about chapter one.' },
+      { role: 'user', content: 'Tell me about chapter one.' },
+      { role: 'user', content: 'Try again.' },
+    ]);
+  });
+
   it('counts a cancelled provider stream that emitted part of its answer', async () => {
     const { owner, club } = await setupOwner(t);
     const controller = new AbortController();

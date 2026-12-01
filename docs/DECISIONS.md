@@ -8893,6 +8893,11 @@ hearing it stop.
    web client ignores fields it does not know), and an info line is logged. No migration: the cost log has no
    column for an outcome, and the cost it holds (what was synthesized, what the model wrote) is already the
    truth for a cut turn.
+6. A turn that wrote no text at all is stored as a reply with an empty text part, so the thread keeps its
+   place and the chat shows an empty bubble. `runChatTurn` leaves a history entry with no text out of what
+   the model is sent, since the provider refuses an empty message that is not the last. The question before it
+   stays, so two user messages follow each other, which the API accepts, and the next question is answered
+   with the unanswered one in view. Not checked against a real provider.
 
 **Chosen from data** (the real model, `claude-opus-5-5`, effort `low`, the voice benches of 2026-11-30 and 12-01; the raw runs are kept
 outside this repository). Output tokens per model request, thinking included: 18 requests over 13 turns,
