@@ -1,3 +1,5 @@
+import { openLevelTap } from '../lib/voice-recorder';
+
 const SAMPLE_MS = 50;
 const CALIBRATION_MS = 300;
 const MIN_SPEECH_LEVEL = 0.02;
@@ -12,16 +14,8 @@ const MAX_TURN_MS = 25_000;
  * 300 ms of calibration, which a voice already speaking would otherwise be taken for.
  */
 export function watchSpeechEnd(stream: MediaStream, finish: (heard: boolean) => void, roomLevel?: number): () => void {
-  const context = new AudioContext();
-  const analyser = context.createAnalyser();
-  analyser.fftSize = 512;
-  try {
-    context.createMediaStreamSource(stream).connect(analyser);
-  } catch (err) {
-    void context.close().catch(() => {});
-    throw err;
-  }
-  void context.resume().catch(() => {});
+  const tap = openLevelTap(stream, 512, { resume: true });
+  const { analyser } = tap;
 
   const samples = new Float32Array(analyser.fftSize);
   const began = performance.now();
@@ -55,6 +49,6 @@ export function watchSpeechEnd(stream: MediaStream, finish: (heard: boolean) => 
 
   return () => {
     clearInterval(timer);
-    void context.close().catch(() => {});
+    tap.close();
   };
 }
