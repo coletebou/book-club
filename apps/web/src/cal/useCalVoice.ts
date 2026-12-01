@@ -88,12 +88,6 @@ export interface CalVoiceState {
   readonly speaking: boolean;
   /** Cal's spoken reply is playing: from its first clip (D354), or, from a server that sends one file, once `speaking` ends. The wait cue (D355) is not his reply. */
   readonly replying: boolean;
-  /**
-   * The audiobook is held (D169, D355), by this hook: from the moment the listener starts to speak until Cal's reply is over, one
-   * hold with no gap between the question, the wait (and the cue in it), the reply, and the end of the turn. A listening party
-   * rejoins the shared clock whenever its last hold lets go, so a gap anywhere would let the book play and pause again.
-   */
-  readonly held: boolean;
   readonly transcript: string | null;
   /** The voice of the reply on its way or playing; null before the first reply of a turn. */
   readonly replyVoice: ReplyVoice | null;
@@ -684,11 +678,14 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   // D169: Cal talking pauses the audiobook, and a solo player stays paused after. It is a local hold, not a shared Pause: in a
   // listening party, sync waits until his reply has finished, then rejoins the party's clock (otherwise sync would restart the
   // book over him within a second). One hold from the question to the end of the reply, with the wait cue inside it (D355).
+  // The audiobook is held (D169, D355), by this hook: from the moment the listener starts to speak until Cal's reply is over, one
+  // hold with no gap between the question, the wait (and the cue in it), the reply, and the end of the turn. A listening party
+  // rejoins the shared clock whenever its last hold lets go, so a gap anywhere would let the book play and pause again.
   const held = handsFree || recording || waiting || speaking || replying;
   usePauseAudiobookWhile(held, { resumeAlone: false });
 
   const captureAllowed = useListeningCaptureAllowed();
   const supported = captureAllowed && supportsVoiceRecording();
   const handsFreeSupported = supported && typeof AudioContext === 'function';
-  return { supported, handsFreeSupported, handsFree, recording, speaking, replying, held, transcript, replyVoice, error, busy, start, stop, cancel: resetSession, bargeIn };
+  return { supported, handsFreeSupported, handsFree, recording, speaking, replying, transcript, replyVoice, error, busy, start, stop, cancel: resetSession, bargeIn };
 }

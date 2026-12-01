@@ -32,7 +32,20 @@ class FakeAudio {
   constructor() { FakeAudio.last = this; }
 }
 
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); Reflect.deleteProperty(navigator, 'mediaDevices'); delete window.BookClubNative; });
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); Reflect.deleteProperty(navigator, 'mediaDevices'); delete window.BookClubNative; player.controller = null; });
+
+/** An audiobook controller that only counts open holds: whether the book is held right now, as the player itself sees it. */
+function holdingBook(): () => boolean {
+  let open = 0;
+  player.controller = {
+    hold: () => {
+      open += 1;
+      let released = false;
+      return () => { if (!released) { released = true; open -= 1; } };
+    },
+  };
+  return () => open > 0;
+}
 
 describe('Cal voice replies', () => {
   it('unmount disposes the mic, recorder, socket and separate reply player before a hold can resume the book', async () => {
@@ -866,6 +879,7 @@ describe('Cal voice wait cue (D355)', () => {
     vi.useFakeTimers();
     try {
       const { blobs, revoke } = stubCueDevices();
+      const bookHeld = holdingBook();
       const { result, ws } = await askAndEnd();
       act(() => { vi.advanceTimersByTime(5_000); }); // Transcription is slow this time: it is not the model's wait.
       heard(ws);
@@ -879,7 +893,7 @@ describe('Cal voice wait cue (D355)', () => {
       // Cal has not begun to answer: the cue is not his reply, and the audiobook is held through it.
       expect(result.current.replying).toBe(false);
       expect(result.current.speaking).toBe(false);
-      expect(result.current.held).toBe(true);
+      expect(bookHeld()).toBe(true);
       // The reply is on its way, not yet audible: the cue goes on until the first clip is whole and plays.
       act(() => say(ws, { type: 'speakingStart', mimeType: 'audio/wav' }));
       expect(cue.pause).not.toHaveBeenCalled();
@@ -952,16 +966,17 @@ describe('Cal voice wait cue (D355)', () => {
     vi.useFakeTimers();
     try {
       stubCueDevices();
+      const bookHeld = holdingBook();
       const { result, ws } = await askAndEnd();
       heard(ws);
       act(() => { vi.advanceTimersByTime(2_000); });
       const cue = cueAudio()!;
       act(() => cue.onended?.());
       expect(result.current.replying).toBe(false);
-      expect(result.current.held).toBe(true);
+      expect(bookHeld()).toBe(true);
       expect(ws.close).not.toHaveBeenCalled();
       act(() => say(ws, { type: 'turnDone', outcome: 'aborted' }));
-      expect(result.current.held).toBe(false);
+      expect(bookHeld()).toBe(false);
     } finally {
       vi.useRealTimers();
     }
