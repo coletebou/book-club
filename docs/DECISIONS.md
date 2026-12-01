@@ -8871,7 +8871,7 @@ hearing it stop.
    thinking and the configured effort kept: `maxOutputTokens` (CarPlay's 512) is a different thing, it drops
    thinking, and this model cannot run without it (D355). Without the field the model's own 16000 stays. It is
    per request, so a turn of six tool rounds can write at most six times as much: 12288 tokens at low, against 96000.
-2. `CAL_VOICE_MAX_SPOKEN_CHARS` (default 2000, from 400 to 20000) is the most characters of one reply that are
+2. `CAL_VOICE_MAX_SPOKEN_CHARS` (default 600 since 2026-12-01, first 2000; from 400 to 20000) is the most characters of one reply that are
    read aloud. On the streamed path (D354) `StreamedSpeech` counts the pieces it is given (joined with a
    space); the first piece that would pass the cap, and every piece after it, is dropped. On the whole-reply
    path the text is cut after the last whole sentence that fits (`capSpoken`; a first sentence longer than the
@@ -8933,6 +8933,15 @@ so a reply cut by the character cap is still paid for in full; stopping it early
 chat shows the whole reply.
 Tests: `spoken-cap.test.ts`, `speech-splitter.test.ts`, `cal-voice-stream.test.ts`, `anthropic.test.ts` and
 `mantle.test.ts` (the configuration).
+
+**Update 2026-12-01: the default is 600.** Driving the real Cal voice page (the U2 audit, finding F11) showed a 2000
+character reply is about two minutes of speech at a normal rate, with no Interrupt button in push-to-talk until F8 was
+fixed, and the campaign lead set the default to 600 characters (about 40 seconds), cut after a whole sentence as before.
+Against the eight replies measured above (237, 379, 569, 724, 820, 837, 1311, 1428 characters) 600 would have read the first
+three whole and cut the other five, so a recap or a long answer is now mostly read in the chat; the 2000 figure was chosen to
+cut none, and this one is chosen to be listened to, which is a product call, not a measurement. An operator who wants longer
+spoken replies sets `BOOKCLUB_CAL_VOICE_MAX_SPOKEN_CHARS` (400 to 20000). The cost ceiling of one turn falls with it, from about
+0.10 USD to about 0.03 USD at the price above.
 
 ## D358. The voice path asks a failed provider once more, then a named second one, and says what failed
 
