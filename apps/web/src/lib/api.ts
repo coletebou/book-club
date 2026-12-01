@@ -12,6 +12,7 @@ import type {
   CalendarFeed,
   CalBackendPatch,
   CalBackendStatus,
+  CalVoiceOutcomeReport,
   ChatAgentList,
   ChatDnd,
   MeetupQuestionList,
@@ -189,6 +190,7 @@ const del = (url: string) => request<void>('DELETE', url);
 
 export const api = {
   calBackend: (signal: AbortSignal) => request<CalBackendStatus>('POST', '/api/admin/cal-backend/status', undefined, pageUser, { signal }),
+  calVoiceOutcomes: (signal: AbortSignal) => request<CalVoiceOutcomeReport>('POST', '/api/admin/cal-backend/voice-outcomes', undefined, pageUser, { signal }),
   previewCalBackend: (edits: CalBackendPatch, revision: string, signal: AbortSignal) =>
     request<{ requiresConsent: boolean }>('POST', '/api/admin/cal-backend/preview', edits, pageUser, { ifMatch: revision, signal }),
   updateCalBackend: (edits: CalBackendPatch, revision: string) =>
