@@ -48,6 +48,8 @@ export class StreamedSpeech {
   private started = false;
   private failure: { readonly error: unknown } | null = null;
   private offered = 0;
+  /** The pieces that were accepted, in order: what the listener is read (without the hand-off line). */
+  private readonly accepted: string[] = [];
   private capped = false;
   private readonly done: Promise<void>;
   /** What this turn's providers have done so far (D358): this speaker is one turn, so it is dropped with it. */
@@ -61,6 +63,11 @@ export class StreamedSpeech {
   /** Whether the character cap cut the reply: what is offered after is ignored, the cut line is spoken, and the speech ends with it. */
   get cut(): boolean {
     return this.capped;
+  }
+
+  /** What was accepted to be read aloud, joined as the cap counts it: the start of the reply, in whole pieces. */
+  get spokenText(): string {
+    return this.accepted.join(' ');
   }
 
   /** Pieces to speak after those already offered. Ignored once the speaker is stopped or the character cap has cut the reply. */
@@ -77,6 +84,7 @@ export class StreamedSpeech {
         break;
       }
       this.offered += length;
+      this.accepted.push(piece);
       this.queue.push(piece);
     }
     this.wake?.();

@@ -475,6 +475,9 @@ describe('Cal voice turns spoken sentence by sentence (D354)', () => {
       expect(squash(LONG).startsWith(squash(body.join(' ')))).toBe(true);
       expect(spoken.filter((text) => text === CHARACTERS_HAND_OFF)).toHaveLength(1);
       expect(result).toMatchObject({ outcome: 'answered', spokenCut: 'characters' });
+      // Where the voice stopped, in the reply the chat shows (U2 F11): just after the last sentence that was read.
+      const stored = await storedText(id);
+      expect(squash(stored.slice(0, (result as { spokenEnd?: number }).spokenEnd))).toBe(squash(body.join(' ')));
       // The chat shows all of it, and so does the stored reply.
       expect(shown.join('')).toBe(`${LONG} `);
       expect(squash(await storedText(id))).toBe(squash(LONG));
@@ -487,6 +490,7 @@ describe('Cal voice turns spoken sentence by sentence (D354)', () => {
       expect(spokenTexts(speak).join(' ')).toBe(SENTENCES.slice(0, 2).join(' '));
       expect(result).toMatchObject({ outcome: 'answered' });
       expect(result).not.toHaveProperty('spokenCut');
+      expect(result).not.toHaveProperty('spokenEnd');
     });
 
     it('cuts the whole-reply path at the last whole sentence that fits, with the hand-off in the same synthesis', async () => {
@@ -502,6 +506,7 @@ describe('Cal voice turns spoken sentence by sentence (D354)', () => {
       expect(LONG.startsWith(body)).toBe(true);
       expect(result).toMatchObject({ outcome: 'answered', spokenCut: 'characters' });
       expect(squash(await storedText(id))).toBe(squash(LONG));
+      expect((await storedText(id)).slice(0, (result as { spokenEnd?: number }).spokenEnd)).toBe(body);
       // The cost log counts what was synthesized: the cut text and the line.
       const costs = app.ctx.db.all<{ input_units: number }>("SELECT input_units FROM cal_cost_log WHERE kind = 'voice_tts'");
       expect(costs.map((c) => c.input_units)).toEqual([spoken[0]!.length]);

@@ -81,3 +81,40 @@ export function withHandOff(text: string, line: string): string {
   const closed = /[.!?…؟।。！？｡]["'”’)\]」』）〕】》]*$/u.test(body) ? body : `${body.replace(/[\s,;:\-–—、，；：]+$/u, '')}.`;
   return `${closed} ${line}`;
 }
+
+/**
+ * Where the voice stopped in the text the chat shows: the offset just past the last character of `spoken` (what was read aloud, whole
+ * sentences of the start of the reply) in `shown` (the reply as stored). Spacing is not compared, and a footnote marker like " [1]",
+ * which the speech drops (`textForSpeech`), is skipped, and one that follows the last word read goes with it. Undefined when `spoken`
+ * is not the start of `shown` or nothing was read, so the chat then shows no mark rather than a wrong one.
+ */
+export function spokenEndOffset(shown: string, spoken: string): number | undefined {
+  const want = spoken.replace(/\s+/g, '');
+  if (want === '') return undefined;
+  const footnote = /^\s*\[\d+]/;
+  let matched = 0;
+  let at = 0;
+  while (at < shown.length) {
+    const marker = footnote.exec(shown.slice(at));
+    if (marker && matched < want.length) {
+      at += marker[0].length;
+      continue;
+    }
+    const char = shown.charAt(at);
+    if (/\s/.test(char)) {
+      at += 1;
+      continue;
+    }
+    if (matched === want.length) return at;
+    if (char !== want.charAt(matched)) return undefined;
+    matched += 1;
+    at += 1;
+    if (matched === want.length) {
+      // A footnote that follows the last word read is part of that sentence.
+      let end = at;
+      for (let tail = footnote.exec(shown.slice(end)); tail; tail = footnote.exec(shown.slice(end))) end += tail[0].length;
+      return end;
+    }
+  }
+  return matched === want.length ? at : undefined;
+}

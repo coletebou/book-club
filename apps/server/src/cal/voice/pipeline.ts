@@ -15,7 +15,7 @@ import { VoiceProviderError, logProviderFailure } from './errors';
 import { openAiCostPerChar } from './openai';
 import { narratorVoiceFor } from './narrator';
 import { SpeechSplitter } from './speech-splitter';
-import { CHARACTERS_HAND_OFF, NO_ROOM_HAND_OFF, TOKENS_HAND_OFF, type SpokenCut, capSpoken, spokenTokenCap, wholeSentences, withHandOff } from './spoken-cap';
+import { CHARACTERS_HAND_OFF, NO_ROOM_HAND_OFF, TOKENS_HAND_OFF, type SpokenCut, capSpoken, spokenEndOffset, spokenTokenCap, wholeSentences, withHandOff } from './spoken-cap';
 import { StreamedSpeech } from './streamed-speech';
 import { transcribeAndLog } from './transcription';
 import { CAL_VOICE, type ProviderIdentity, type SttProvider, type TtsProvider, type TtsVoice } from './types';
@@ -97,8 +97,12 @@ function spoken(voice: TtsVoice): SpokenVoice {
 
 type VoiceTurnResult =
   | { readonly outcome: 'silent' | 'stopped' }
-  /** `spokenCut`: what cut the spoken reply short (D357); absent when all of it was read. The stored and shown reply is whole either way. */
-  | { readonly outcome: 'answered'; readonly replyId: string; readonly spokenCut?: SpokenCut };
+  /**
+   * `spokenCut`: what cut the spoken reply short (D357); absent when all of it was read. The stored and shown reply is whole either way.
+   * `spokenEnd`: for a cut at the character cap, the offset in the reply's first text part just after what was read, so the chat can mark where
+   * the voice stopped; absent when it cannot be told.
+   */
+  | { readonly outcome: 'answered'; readonly replyId: string; readonly spokenCut?: SpokenCut; readonly spokenEnd?: number };
 
 export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResult> {
   const config = input.config ?? calBackendConfig(input.ctx);
@@ -170,6 +174,8 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
     savedReplyId = reply.id;
 
     let spokenCut: SpokenCut | undefined;
+    /** What was read aloud of the start of the reply, when the character cap cut it. */
+    let readAloud = '';
     let starved = false;
     if (splitter && speech) {
       say(splitter.flush());
@@ -186,6 +192,7 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
         speech.append(starved ? NO_ROOM_HAND_OFF : TOKENS_HAND_OFF);
       }
       spokenCut = speech.cut ? 'characters' : result.truncated ? 'tokens' : undefined;
+      if (speech.cut) readAloud = speech.spokenText;
       await speech.finish();
     } else {
       let text = textForSpeech(result.content);
@@ -197,6 +204,7 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
       if (capped.cut) {
         text = capped.text;
         spokenCut = 'characters';
+        readAloud = capped.text;
       }
       starved = spokenCut === 'tokens' && text === '';
       const line = spokenCut === 'characters' ? CHARACTERS_HAND_OFF : spokenCut === 'tokens' ? (text === '' ? NO_ROOM_HAND_OFF : TOKENS_HAND_OFF) : '';
@@ -208,7 +216,9 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
     } else if (spokenCut) {
       input.ctx.log.info({ conversationId: input.conversationId, spokenCut }, 'cal voice reply cut short for speech');
     }
-    return { outcome: 'answered', replyId: reply.id, ...(spokenCut ? { spokenCut } : {}) };
+    const shownText = result.content.find((part): part is Extract<CalContentPart, { type: 'text' }> => part.type === 'text')?.text ?? '';
+    const spokenEnd = spokenCut === 'characters' ? spokenEndOffset(shownText, readAloud) : undefined;
+    return { outcome: 'answered', replyId: reply.id, ...(spokenCut ? { spokenCut } : {}), ...(spokenEnd !== undefined ? { spokenEnd } : {}) };
   } catch (err) {
     if (savedReplyId && err instanceof VoiceProviderError) err.replyId = savedReplyId;
     throw err;
