@@ -90,8 +90,8 @@ function VoiceTranscodeNotice({ media, bookId }: { media: NoteMediaViewModel; bo
   };
   return (
     <div className="note-voice-failure" data-testid="note-voice-failure">
-      <p className="muted small" data-testid="note-voice-failure-reason">
-        {TRANSCODE_REASON[media.transcodeError]}, so it plays as you recorded it and has no transcript.
+      <p className="muted small" role="status" data-testid="note-voice-failure-reason">
+        {TRANSCODE_REASON[media.transcodeError]}, so it is kept as you recorded it and may not have a transcript.
         {left === 0 ? ' It was tried several times without luck. Delete this note and record it again if you want a transcript.' : ''}
       </p>
       {left > 0 ? (

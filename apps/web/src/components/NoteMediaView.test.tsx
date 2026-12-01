@@ -37,8 +37,10 @@ describe('a voice note whose recording could not be prepared (D359)', () => {
   it('says why in a plain sentence, keeps the player, and offers to try again', () => {
     show(note({ ...playable, transcodeError: 'unreadable', transcodeRetriesLeft: 3 }));
     expect(screen.getByTestId('note-voice-player')).toBeTruthy();
-    expect(screen.getByTestId('note-voice-failure-reason').textContent).toBe('This recording could not be read, so it plays as you recorded it and has no transcript.');
+    expect(screen.getByTestId('note-voice-failure-reason').textContent).toBe('This recording could not be read, so it is kept as you recorded it and may not have a transcript.');
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+    // A live region, so a screen reader hears the sentence change when a try fails or the tries run out.
+    expect(screen.getByRole('status').textContent).toBe(screen.getByTestId('note-voice-failure-reason').textContent);
   });
 
   it.each([
@@ -47,7 +49,7 @@ describe('a voice note whose recording could not be prepared (D359)', () => {
     ['other', 'Something went wrong preparing this recording'],
   ] as const)('words a %s failure for a member, never as the tool says it', (error, reason) => {
     show(note({ ...playable, transcodeError: error, transcodeRetriesLeft: 1 }));
-    expect(screen.getByTestId('note-voice-failure-reason').textContent).toBe(`${reason}, so it plays as you recorded it and has no transcript.`);
+    expect(screen.getByTestId('note-voice-failure-reason').textContent).toBe(`${reason}, so it is kept as you recorded it and may not have a transcript.`);
   });
 
   it('retries from the stored recording and shows the note as it now stands', async () => {

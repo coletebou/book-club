@@ -7,7 +7,7 @@ import { parseFile } from 'music-metadata';
 import { type AppContext } from '../context';
 import { newId } from '../lib/crypto';
 import { notFound } from '../lib/errors';
-import { looksLikeAudio, looksLikeImage } from '../ingest/audio';
+import { audioMimeFromHead, looksLikeAudio, looksLikeImage } from '../ingest/audio';
 import { type BlobRow, blobById, insertBlob, sharedBlob } from '../repos/blobs';
 import { type CommentMediaRow, type ProcessedMedia, claimProcessingMediaBlob, claimTranscodeRetry, commentMediaById, markMediaProcessed, setMediaTranscript, setTranscodeError } from '../repos/comment-media';
 import { commentById } from '../repos/comments';
@@ -247,7 +247,8 @@ async function processVoice(ctx: AppContext, mediaId: string, file: string, byte
   const claim = (column: 'original_blob_id' | 'derived_blob_id') => (blobId: string) => {
     if (!claimProcessingMediaBlob(ctx.db, mediaId, column, blobId)) throw notFound('Upload not found.');
   };
-  const original = await storeBlob(ctx, bytes, 'audio/*', claim('original_blob_id'));
+  // Stored under the type its bytes say, so a recording served as recorded (below) has a real one (D359).
+  const original = await storeBlob(ctx, bytes, audioMimeFromHead(headBytes(bytes)) ?? 'application/octet-stream', claim('original_blob_id'));
   if (!ffmpegAvailable()) {
     // Served as its own bytes: the browser that recorded it always plays them (D141's fallback).
     return { status: 'ready', originalBlobId: original.id, derivedBlobId: original.id, posterBlobId: null, mime: null, durationMs, width: null, height: null, transcriptStatus: 'none', error: null };
@@ -275,6 +276,9 @@ async function processVoice(ctx: AppContext, mediaId: string, file: string, byte
   }
 }
 
+/** The longest a private voice note may be (a little over two minutes, for the clock's rounding; D347). */
+export const PRIVATE_VOICE_NOTE_MAX_MS = 122_000;
+
 /** Voice notes being tried again right now: one try at a time per note (D359). */
 const retrying = new Set<string>();
 
@@ -295,11 +299,15 @@ export async function retryVoiceTranscode(ctx: AppContext, media: CommentMediaRo
       if (!original) throw new Error('the stored recording is missing');
       const encoded = await encodeVoice(ctx, ctx.storage.blobPath(original.id), original.size);
       const comment = media.comment_id ? commentById(ctx.db, media.comment_id) : undefined;
+      // A recording whose length was unknown when its note was posted skipped the private note's cap; the heal measures it.
+      if (comment?.visibility === 'private' && (encoded.durationMs ?? 0) > PRIVATE_VOICE_NOTE_MAX_MS) {
+        throw new ToolFailure('longer than a private voice note may be', 'other');
+      }
       const queue = comment?.visibility === 'club' && !!ctx.config.TRANSCRIBE_COMMAND;
       await storeBlob(ctx, encoded.bytes, 'audio/mp4', (blobId) => {
         const done = ctx.db.exec(
           `UPDATE comment_media SET derived_blob_id = ?, mime = 'audio/mp4', duration_ms = COALESCE(?, duration_ms), transcode_error = NULL,
-             transcript_status = CASE WHEN ? AND transcript_status = 'none' THEN 'queued' ELSE transcript_status END
+             transcript_status = CASE WHEN ? AND transcript_status IN ('none', 'failed') THEN 'queued' ELSE transcript_status END
            WHERE id = ? AND transcode_error IS NOT NULL`,
           [blobId, encoded.durationMs, queue ? 1 : 0, media.id],
         );

@@ -30,7 +30,7 @@ import { type CommentRow, type CommentWithAuthor, commentBlocked, commentByClien
 import { progressFor, readingOf } from '../repos/progress';
 import { toMemberProgress } from '../services/books';
 import { type Gate, gateFor, toCommentView, writerHorizon } from '../services/gating';
-import { retryVoiceTranscode, transcribeVoiceNote } from '../services/note-media';
+import { PRIVATE_VOICE_NOTE_MAX_MS, retryVoiceTranscode, transcribeVoiceNote } from '../services/note-media';
 import { notifyReached, notifyReply } from '../services/notifications';
 import { applyProgress, bookProgress, readUpTo, tFor } from '../services/progress';
 import { deviceOf, recordHistory } from '../services/history';
@@ -58,7 +58,7 @@ function claimMedia(ctx: AppContext, bookId: string, userId: string, commentId: 
   if (!privateNote) return;
   for (const m of mediaForComment(ctx.db, commentId)) {
     if (m.kind !== 'voice') continue;
-    if ((m.duration_ms ?? 0) > 122_000) throw badRequest('A private voice note can be up to two minutes long.');
+    if ((m.duration_ms ?? 0) > PRIVATE_VOICE_NOTE_MAX_MS) throw badRequest('A private voice note can be up to two minutes long.');
     if (m.transcript_status === 'queued') setMediaTranscript(ctx.db, m.id, null, 'none');
   }
 }

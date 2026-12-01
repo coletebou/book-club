@@ -8933,7 +8933,18 @@ reply to a post, the list, the live event), as two additive fields: `transcodeEr
 once it is fine) and `transcodeRetriesLeft`. Everyone else the note is open to gets the entry as before,
 so a friend learns nothing new, and a client that predates the fields ignores them (the shared schema
 marks both optional). The web client shows the writer one plain sentence under the player ("This recording
-could not be read, so it plays as you recorded it and has no transcript.") and a Try again button.
+could not be read, so it is kept as you recorded it and may not have a transcript.", in a live region so a
+screen reader hears it change) and a Try again button. The sentence does not promise playback or a
+transcript: a recording no decoder could open may not play in every browser, and a private note that is
+shared later still gets a transcript attempt from the original.
+
+A recording served as recorded is served under a real audio type. Its blob used to be stored as `audio/*`,
+a wildcard that is not a media type, so a strict browser (Safari on a phone is the likely one) could refuse
+to play the very file the fallback exists for. The upload now stores the original under the type its first
+bytes say (`audioMimeFromHead`, the same signatures as the upload's audio check: MP3, MP4, Ogg, FLAC, WAV,
+WebM), and the file route reads the type off the bytes when a blob still carries a wildcard (every
+recording stored before this change), falling back to `application/octet-stream` only for a file that says
+nothing, which the upload's own check rules out for a voice note.
 
 `POST /api/notes-media/:mediaId/retry` runs the transcode again on the stored original, with no new
 recording, and answers with the note as it now stands. Only the writer may call it (anyone else, an
@@ -8943,13 +8954,17 @@ upload did (D142), and a try is counted before the work starts. A recording gets
 (`LIMITS.voiceTranscodeRetries`). A retry that fails again keeps the note as it was and updates the
 class. A retry that works stores the web-safe copy, clears the class, and, when the note is shared
 and a recogniser is configured, queues the transcript that D143 would have queued, republishing the note
-to the club when it is done. A private note's transcript still waits until its writer shares it (D347).
+to the club when it is done. A shared note whose transcript had failed on the original (an attempt made
+before the heal) is queued again, since the original was what failed. A private note's transcript still
+waits until its writer shares it (D347), and a private note is held to its cap on a heal: a recording
+whose length was unknown when the note was posted skipped the check at attach time, so a heal that finds
+it longer than two minutes is refused like any other failed try (class `other`).
 
 **Rejected.** *Showing the tool's last error line*: it is the useful line to an operator and the wrong one
 for a member (it can name paths and temporary files); the server log keeps it. *Showing the failure to
 everyone the note is open to*: a friend cannot act on it, and the writer's recording is theirs to explain.
 *Retrying by itself in the background*: a failure that is the file's own would be retried for nothing, and
-a member who sees "Try again" can tell whether it helped. *Unlimited tries*: each runs ffmpeg for up to the
+a member who sees "Try again" can tell whether it helped. *A cap on tries per writer across recordings*: each recording is already bounded (three tries, one at a time), the web client fires one retry per click, and the upload route allows the same fan-out with no limiter; a per-writer cap would be a second counter to keep for a case that is no worse than the upload itself. *Unlimited tries*: each runs ffmpeg for up to the
 D141 limit, and a deterministic failure never improves. *Re-recording as the only remedy*: the recording
 may be a minute of someone's voice that cannot be made again. *A background job and polling (D142)*:
 the writer is looking at the button, and the clip is short.
