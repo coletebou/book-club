@@ -900,7 +900,7 @@ describe('Cal voice wait cue (D355)', () => {
         if (ms === 25) act(() => say(ws, { type: 'clipStart', seq: 1 }));
         if (ms === 50) act(() => say(ws, { type: 'speakingEnd' }));
         if (ms === 75) act(() => say(ws, { type: 'turnDone', outcome: 'answered' }));
-        if (ms < 100) expect(cue.pause).not.toHaveBeenCalled();
+        if (ms < 125) expect(cue.pause).not.toHaveBeenCalled();
       }
       expect(levels.slice(0, -1)).toEqual([...levels.slice(0, -1)].sort((a, b) => b - a));
       expect(cue.pause).toHaveBeenCalledTimes(1);

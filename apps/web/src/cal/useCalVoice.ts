@@ -195,7 +195,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     let step = 1;
     cue.fade = setInterval(() => {
       step += 1;
-      if (step >= steps) silenceCue(cue);
+      if (step > steps) silenceCue(cue);
       else el.volume = level(step);
     }, CUE_FADE_STEP_MS);
   }, [silenceCue]);
