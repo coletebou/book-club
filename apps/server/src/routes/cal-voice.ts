@@ -104,8 +104,10 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
     let handsFreeTimer: ReturnType<typeof setTimeout> | undefined;
     /** Aborted when the socket closes: what is being spoken stops, and a turn still being written carries on to its saved answer (D363). */
     const listenerGone = new AbortController();
-    /** Lets go of the deadline of a turn that outlived its socket, once the turn is over. */
-    let afterRunningTurn: (() => void) | undefined;
+    /** When the running turn began: a turn that outlives its socket is held to the text chat's deadline from here, as a typed question is. */
+    let abortStartedAt = 0;
+    /** What calls off a turn that outlived its socket. Held here, so that a listener on one cannot be collected before it fires. */
+    const departedDeadlines = new Set<AbortSignal>();
     const stopAtLimit = () => {
       turn = null;
       abort?.abort();
@@ -208,12 +210,15 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
       const controller = new AbortController();
       const releaseReply = replies.track(conversationId, controller.signal);
       abort = controller;
+      abortStartedAt = Date.now();
       const sendTurn = (data: unknown) => {
         if (!controller.signal.aborted) send(data, config);
       };
       // D360: how this turn ends is counted, whichever way it does.
       const recorder = voiceTurnRecorder(ctx, { stt, tts, signal: controller.signal, listenerGone: listenerGone.signal });
-      void runVoiceTurn({
+      // Tracked by the server's agents, as the text chat's answer is (D204): a stopping server waits for the turn to unwind
+      // before it closes the database, and a client that left cannot make it outlast that.
+      const turnDone = runVoiceTurn({
         ctx,
         config,
         stt: recorder.stt,
@@ -250,13 +255,15 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
       }).catch((err: unknown) => {
         recorder.settle({ error: err });
         if (controller.signal.aborted) return;
+        // A client that left during the one synthesis call of a whole-reply turn: the answer is saved, and nothing failed.
+        if (listenerGone.signal.aborted && err instanceof Error && err.name === 'AbortError') return;
         ctx.log.error({ err, conversationId, ...(err instanceof VoiceProviderError ? { stage: err.stage, provider: err.provider, failure: err.failure, status: err.status, timedOut: err.timedOut } : {}) }, 'cal voice turn failed');
         send({ type: 'error', message: voiceFailureMessage(err) ?? 'Cal had trouble with that. Try again.', ...(err instanceof VoiceProviderError && err.replyId ? { replyId: err.replyId } : {}) });
       }).finally(() => {
         releaseReply();
-        afterRunningTurn?.();
         if (abort === controller) abort = null;
       });
+      ctx.agents.run('cal voice turn', () => turnDone);
     };
 
     socket.on('message', (data: Buffer, isBinary: boolean) => {
@@ -294,20 +301,24 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
     });
     const dispose = () => {
       clearTimeout(handsFreeTimer);
+      // A failed socket says so twice (an error, then a close): the second call has nothing to add.
+      if (listenerGone.signal.aborted) return;
       listenerGone.abort();
       // A client that went away leaves its question to be answered (a typed question's is, D183): the answer is written and saved
       // within the text chat's deadline, and the server's shutdown, and nothing is spoken. A turn already called off stays so.
       const running = abort;
       if (!running || running.signal.aborted) return;
-      const deadline = setTimeout(() => running.abort(), CAL_TEXT_TURN_DEADLINE_MS);
-      deadline.unref();
-      const shutdown = () => running.abort();
-      ctx.agents.shutdown.addEventListener('abort', shutdown, { once: true });
-      afterRunningTurn = () => {
-        clearTimeout(deadline);
-        ctx.agents.shutdown.removeEventListener('abort', shutdown);
-      };
-      running.signal.addEventListener('abort', afterRunningTurn, { once: true });
+      // The text chat's own signal (cal/in-chat.ts): its deadline counted from the turn's start, and the server's shutdown. One signal,
+      // so nothing is left to clear when the turn ends, and a shutdown already under way is seen at once.
+      const left = AbortSignal.any([AbortSignal.timeout(Math.max(0, CAL_TEXT_TURN_DEADLINE_MS - (Date.now() - abortStartedAt))), ctx.agents.shutdown]);
+      if (left.aborted) running.abort();
+      else {
+        departedDeadlines.add(left);
+        left.addEventListener('abort', () => {
+          departedDeadlines.delete(left);
+          running.abort();
+        }, { once: true });
+      }
     };
     socket.on('close', dispose);
     socket.on('error', dispose);
