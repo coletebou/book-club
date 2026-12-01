@@ -1,10 +1,4 @@
-const SAMPLE_MS = 50;
-const CALIBRATION_MS = 300;
-const MIN_SPEECH_LEVEL = 0.02;
-const MIN_SPEECH_MS = 150;
-const END_SILENCE_MS = 1000;
-const IDLE_MS = 12_000;
-const MAX_TURN_MS = 25_000;
+import { CALIBRATION_MS, END_SILENCE_MS, IDLE_MS, MAX_TURN_MS, MIN_SPEECH_LEVEL, MIN_SPEECH_MS, SAMPLE_MS } from './speech-end-config';
 
 /** D273: decide the turn locally. Silences and room audio between turns stay on the device. */
 export function watchSpeechEnd(stream: MediaStream, finish: (heard: boolean) => void): () => void {
