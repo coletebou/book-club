@@ -101,8 +101,14 @@ async function replyPlaying(stage: 'waiting' | 'playing' = 'playing', setup: Set
     createAnalyser = () => ({ fftSize: 0, stream: undefined as object | undefined, getFloatTimeDomainData(samples: Float32Array) { samples.fill(this.stream && levels.has(this.stream) ? levels.get(this.stream)! : mic.level); } });
   });
   const stopTrack = vi.fn();
-  const track = { stop: stopTrack, readyState: 'live', muted: false };
-  const getUserMedia = vi.fn().mockResolvedValue({ getTracks: () => [track], getAudioTracks: () => [{ readyState: 'live' }] });
+  // Every request gets a microphone of its own, as a browser gives one, so a test can tell which one was let go of.
+  // `track` is the first one's; `stopTrack` counts the stops of all of them.
+  const tracks: { stop: ReturnType<typeof vi.fn>; readyState: string; muted: boolean }[] = [];
+  const getUserMedia = vi.fn(async (): Promise<object> => {
+    const own = { stop: vi.fn(() => { stopTrack(); }), readyState: 'live', muted: false };
+    tracks.push(own);
+    return { getTracks: () => [own], getAudioTracks: () => [{ readyState: 'live' }] };
+  });
   Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia }, configurable: true });
   const hook = renderHook(() => useCalVoice('club', 'conversation'));
   await act(async () => { await hook.result.current.start(undefined, 'hands-free'); });
@@ -116,7 +122,7 @@ async function replyPlaying(stage: 'waiting' | 'playing' = 'playing', setup: Set
   await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
   expect(sent(ws)).toEqual(['start', 'audio', 'end']);
   act(() => say(ws, { type: 'transcript', text: 'Who wrote the letter' }));
-  const base = { ...hook, ws, mic, levels, contexts, track, recorders, stopTrack, getUserMedia };
+  const base = { ...hook, ws, mic, levels, contexts, track: tracks[0]!, tracks, recorders, stopTrack, getUserMedia };
   if (stage === 'waiting') return { ...base, player: null };
   setup.atReply?.({ mic, levels });
   act(() => {
@@ -321,12 +327,15 @@ describe('speaking over Cal in hands-free mode (D361)', () => {
   });
 
   it('does not reuse a microphone whose track has gone muted (a call or Siri took it), and asks for a new one', async () => {
-    const { ws, track, getUserMedia, player } = await replyPlaying();
+    const { ws, track, tracks, getUserMedia, player } = await replyPlaying();
     track.muted = true;
     act(() => say(ws, { type: 'turnDone', outcome: 'answered' }));
     await act(async () => { player!.onended?.(); });
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     expect(getUserMedia).toHaveBeenCalledTimes(2);
+    // The muted capture is not left open behind the new one: it unmutes when the call ends and would hold the microphone on.
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(tracks[1]!.stop).not.toHaveBeenCalled();
   });
 
   it('does not listen over Cal in push-to-talk, which holds the microphone only while it records', async () => {

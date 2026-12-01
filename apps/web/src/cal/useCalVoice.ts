@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CAL_HANDS_FREE_MAX_MS, CAL_HANDS_FREE_MAX_TURNS } from '@bookclub/shared';
 import { pickVoiceMimeType, stopCaptureOnCarPlay, stopCaptureWhenHidden, supportsVoiceRecording } from '../lib/media-capture';
-import { isIos } from '../components/InstallHint';
+import { isIos } from '../lib/ios';
 import { isNativeApp, listeningCaptureAllowed, useListeningCaptureAllowed } from '../player/native-bridge';
 import { usePauseAudiobookWhile } from '../player/pauseWhile';
 import { oneMomentBlob } from './oneMoment';
@@ -437,6 +437,11 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
       // that has gone muted or ended (a call, Siri, a route change) records silence, and a new request recovers from it.
       const kept = streamRef.current;
       if (kept && kept.getTracks().some((track) => track.readyState !== 'ended' && !track.muted)) return kept;
+      // A muted track is not an ended one: it unmutes when the call ends, so the stream being replaced is stopped, not dropped.
+      if (kept) {
+        kept.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+      }
       const audio = continuous ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true } : true;
       const stream = await navigator.mediaDevices.getUserMedia({ audio });
       if (!current() || !withinTime()) {
