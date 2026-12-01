@@ -9095,3 +9095,84 @@ nothing is back-filled, since the reason was never recorded. The mobile shell sh
 gets the notice with the web client. A transcript that fails after a good transcode (`transcriptStatus:
 'failed'`) is a different failure and is not covered here.
 Tests: `note-transcode-retry.test.ts` (server) and `NoteMediaView.test.tsx` (web).
+
+## D360. How each Cal voice turn ended is counted in the database: outcome, failure stage and class, and provider, never a person, a club or a word
+
+**Decision.** Every Cal voice turn, dictation and spoken car answer leaves one row in `cal_voice_outcomes` (migration 041)
+when its request ends, so an error rate can be read after a deploy has replaced the server log. Before this, a failed speech
+call left only a log line, and `cal_cost_log` (D168) holds the calls that succeeded and has no failure column, so nobody could
+say how often voice failed.
+
+- **What a row holds.** When (`at`, rounded down to the hour), the surface (`turn`: the voice socket; `dictation`, D233;
+  `car`: the spoken answer over HTTP), the outcome, and the providers the request ran on (`stt_provider`, `tts_provider`,
+  null where it used none). The outcome is `answered`, `silent` (nothing recorded, or nothing said), `stopped` (the spoken
+  "stop" of hands-free mode, D273), `interrupted` or `failed`. A failed row also holds the stage that failed (`stt`, `tts`,
+  or `other` for the model, access, the database and the app's own limits) and a class from a closed list: `timeout`,
+  `unreachable`, `refused` (401, 402 or 403: a key, a quota or the monthly budget), `rate_limited`, `upstream_5xx`,
+  `rejected` (another 4xx), `unclear` and `too_long` (a provider's verdict on the recording) and `unknown`. An answered turn
+  also holds what cut its spoken reply short (`spoken_cut`, D357) and every row how long it took (`duration_ms`).
+- **What it never holds.** No member, no club, no conversation, message, recording or transcript, and no text a provider sent
+  back (the class is read from a status or a name and the message is dropped). `cal_cost_log` keeps the member's id because a
+  monthly spend is a per-account fact; an error rate is not, so this table has no user column at all, and no club column
+  either: nothing reads one, and a club of two or three with a minute on the clock would say who talked to Cal. The time is to
+  the hour, so a row cannot be matched to a member's own cost-log row (which has the minute) while the account exists. The
+  table references no other, so it is outside account deletion and account merging, and removing a club has nothing personal
+  to remove from it. It is the same table for every club of the instance; a per-club rate would be a new column and a new
+  decision. Rows go after 90 days: a write prunes at most once an hour, as `purgeExpiredSessions` and the speech cache already
+  do on their own clocks, so there is no new timer. The report's 7 and 30 day windows count by the stored hour, so a window
+  can miss up to an hour at its far edge.
+- **Where it is recorded.** At the request, not in the providers. `voiceRecorder` (`cal/voice/outcomes.ts`) hands a request
+  a copy of its speech providers that passes every call, option and answer through and only notes the stage of the first
+  call that failed on its own; the route settles it when the request ends. The voice socket settles from the turn's `.then`
+  and `.catch` (`voiceTurnRecorder`). Dictation and the spoken car answer settle at their route's single exit (`run`), so every
+  request that got past sign-in, access and consent counts, wherever it ends: a model failure, no passages, the monthly budget,
+  the rate limit, a recording that would not decode, a transcription or synthesis that failed, a timeout, and an answer that
+  still ends in an error status after the audio was made. The speech providers, the pipeline and `transcribeAndLog` are
+  unchanged, so a retry or a second provider inside the providers (D358) is seen as what it is for the request: one call that
+  finally answered or finally failed.
+- **Who is blamed.** A stage is noted only for a call that failed on its own. A call that was cancelled (an `AbortError`, or its
+  signal aborted by the turn or by `StreamedSpeech` cutting a clip off because the model failed) is not a provider's failure, and
+  neither is the app's own refusal (an `HttpError`, which the `beforeAttempt` of D358 throws when consent is withdrawn before a
+  retry), so a model that fails while a clip is in flight is stage `other` with the model's class and not a text-to-speech failure.
+  Only a failure that does not name a provider is `other`; a speech provider that ends with no sound is `tts`.
+  `classifyVoiceError` reads a provider error's own `failure`, `timedOut` and `status` when it has them (D358's
+  `VoiceProviderError`, read by shape, not imported), and for a plain `Error` the status on it or in its message
+  ("... failed: 503"), a `TimeoutError` name, or `fetch`'s own broken-connection error. The app's own errors are read by their
+  status, with their own 5xx left `unknown` rather than blamed on an upstream.
+- **What is `interrupted`.** Called off before the listener heard it out, and not the provider's fault: a barge-in, a new recording,
+  the connection closing, the client leaving an HTTP request, and a turn that returned an answer after any of these (its
+  `spoken_cut` is dropped). The member's access going while the request was under way (the app's own 401, 403 or 404: consent
+  withdrawn, the session or the membership gone) is `interrupted` too, as the voice socket already treats it, not `stopped`
+  (that is the member's spoken word) and not `failed` (it says nothing about the speech path, and `refused` would send an
+  operator to a provider's key). The server's own deadline for a spoken car answer (30 s for the whole answer) is `failed`,
+  stage `other`, class `timeout`: the deadline covers the model and the speech together, so no one provider is blamed, and it
+  is not the client leaving.
+- **Where it is read.** The Cal backend page shows the last 7 and 30 days (`POST /api/admin/cal-backend/voice-outcomes`,
+  instance admin only, `no-store`): the count of each outcome, the share that failed, the cuts, and each failure by
+  surface, stage, class and provider. docs/DEPLOY.md gives the same as two SQL queries for any window, and a test
+  runs those queries as written.
+- **Not recorded.** What is refused on the voice socket before a turn starts (the rate limit, the monthly budget, a reply
+  already pending), because the socket answers each in one line and stays open, and they would swamp the failures a reader
+  is looking for; a socket that closes before a turn; text chat; the Siri text answer (`delivery: 'siri'`), which has no
+  speech; a request refused before the provider is known (not signed in, not a member, no consent, the feature off, a
+  malformed request); and a server that restarts mid-request. Dictation and the car answer do record their own limit and
+  budget refusals, stage `other`, because an HTTP request that is refused is the member's whole attempt.
+
+**Rejected.** *A `failed`/`error` column on `cal_cost_log`*: a cost row is one provider call, and a request that never
+reached a provider (a model failure, a refused access) has none, so the table could not count requests, and it carries the
+member. *Counting in memory or in the log*: both die with the deploy, which is the gap. *Keeping the provider's message
+or a stack for diagnosis*: it can quote the recording's words back or a key's tail, and the server log already has it for
+the operator who is looking. *A timer to prune*: one more thing to start and stop for a table written a few times a minute.
+*Recording inside each provider*: they carry the retry and the second provider (D358), and a request's outcome (a barge-in, a
+spoken stop, a silent recording, the deadline) is not a provider's to know. *Recording the car and dictation outcome at
+the provider call*: it missed every failure before or after the call (the model, the budget, a recording that would not decode), so
+the failure share was the share of one leg. *Keeping the club*: nothing reads it, and with the time to the minute it could pick out a
+member of a small club. *Pruning on every read as well*: nothing reads rows older than 30 days, an idle server writes nothing and
+holds only rows with no club, member or minute, so a row waiting for the next write to be pruned exposes no one.
+
+**Consequences.** The counts start at the deploy that carries migration 041; there is nothing to back-fill, since the
+reasons were never recorded. A request's `stt_provider` and `tts_provider` are the providers configured at that moment, so a
+request that D358's second provider answered shows the first; the report's failure rows blame the stage's configured
+provider, which is the one that was asked. Reading which provider served the call from the `servedBy` and `onProvider` D358 provides is one
+added field here. Tests: `cal-voice-outcomes.test.ts` and `car-cal-outcomes.test.ts` (server, the retry paths against D358's own
+`ResilientSttProvider`), `CalBackendPage.test.tsx` (web).

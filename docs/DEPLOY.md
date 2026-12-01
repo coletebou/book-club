@@ -455,6 +455,36 @@ month total reaches it (D168). Every club's Cal spend together has a cap of its 
 on, so a deploy runs at that default unless its compose file is overridden. Measured
 embedding/vector-search and voice-provider latency numbers: docs/DECISIONS.md D161 and D167.
 
+### How voice turns ended, and how often they fail
+
+`cal_cost_log` holds what each speech call cost and only the calls that succeeded, and the server log is
+replaced by each deploy, so neither can give an error rate. Every Cal voice turn, dictation and spoken car answer
+also leaves one row in `cal_voice_outcomes` (D360): when (to the hour), the outcome (`answered`, `silent`, `stopped`,
+`interrupted`, `failed`), for a failure its stage (`stt`, `tts`, `other`) and class (`timeout`, `unreachable`, `refused`,
+`rate_limited`, `upstream_5xx`, `rejected`, `unclear`, `too_long`, `unknown`), the speech providers, what cut a spoken
+reply short and how long it took. It holds no member, no club, no conversation and nothing that was said, and it is
+removed after 90 days (pruned by the next write after the hour is up). The car answer and dictation are counted wherever
+the request ends, including a model failure, the monthly budget and a recording that would not decode; the voice socket
+is counted from the start of a turn, so what it refuses before one (the rate limit, the monthly budget, a reply already
+pending), the Siri text answer and a request refused before sign-in, consent or access are not.
+
+The instance admin reads the last 7 and 30 days on the Cal backend page (Settings, "Cal backend", "Voice
+turns"). The same from the database (`sqlite3 "$DATA_DIR/bookclub.db"`), for any window:
+
+```sql
+-- How the last 7 days ended, and the share that failed.
+SELECT outcome, COUNT(*) AS turns,
+       ROUND(100.0 * COUNT(*) / (SELECT COUNT(*) FROM cal_voice_outcomes WHERE at >= (strftime('%s','now') - 7*86400) * 1000), 1) AS pct
+  FROM cal_voice_outcomes WHERE at >= (strftime('%s','now') - 7*86400) * 1000
+ GROUP BY outcome ORDER BY turns DESC, outcome;
+
+-- What failed, where, and with which provider (the failing stage's provider).
+SELECT surface, error_stage, error_class,
+       CASE error_stage WHEN 'stt' THEN stt_provider WHEN 'tts' THEN tts_provider END AS provider, COUNT(*) AS n
+  FROM cal_voice_outcomes WHERE outcome = 'failed' AND at >= (strftime('%s','now') - 30*86400) * 1000
+ GROUP BY 1, 2, 3, 4 ORDER BY n DESC, 1, 2, 3, 4;
+```
+
 ## Agents in chat: an agent of another service, @-mentioned
 
 An agent you run elsewhere (Lux is the first) can take part in a club's chat (D205): a member

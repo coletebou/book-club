@@ -7,6 +7,7 @@ import { requireCalConsent, requireClubCalConsent } from '../cal/consent';
 import { calBudgetSpent } from '../cal/store';
 import { sttProviderFor } from '../cal/voice';
 import { decodeDictationAudio } from '../cal/voice/dictation-audio';
+import { voiceRecorder } from '../cal/voice/outcomes';
 import { transcribeAndLog, voiceRateLimiterFor } from '../cal/voice/transcription';
 import { type AppContext } from '../context';
 import { HttpError, badRequest, notFound, parse, tooMany } from '../lib/errors';
@@ -57,49 +58,57 @@ export function dictationRoutes(app: FastifyInstance, ctx: AppContext): void {
     const stt = sttProviderFor(config);
     if (!stt) throw notFound('Dictation is unavailable on this server.');
     requireCalConsent(ctx, user.id, config);
-    if (!ffmpegAvailable()) throw new HttpError(503, 'unavailable', 'Dictation is unavailable on this server.');
-    if (!limiter.attempt(user.id)) throw tooMany('Too many voice requests. Try again in a minute.');
-    requireBudget(ctx, clubId);
-
     const disconnected = new AbortController();
     reply.raw.once('close', () => {
       if (!reply.raw.writableFinished) disconnected.abort();
     });
-    const recording = await readRecording(request).catch((err: unknown) => {
-      if (request.raw.destroyed && !request.raw.complete) return null;
-      throw err;
-    });
-    if (!recording || disconnected.signal.aborted) return reply;
-    const decoded = await decodeDictationAudio(recording.audio, recording.mimeType, disconnected.signal).catch((err: unknown) => {
-      if (disconnected.signal.aborted) return null;
-      if (err instanceof HttpError && err.code === 'decoder_busy') void reply.header('Retry-After', '5');
-      throw err;
-    });
-    if (!decoded || disconnected.signal.aborted) return reply;
-    requireClubCalConsent(ctx, clubId, user.id, config);
-    requireBudget(ctx, clubId);
+    // D360: a dictation is counted once, wherever its request ends: a refusal, a recording that would not decode, a failed transcription, the client leaving.
+    let silent = false;
+    const counted = voiceRecorder(ctx, { surface: 'dictation', sttProvider: stt.name, endedBy: () => (disconnected.signal.aborted ? 'left' : undefined) });
+    return counted.run(async () => {
+      if (!ffmpegAvailable()) throw new HttpError(503, 'unavailable', 'Dictation is unavailable on this server.');
+      if (!limiter.attempt(user.id)) throw tooMany('Too many voice requests. Try again in a minute.');
+      requireBudget(ctx, clubId);
 
-    try {
-      const text = await transcribeAndLog(ctx, { clubId, userId: user.id }, stt, decoded.audio, 'audio/wav', {
-        durationSeconds: decoded.durationSeconds,
-        // No signal of the route's own: a clip already sent to the provider may incur a charge after the client leaves, so the
-        // call settles under the providers' deadlines (CAL_STT_TIMEOUT_SECONDS for each, D358) and a successful result is still
-        // logged. A timer here would cut that short, and a provider reads a signal that aborts as the listener leaving, so it
-        // would also stop the retry and the second provider from being asked.
-        // A retry, or the second provider, is a new request to a recipient: not for a clip whose answer the client has left (the first request
-        // may settle, so its charge is logged, but nothing new is sent), and not once consent is withdrawn.
-        beforeAttempt: () => {
-          disconnected.signal.throwIfAborted();
-          requireClubCalConsent(ctx, clubId, user.id, config);
-        },
+      const recording = await readRecording(request).catch((err: unknown) => {
+        if (request.raw.destroyed && !request.raw.complete) return null;
+        throw err;
       });
-      return disconnected.signal.aborted ? reply : { text: text.trim() };
-    } catch (error) {
-      if (disconnected.signal.aborted) return reply;
-      // A member who left or withdrew consent while a retry waited is told so, not that the provider failed.
-      if (error instanceof HttpError) throw error;
-      request.log.warn({ provider: stt.name }, 'dictation transcription failed');
-      throw new HttpError(502, 'transcription_failed', 'Could not transcribe that recording. Try again.');
-    }
+      if (!recording || disconnected.signal.aborted) return reply;
+      const decoded = await decodeDictationAudio(recording.audio, recording.mimeType, disconnected.signal).catch((err: unknown) => {
+        if (disconnected.signal.aborted) return null;
+        if (err instanceof HttpError && err.code === 'decoder_busy') void reply.header('Retry-After', '5');
+        throw err;
+      });
+      if (!decoded || disconnected.signal.aborted) return reply;
+      requireClubCalConsent(ctx, clubId, user.id, config);
+      requireBudget(ctx, clubId);
+
+      try {
+        const text = await transcribeAndLog(ctx, { clubId, userId: user.id }, counted.watchStt(stt), decoded.audio, 'audio/wav', {
+          durationSeconds: decoded.durationSeconds,
+          // No signal of the route's own: a clip already sent to the provider may incur a charge after the client leaves, so the
+          // call settles under the providers' deadlines (CAL_STT_TIMEOUT_SECONDS for each, D358) and a successful result is still
+          // logged. A timer here would cut that short, and a provider reads a signal that aborts as the listener leaving, so it
+          // would also stop the retry and the second provider from being asked.
+          // A retry, or the second provider, is a new request to a recipient: not for a clip whose answer the client has left (the first request
+          // may settle, so its charge is logged, but nothing new is sent), and not once consent is withdrawn.
+          beforeAttempt: () => {
+            disconnected.signal.throwIfAborted();
+            requireClubCalConsent(ctx, clubId, user.id, config);
+          },
+        });
+        silent = text.trim() === '';
+        return disconnected.signal.aborted ? reply : { text: text.trim() };
+      } catch (error) {
+        if (disconnected.signal.aborted) return reply;
+        // A member who left or withdrew consent while a retry waited is told so, not that the provider failed.
+        if (error instanceof HttpError) throw error;
+        // The count is of what the provider did, not of the 502 the member is told.
+        counted.settle({ error });
+        request.log.warn({ provider: stt.name }, 'dictation transcription failed');
+        throw new HttpError(502, 'transcription_failed', 'Could not transcribe that recording. Try again.');
+      }
+    }, () => (silent ? 'silent' : 'answered'));
   });
 }
