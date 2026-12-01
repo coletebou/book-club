@@ -83,13 +83,22 @@ export function dictationRoutes(app: FastifyInstance, ctx: AppContext): void {
     try {
       const text = await transcribeAndLog(ctx, { clubId, userId: user.id }, recordedDictation(ctx, clubId, stt), decoded.audio, 'audio/wav', {
         durationSeconds: decoded.durationSeconds,
-        // A clip already sent to the provider may incur a charge after the client leaves.
-        // Let the call settle under its deadline so a successful result is still logged.
-        signal: AbortSignal.timeout(20_000),
+        // No signal of the route's own: a clip already sent to the provider may incur a charge after the client leaves, so the
+        // call settles under the providers' deadlines (CAL_STT_TIMEOUT_SECONDS for each, D358) and a successful result is still
+        // logged. A timer here would cut that short, and a provider reads a signal that aborts as the listener leaving, so it
+        // would also stop the retry and the second provider from being asked.
+        // A retry, or the second provider, is a new request to a recipient: not for a clip whose answer the client has left (the first request
+        // may settle, so its charge is logged, but nothing new is sent), and not once consent is withdrawn.
+        beforeAttempt: () => {
+          disconnected.signal.throwIfAborted();
+          requireClubCalConsent(ctx, clubId, user.id, config);
+        },
       });
       return disconnected.signal.aborted ? reply : { text: text.trim() };
-    } catch {
+    } catch (error) {
       if (disconnected.signal.aborted) return reply;
+      // A member who left or withdrew consent while a retry waited is told so, not that the provider failed.
+      if (error instanceof HttpError) throw error;
       request.log.warn({ provider: stt.name }, 'dictation transcription failed');
       throw new HttpError(502, 'transcription_failed', 'Could not transcribe that recording. Try again.');
     }

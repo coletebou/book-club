@@ -300,6 +300,10 @@ BOOKCLUB_OPENAI_API_KEY=sk-...                # for CAL_EMBEDDING_PROVIDER=opena
 # BOOKCLUB_GOOGLE_API_KEY=...                 # for CAL_EMBEDDING_PROVIDER=gemini
 # BOOKCLUB_CAL_STT_PROVIDER=elevenlabs        # elevenlabs | openai | fake (default elevenlabs; D167)
 # BOOKCLUB_CAL_TTS_PROVIDER=elevenlabs        # elevenlabs | openai | fake (default elevenlabs; D167)
+# BOOKCLUB_CAL_STT_FALLBACK_PROVIDER=none     # none | elevenlabs | openai: a second provider for when the first is down (D358). It needs its own key, and it also receives members' recordings, so the privacy policy names it and members are asked for consent again
+# BOOKCLUB_CAL_TTS_FALLBACK_PROVIDER=none     # none | elevenlabs | openai: the same for Cal's spoken answers; never used for a narrator's voice
+# BOOKCLUB_CAL_STT_TIMEOUT_SECONDS=20         # how long speech to text has to answer one recording, a retry included, per provider: at most this long with one provider and twice with a second (D358). At least 1
+# BOOKCLUB_CAL_TTS_TIMEOUT_SECONDS=10         # how long text to speech has to send the first audio of a sentence (one clock from the request, a retry included), per provider, and then each piece after it (D358). At least 1
 BOOKCLUB_ELEVENLABS_API_KEY=...               # for CAL_STT_PROVIDER/CAL_TTS_PROVIDER=elevenlabs (the default)
 # BOOKCLUB_ELEVENLABS_VOICE_ID=JBFqnCBsd6RMkjVDRZzb  # default "George"; any ElevenLabs voice id from your account's /v1/voices
 # BOOKCLUB_CAL_NARRATOR_VOICES=true         # answer an audiobook's listeners in its narrator's voice, where it has one (D223)
@@ -446,8 +450,10 @@ more to configure.
 
 Every embedding batch, chat turn and voice call is logged to `cal_cost_log` with its provider's
 published price; `CAL_MONTHLY_SPEND_CAP_USD` blocks new Cal turns for a club once its calendar-
-month total reaches it (D168). Measured embedding/vector-search and voice-provider latency
-numbers: docs/DECISIONS.md D161 and D167.
+month total reaches it (D168). Every club's Cal spend together has a cap of its own,
+`CAL_INSTANCE_MONTHLY_SPEND_CAP_USD` (default 100, D176); `deploy/compose.yaml` does not pass it
+on, so a deploy runs at that default unless its compose file is overridden. Measured
+embedding/vector-search and voice-provider latency numbers: docs/DECISIONS.md D161 and D167.
 
 ### How voice turns ended, and how often they fail
 

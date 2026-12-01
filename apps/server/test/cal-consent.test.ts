@@ -8,6 +8,7 @@ import { buildApp } from '../src/app';
 import { DeterministicFakeChatModel } from '../src/cal/fake-model';
 import { FakeEmbeddingsProvider } from '../src/cal/embeddings/fake';
 import { queueIndexEdition } from '../src/cal/indexer';
+import { calConsentFor, calDisclosure, upgradeCalConsent } from '../src/cal/consent';
 import { saveCalConsent } from '../src/cal/store';
 import { FakeSttProvider } from '../src/cal/voice/fake';
 import { mergeAccounts } from '../src/services/account-merge';
@@ -88,6 +89,37 @@ describe('account consent for Cal', () => {
       expect(migratedStored?.version).not.toBe(grants[1][1]);
       expect(await consentOnBoot('https://gateway.example.invalid/proxy')).toEqual([migratedEnv, migratedStored]);
       expect(await consentOnBoot('https://other.example.invalid/proxy')).toMatchObject([reallow, reallow]);
+    } finally {
+      await closeApp(fixture);
+    }
+  });
+
+  it('does not carry a v2 grant over to a disclosure that names a second speech provider the grant never covered', async () => {
+    const env = { ANTHROPIC_API_KEY: 'test-only', CAL_EMBEDDING_PROVIDER: 'openai', OPENAI_API_KEY: 'sk-test', ELEVENLABS_API_KEY: 'el-test', CAL_STT_PROVIDER: 'elevenlabs', CAL_TTS_PROVIDER: 'fake' };
+    const fixture = await makeTestApp(env);
+    try {
+      const { owner } = await setupOwner(fixture);
+      const { user } = await owner.json<{ user: { id: string } }>(owner.get('/api/session'), 200);
+      const config = fixture.ctx.config;
+      // OpenAI already receives book text for embeddings, so naming it as the speech backup leaves the list of recipients unchanged.
+      const grantTo = (c: typeof config) => createHash('sha256').update(JSON.stringify([
+        2, calDisclosure(c).providers, c.CAL_MODEL, c.ANTHROPIC_BASE_URL, c.CAL_SOL_BASE_URL,
+        c.CAL_EMBEDDING_PROVIDER, c.CAL_STT_PROVIDER, c.CAL_TTS_PROVIDER, c.CAL_WEB_SEARCH,
+      ])).digest('hex');
+      const named = { ...config, CAL_STT_FALLBACK_PROVIDER: 'openai' as const };
+      expect(calDisclosure(named).providers).toEqual(calDisclosure(config).providers);
+      const version = () => fixture.ctx.db.get<{ ai_consent_version: string | null }>('SELECT ai_consent_version FROM cal_settings WHERE user_id = ?', [user.id])?.ai_consent_version;
+
+      // Control: the same grant is carried over while no second provider is named.
+      saveCalConsent(fixture.ctx.db, user.id, grantTo(config));
+      upgradeCalConsent({ ...fixture.ctx, config });
+      expect(version()).toBe(calDisclosure(config).version);
+
+      // A grant made before a second provider was named does not cover it.
+      saveCalConsent(fixture.ctx.db, user.id, grantTo(config));
+      upgradeCalConsent({ ...fixture.ctx, config: named });
+      expect(version()).toBe(grantTo(config));
+      expect(calConsentFor({ ...fixture.ctx, config: named }, user.id).allowed).toBe(false);
     } finally {
       await closeApp(fixture);
     }

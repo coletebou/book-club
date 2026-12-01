@@ -1,6 +1,6 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { CarCalReplySchema, type AudioLocator, type ClubDetail, type EditionTimeline, type TranscriptWord, locatorToM, tToLocator } from '@bookclub/shared';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { DeterministicFakeChatModel } from '../src/cal/fake-model';
 import { insertChunks, logCost } from '../src/cal/store';
@@ -9,6 +9,44 @@ import { editionFiles } from '../src/repos/books';
 import { saveTranscript } from '../src/repos/readalong';
 import * as aligner from '../src/services/aligner';
 import { type Client, type TestApp, ALICE_TINY_AUDIO, allowCal, audioTracks, bookDetail, closeApp, joinClub, makeTestApp, outsider, setupOwner, uploadBook } from './helpers';
+
+/** Locates a fraction of the book in its audio, for a timeline. */
+function audioAt(timeline: EditionTimeline, t: number): AudioLocator {
+  const loc = tToLocator(timeline, t);
+  if (loc.kind !== 'audio') throw new Error('Expected an audio locator');
+  return loc;
+}
+
+/** Uploads the audio book and gives it a transcript with one passage before, one inside and one after a reader at 55 percent. */
+async function seedAliceBook(app: TestApp, owner: Client, club: ClubDetail) {
+  const { bookId } = await uploadBook(owner, club.id, 'audio', audioTracks(ALICE_TINY_AUDIO), { title: 'Alice', author: 'Lewis Carroll' });
+  await app.settle();
+  const edition = (await bookDetail(owner, bookId)).editions.find((entry) => entry.kind === 'audio')!;
+  const editionId = edition.id;
+  const timeline: EditionTimeline = { geometry: edition.geometry!, sync: edition.sync! };
+  const at = (t: number) => audioAt(timeline, t);
+  const passages = [
+    { start: 0.06, end: 0.13, text: 'The silver scarf was handed over.' },
+    { start: 0.25, end: 0.27, text: 'The skipped copper key escaped.' },
+    { start: 0.60, end: 0.64, text: 'The future secret is the emerald crown.' },
+  ];
+  insertChunks(app.ctx.db, passages.map(({ start, end, text }, seq) => ({
+    clubId: club.id, sourceType: 'book', bookId, editionId, shelfItemId: null,
+    chapterTitle: null, tStart: start, tEnd: end, seq, text, tokenCount: 10,
+  })));
+  const files = editionFiles(app.ctx.db, editionId);
+  const words = new Map<string, TranscriptWord[]>();
+  for (const passage of passages) {
+    const locator = at(passage.start);
+    const file = files[locator.track]!;
+    const end = Math.min(file.duration_ms!, locator.ms + 100);
+    const track = words.get(file.blob_id) ?? [];
+    track.push([locator.ms, end, passage.text]);
+    words.set(file.blob_id, track);
+  }
+  saveTranscript(app.ctx.db, editionId, 'testing', [...words].map(([blobId, words]) => ({ blobId, words })));
+  return { bookId, editionId, timeline };
+}
 
 describe('Cal’s spoken answers for CarPlay', () => {
   let app: TestApp;
@@ -19,11 +57,7 @@ describe('Cal’s spoken answers for CarPlay', () => {
   let timeline: EditionTimeline;
   let readers = 0;
 
-  function at(t: number): AudioLocator {
-    const loc = tToLocator(timeline, t);
-    if (loc.kind !== 'audio') throw new Error('Expected an audio locator');
-    return loc;
-  }
+  const at = (t: number): AudioLocator => audioAt(timeline, t);
 
   function question(kind = 'recap', position = at(0.55)) {
     return { question: kind, editionId, locator: position };
@@ -64,31 +98,7 @@ describe('Cal’s spoken answers for CarPlay', () => {
     });
     ({ owner, club } = await setupOwner(app));
     await allowCal(owner);
-    ({ bookId } = await uploadBook(owner, club.id, 'audio', audioTracks(ALICE_TINY_AUDIO), { title: 'Alice', author: 'Lewis Carroll' }));
-    await app.settle();
-    const edition = (await bookDetail(owner, bookId)).editions.find((entry) => entry.kind === 'audio')!;
-    editionId = edition.id;
-    timeline = { geometry: edition.geometry!, sync: edition.sync! };
-    const passages = [
-      { start: 0.06, end: 0.13, text: 'The silver scarf was handed over.' },
-      { start: 0.25, end: 0.27, text: 'The skipped copper key escaped.' },
-      { start: 0.60, end: 0.64, text: 'The future secret is the emerald crown.' },
-    ];
-    insertChunks(app.ctx.db, passages.map(({ start, end, text }, seq) => ({
-      clubId: club.id, sourceType: 'book', bookId, editionId, shelfItemId: null,
-      chapterTitle: null, tStart: start, tEnd: end, seq, text, tokenCount: 10,
-    })));
-    const files = editionFiles(app.ctx.db, editionId);
-    const words = new Map<string, TranscriptWord[]>();
-    for (const passage of passages) {
-      const locator = at(passage.start);
-      const file = files[locator.track]!;
-      const end = Math.min(file.duration_ms!, locator.ms + 100);
-      const track = words.get(file.blob_id) ?? [];
-      track.push([locator.ms, end, passage.text]);
-      words.set(file.blob_id, track);
-    }
-    saveTranscript(app.ctx.db, editionId, 'testing', [...words].map(([blobId, words]) => ({ blobId, words })));
+    ({ bookId, editionId, timeline } = await seedAliceBook(app, owner, club));
   });
 
   afterAll(async () => {
@@ -517,5 +527,91 @@ describe('Cal’s spoken answers for CarPlay', () => {
     expect(refused.statusCode).toBe(402);
     expect(refused.json()).toMatchObject({ error: { code: 'spend_cap' } });
     expect((await member.post(spokenUrl(), siriQuestion(), await userHeader(member))).statusCode).toBe(402);
+  });
+});
+
+describe('Cal’s spoken answers for CarPlay when the speech provider fails once (D358)', () => {
+  let app: TestApp;
+  let owner: Client;
+  let club: ClubDetail;
+  let bookId: string;
+  let editionId: string;
+  let timeline: EditionTimeline;
+  let readers = 0;
+  const speech = 'https://api.elevenlabs.io/v1/text-to-speech/';
+
+  beforeAll(async () => {
+    // A real provider behind the retry wrapper; its network is scripted, so nothing leaves the machine.
+    app = await makeTestApp({
+      ANTHROPIC_API_KEY: 'fake', CAL_TEST_FAKE_MODEL: 'true', CAL_TTS_PROVIDER: 'elevenlabs', ELEVENLABS_API_KEY: 'test-only',
+      CAL_TTS_CACHE_MB: '0', CAL_STT_PROVIDER: 'fake', CAL_RATE_LIMIT_PER_MINUTE: '6', CAL_MONTHLY_SPEND_CAP_USD: '1',
+    });
+    ({ owner, club } = await setupOwner(app));
+    await allowCal(owner);
+    ({ bookId, editionId, timeline } = await seedAliceBook(app, owner, club));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterAll(async () => {
+    await closeApp(app);
+  });
+
+  async function reader(): Promise<Client> {
+    const client = await joinClub(app, club, `Fallback reader ${++readers}`);
+    await allowCal(client);
+    const at = (t: number) => audioAt(timeline, t);
+    await client.json(client.put(`/api/books/${bookId}/progress`, {
+      editionId, locator: at(0.55), readSpans: [{ from: at(0.01), to: at(0.18) }, { from: at(0.45), to: at(0.55) }], at: Date.now(),
+    }), 200);
+    return client;
+  }
+
+  /** The speech provider's side of the network: the first request is a 503 (after `duringFirst` runs), every later one is audio. */
+  function scriptedSpeech(duringFirst: () => Promise<void>): string[] {
+    const realFetch = globalThis.fetch;
+    const asked: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
+      const url = String(input);
+      if (!url.startsWith(speech)) return realFetch(input, options);
+      asked.push(url);
+      if (asked.length > 1) return new Response(Uint8Array.of(1, 2, 3), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
+      await duringFirst();
+      return new Response('unavailable', { status: 503 });
+    });
+    return asked;
+  }
+
+  const ask = (client: Client) => client.post(`/api/books/${bookId}/cal/spoken`, { question: 'recap', editionId, locator: audioAt(timeline, 0.55) });
+
+  it('asks again after a 503 when nothing has changed, so the next test is a fair control', async () => {
+    const member = await reader();
+    const asked = scriptedSpeech(async () => undefined);
+    const spoken = await ask(member);
+    expect(spoken.statusCode, spoken.body).toBe(200);
+    expect(asked).toHaveLength(2);
+    expect(spoken.json()).toMatchObject({ mimeType: 'audio/mpeg', audioBase64: Buffer.from([1, 2, 3]).toString('base64') });
+  });
+
+  it('sends nothing more once the session is revoked while the retry waits', async () => {
+    const member = await reader();
+    // The reader signs out in the moment the first request fails, so the retry's pause is when the session is already gone.
+    const asked = scriptedSpeech(async () => { expect((await member.post('/api/auth/signout')).statusCode).toBe(204); });
+    const refused = await ask(member);
+    expect(refused.statusCode).toBe(401);
+    expect(refused.body).not.toContain('audioBase64');
+    expect(asked).toHaveLength(1);
+  });
+
+  it('sends nothing more once access to the book is gone while the retry waits', async () => {
+    const member = await reader();
+    const userId = (await member.json<{ user: { id: string } }>(member.get('/api/me'), 200)).user.id;
+    const asked = scriptedSpeech(async () => { app.ctx.db.exec('DELETE FROM memberships WHERE club_id = ? AND user_id = ?', [club.id, userId]); });
+    const refused = await ask(member);
+    expect(refused.statusCode).toBeGreaterThanOrEqual(400);
+    expect(refused.body).not.toContain('audioBase64');
+    expect(asked).toHaveLength(1);
   });
 });
