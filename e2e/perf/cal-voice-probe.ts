@@ -5,6 +5,9 @@
  * with the page's clock as epoch milliseconds (fractional), the same clock the server side uses.
  *
  * The function is serialised to a string, so it must not refer to anything outside itself.
+ *
+ * It reads one switch the harness may set before the page loads: `window.__calNoStream = true` makes the
+ * page's `start` message leave out `streamSpeech`, so the server answers as it did before D347.
  */
 export interface ProbeEntry {
   readonly t: number;
@@ -16,7 +19,7 @@ export interface CalVoiceProbe {
   readonly log: ProbeEntry[];
   /**
    * Whether the turn that began at log index `since` is over: told it is done, and its reply is
-   * audible (or, with `untilEnded`, has played to its end).
+   * audible (or, with `untilEnded`, every clip of it has played to its end).
    */
   settled(since: number, untilEnded: boolean): boolean;
 }
@@ -33,7 +36,11 @@ export function calVoiceProbe(): void {
     const done = rest.find((e) => e.k === 'ws.turnDone');
     if (!done) return false;
     if (done.d?.outcome !== 'answered') return true;
-    return rest.some((e) => e.k === 'media.error' || e.k === (untilEnded ? 'media.ended' : 'media.playing') || (!untilEnded && e.k === 'webaudio.start'));
+    if (rest.some((e) => e.k === 'media.error')) return true;
+    if (!untilEnded) return rest.some((e) => e.k === 'media.playing' || e.k === 'webaudio.start');
+    // A reply sent in clips is over when each clip has ended; one sent as a file, when it has.
+    const clips = rest.filter((e) => e.k === 'ws.clipEnd').length;
+    return rest.some((e) => e.k === 'ws.speakingEnd') && rest.filter((e) => e.k === 'media.ended').length >= Math.max(1, clips);
   };
   (window as unknown as { __calLat: CalVoiceProbe }).__calLat = { log, settled };
 
@@ -74,8 +81,8 @@ export function calVoiceProbe(): void {
           return;
         }
         try {
-          const msg = JSON.parse(data) as { type?: string; outcome?: string };
-          mark(`ws.${msg.type ?? 'unknown'}`, msg.outcome === undefined ? undefined : { outcome: msg.outcome });
+          const msg = JSON.parse(data) as { type?: string; outcome?: string; seq?: number };
+          mark(`ws.${msg.type ?? 'unknown'}`, msg.outcome !== undefined ? { outcome: msg.outcome } : msg.seq !== undefined ? { seq: msg.seq } : undefined);
         } catch {
           mark('ws.unparsed');
         }
@@ -86,7 +93,13 @@ export function calVoiceProbe(): void {
       if (observed.has(this)) {
         if (typeof data === 'string') {
           try {
-            mark(`ws.send.${(JSON.parse(data) as { type?: string }).type ?? 'unknown'}`);
+            const message = JSON.parse(data) as { type?: string; streamSpeech?: boolean };
+            mark(`ws.send.${message.type ?? 'unknown'}`);
+            // `window.__calNoStream`, set by the harness before the page loads: ask as a client without streamed speech does, so the old and new reply paths run from one build.
+            if (message.type === 'start' && (window as unknown as { __calNoStream?: boolean }).__calNoStream === true) {
+              delete message.streamSpeech;
+              data = JSON.stringify(message);
+            }
           } catch {
             mark('ws.send.unparsed');
           }

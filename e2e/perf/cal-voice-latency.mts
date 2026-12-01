@@ -30,6 +30,14 @@ import { type CalVoiceProbe, type ProbeEntry, calVoiceProbe } from './cal-voice-
  *   apps/server/node_modules/.bin/tsx e2e/perf/cal-voice-latency.mts apps/web/dist \
  *     --metric both --runs 12 --out <results dir> --label baseline
  *
+ * Reply path (L1): --stream on|off|both (default on). "on" is the page as it ships (it asks for the reply
+ * clip by clip, D347); "off" leaves `streamSpeech` out of the page's start message, so the server answers as it
+ * did before; "both" runs the two interleaved, run by run, from this one build and writes both to one file.
+ * --play-out waits for every clip to play to its end and reports the played length against the audio sent.
+ * --real (needs BOOKCLUB_REAL_PROVIDERS=1 and the ElevenLabs and Anthropic keys in the environment, by name)
+ * runs L1 against the real speech-to-text, model and text-to-speech instead of the scripted ones: it
+ * spends money, so keep --runs small; the app's own cost log is written into the results.
+ *
  * Options: --metric l1|l3|both (default both), --runs N (default 12), --port P (default 18200),
  * --out DIR (default e2e/reports/cal-voice-latency; results go to DIR/L1 and DIR/L3 as
  * LABEL-<UTC time>.json), --label NAME (default run), --record-ms N (how long the talk control is
@@ -52,12 +60,23 @@ const { values, positionals } = parseArgs({
     'record-ms': { type: 'string', default: '2600' },
     'l3-record-ms': { type: 'string', default: '800' },
     'max-load': { type: 'string', default: '16' },
+    stream: { type: 'string', default: 'on' },
+    'play-out': { type: 'boolean', default: false },
+    real: { type: 'boolean', default: false },
     script: { type: 'string' },
   },
 });
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const dist = positionals[0];
 if (!dist || !['l1', 'l3', 'both'].includes(values.metric ?? '')) throw new Error('Expected a built web directory and --metric l1|l3|both');
+if (!['on', 'off', 'both'].includes(values.stream ?? '')) throw new Error('--stream is on, off or both');
+type ReplyMode = 'stream' | 'legacy';
+const replyModes: ReplyMode[] = values.stream === 'both' ? ['stream', 'legacy'] : [values.stream === 'off' ? 'legacy' : 'stream'];
+const playOut = values['play-out'] === true;
+const real = values.real === true;
+if (real && (process.env.BOOKCLUB_REAL_PROVIDERS !== '1' || !process.env.ELEVENLABS_API_KEY || !process.env.ANTHROPIC_API_KEY || values.metric !== 'l1')) {
+  throw new Error('--real needs --metric l1, BOOKCLUB_REAL_PROVIDERS=1 and the ELEVENLABS_API_KEY and ANTHROPIC_API_KEY environment variables');
+}
 const runsWanted = Number(values.runs);
 const maxLoad = Number(values['max-load']);
 const recordMs = Number(values['record-ms']);
@@ -96,6 +115,18 @@ function summarizeBy<T>(rows: readonly T[], pick: (row: T) => Record<string, num
 const firstAt = (log: readonly ProbeEntry[], name: string, from = 0): number | null => log.slice(from).find((e) => e.k === name)?.t ?? null;
 const rel = (t: number | null, origin: number): number | null => (t === null ? null : Math.round((t - origin) * 10) / 10);
 
+/** Seconds from the first clip beginning to play to the last one ending, or null when either never happened. */
+function playedWall(clips: readonly { playingAt: number | null; endedAt: number | null }[]): number | null {
+  const first = clips.at(0)?.playingAt;
+  const last = clips.at(-1)?.endedAt;
+  return typeof first === 'number' && typeof last === 'number' ? Math.round(last - first) / 1000 : null;
+}
+
+/** Milliseconds between a clip ending and the next one playing; NaN when either did not happen. */
+function gapBetween(endedAt: number | null | undefined, nextPlayingAt: number | null): number {
+  return typeof endedAt === 'number' && typeof nextPlayingAt === 'number' ? Math.round((nextPlayingAt - endedAt) * 10) / 10 : Number.NaN;
+}
+
 function l1Milestones(log: readonly ProbeEntry[], marks: readonly ServerMark[]) {
   const endIndex = log.findIndex((e) => e.k === 'ws.send.end');
   if (endIndex < 0) throw new Error('The page never sent end');
@@ -106,16 +137,43 @@ function l1Milestones(log: readonly ProbeEntry[], marks: readonly ServerMark[]) 
   const stop = log.slice(0, endIndex).reverse().find((e) => e.k === 'stopClick');
   const done = after.find((e) => e.k === 'ws.turnDone');
   const chunks = after.filter((e) => e.k === 'ws.audio');
+  const clipEnds = after.filter((e) => e.k === 'ws.clipEnd');
+  const clipStarts = after.filter((e) => e.k === 'ws.clipStart');
+  // What each clip did in the page: when it was whole, when it began to play and when it ended, and how long it is.
+  const plays = after.filter((e) => e.k === 'media.playing');
+  const ends = after.filter((e) => e.k === 'media.ended');
+  const clips = (clipEnds.length > 0 ? clipEnds : after.filter((e) => e.k === 'ws.speakingEnd')).map((e, i) => ({
+    seq: i,
+    wholeAt: rel(e.t, t0),
+    playingAt: rel(plays.at(i)?.t ?? null, t0),
+    endedAt: rel(ends.at(i)?.t ?? null, t0),
+    seconds: typeof plays.at(i)?.d?.duration === 'number' ? Number(plays.at(i)?.d?.duration) : null,
+  }));
+  const at = (name: string) => marks.find((m) => m.name === name)?.at ?? null;
+  const toneDone = marks.filter((m) => m.name === 'tts.done');
+  const firstPiece = marks.find((m) => m.name === 'tts.call')?.at ?? null;
+  const modelStart = at('model.start');
+  const sttDone = at('stt.done');
+  const sttStart = at('stt.start');
+  const sttMs = sttDone !== null && sttStart !== null ? sttDone - sttStart : null;
+  const toFirstPiece = firstPiece !== null && modelStart !== null ? firstPiece - modelStart : null;
+  const firstAudibleMs = rel(audible, t0);
+  // STT time + the time to the model's first spoken piece + 400 ms (the L1 target), from the same turn's own marks.
+  const targetMs = sttMs !== null && toFirstPiece !== null ? Math.round((sttMs + toFirstPiece + 400) * 10) / 10 : null;
   return {
     milestonesMs: {
       transcript: rel(firstAt(after, 'ws.transcript'), t0),
       firstTextDelta: rel(firstAt(after, 'ws.textDelta'), t0),
       speakingStart: rel(firstAt(after, 'ws.speakingStart'), t0),
+      firstClipStart: rel(clipStarts.at(0)?.t ?? null, t0),
       firstAudioChunk: rel(firstAt(after, 'ws.audio'), t0),
-      firstAudible: rel(audible, t0),
+      firstClipEnd: rel(clipEnds.at(0)?.t ?? null, t0),
+      firstAudible: firstAudibleMs,
+      lastClipEnd: rel(clipEnds.at(-1)?.t ?? null, t0),
       speakingEnd: rel(firstAt(after, 'ws.speakingEnd'), t0),
       turnDone: rel(done?.t ?? null, t0),
     },
+    target: { sttMs: sttMs === null ? null : Math.round(sttMs * 10) / 10, modelStartToFirstPieceMs: toFirstPiece === null ? null : Math.round(toFirstPiece * 10) / 10, targetFirstAudibleMs: targetMs, firstAudibleMinusTargetMs: targetMs !== null && firstAudibleMs !== null ? Math.round((firstAudibleMs - targetMs) * 10) / 10 : null },
     extra: {
       outcome: done?.d?.outcome ?? null,
       firstAudibleSource: playing?.k ?? null,
@@ -124,7 +182,19 @@ function l1Milestones(log: readonly ProbeEntry[], marks: readonly ServerMark[]) 
       textDeltas: after.filter((e) => e.k === 'ws.textDelta').length,
       audioChunks: chunks.length,
       audioBytes: chunks.reduce((sum, e) => sum + Number(e.d?.bytes ?? 0), 0),
+      /** The length of the first piece of audio the page played (the whole reply, or its first clip). */
       replyAudioSeconds: playing?.d?.duration ?? null,
+      clipCount: clipEnds.length,
+      clips,
+      /** Seconds of audio the server made (its synthesis marks) and, when the reply was played out, seconds the page played. */
+      sentAudioSeconds: Math.round(toneDone.reduce((sum, m) => sum + Number(m.detail?.audioSeconds ?? 0), 0) * 1000) / 1000,
+      /** Seconds of audio in the clips that played to their end (from each clip's own length), and the time the page took to play them, first start to last end. */
+      playedAudioSeconds: clips.some((c) => c.endedAt !== null) ? Math.round(clips.filter((c) => c.endedAt !== null).reduce((sum, c) => sum + (c.seconds ?? 0), 0) * 1000) / 1000 : null,
+      playedWallSeconds: playedWall(clips),
+      /** The longest silence between one clip ending and the next beginning to play. */
+      maxGapBetweenClipsMs: clips.length > 1 ? Math.max(...clips.slice(1).map((c, i) => gapBetween(clips[i]?.endedAt, c.playingAt))) : null,
+      playingEvents: plays.length,
+      endedEvents: ends.length,
       pageErrors: after.filter((e) => e.k === 'ws.error' || e.k === 'media.error').map((e) => e.k),
     },
     serverMsAfterT0: marks.map((m) => ({ name: m.name, ms: rel(m.at, t0), ...(m.detail ? { detail: m.detail } : {}) })),
@@ -164,7 +234,8 @@ mkdirSync(outDir, { recursive: true });
 // Under the repository's ignored .data, never the system temporary directory.
 mkdirSync(path.join(ROOT, '.data'), { recursive: true });
 const dataDir = mkdtempSync(path.join(ROOT, '.data', 'cal-voice-latency-'));
-const server = installScriptedCalVoice(script);
+// A real run speaks to the real providers: nothing is scripted, and the server's own marks do not exist.
+const server = real ? { marks: [] as ServerMark[], reset: () => undefined, use: () => undefined, restore: () => undefined } : installScriptedCalVoice(script);
 let app: Awaited<ReturnType<typeof buildApp>> | undefined;
 let browser: Browser | undefined;
 try {
@@ -175,10 +246,10 @@ try {
     SCRYPT_LOG_N: '12',
     CLUBS_OWNED_MAX: '1000',
     WEB_DIST: path.resolve(dist),
-    CAL_TEST_FAKE_MODEL: 'true',
     CAL_EMBEDDING_PROVIDER: 'fake',
-    CAL_STT_PROVIDER: 'fake',
-    CAL_TTS_PROVIDER: 'fake',
+    ...(real
+      ? { ELEVENLABS_API_KEY: process.env.ELEVENLABS_API_KEY, ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY, CAL_STT_PROVIDER: 'elevenlabs', CAL_TTS_PROVIDER: 'elevenlabs', CAL_WEB_SEARCH: 'false' }
+      : { CAL_TEST_FAKE_MODEL: 'true', CAL_STT_PROVIDER: 'fake', CAL_TTS_PROVIDER: 'fake' }),
     // A cached reply would be instant the second time; the harness measures the first.
     CAL_TTS_CACHE_MB: '0',
     // Dozens of turns in a few minutes are one person's worth of load for a harness, not for the limiter.
@@ -202,8 +273,9 @@ try {
   const stamp = startedAt.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
 
   /** A fresh browser context signed in as the club owner, with the probe, on the club page with Cal's panel open. */
-  const openCal = async () => {
+  const openCal = async (mode: ReplyMode = 'stream') => {
     const context = await browserAs(browser!, club.owner, { baseURL: baseUrl, permissions: ['microphone'], serviceWorkers: 'block', viewport: { width: 1280, height: 860 } });
+    if (mode === 'legacy') await context.addInitScript('window.__calNoStream = true;');
     await context.addInitScript(PROBE_SOURCE);
     const page = await context.newPage();
     await page.goto(`/clubs/${club.id}`);
@@ -238,11 +310,11 @@ try {
   };
 
   /** Run `measure` until `runsWanted` runs finished with the machine calm; a run that did not is kept apart as voided. */
-  async function collect<T>(measure: () => Promise<T>): Promise<{ runs: (T & { loadavg: { before: number; after: number } })[]; voided: { loadavg: { before: number; after: number }; reason: string }[] }> {
+  async function collect<T>(measure: () => Promise<T>, count = runsWanted): Promise<{ runs: (T & { loadavg: { before: number; after: number } })[]; voided: { loadavg: { before: number; after: number }; reason: string }[] }> {
     const runs: (T & { loadavg: { before: number; after: number } })[] = [];
     const voided: { loadavg: { before: number; after: number }; reason: string }[] = [];
-    while (runs.length < runsWanted) {
-      if (voided.length > runsWanted * 3) throw new Error('Too many voided runs: the machine is too busy to measure');
+    while (runs.length < count) {
+      if (voided.length > Math.max(count, 4) * 3) throw new Error('Too many voided runs: the machine is too busy to measure');
       while (load1() > maxLoad) {
         console.error(`load ${load1()} is over ${maxLoad}; waiting`);
         await sleep(10_000);
@@ -268,35 +340,60 @@ try {
     command: ['e2e/perf/cal-voice-latency.mts', ...process.argv.slice(2)],
     browser: { name: 'chromium', version, headless: true, fakeMicrophone: 'e2e/perf/fixtures/cal-question.wav' },
     machine: { cpus: Number(execFileSync('nproc', { encoding: 'utf8' })), loadavgAtStart: load1(), maxLoad },
-    script: { ...script, replyWords: wordCount(script.reply), replyChars: script.reply.length },
+    script: real ? 'none: real providers (--real)' : { ...script, replyWords: wordCount(script.reply), replyChars: script.reply.length },
     percentiles: 'linear interpolation between closest ranks; milliseconds',
   });
-  const write = (metric: 'L1' | 'L3', body: object) => {
+  const write = (metric: 'L1' | 'L3', body: object, name: string = values.label ?? 'run') => {
     const dir = path.join(outDir, metric);
     mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, `${values.label}-${stamp}.json`);
+    const file = path.join(dir, `${name}-${stamp}.json`);
     writeFileSync(file, `${JSON.stringify(body, null, 2)}\n`);
     process.stdout.write(`wrote ${file}\n`);
   };
 
   if (values.metric === 'l1' || values.metric === 'both') {
-    const { runs, voided } = await collect(async () => {
-      const { context, page } = await openCal();
-      try {
-        // The page is thrown away after this turn, so the reply need not play out: audible is the last milestone that matters.
-        const log = await turn(page, recordMs, false);
-        return l1Milestones(log, [...server.marks]);
-      } finally {
-        await context.close();
+    // Run by run, the modes take turns (and swap who goes first each round), so a drift in the machine hits both alike.
+    type L1Run = ReturnType<typeof l1Milestones> & { mode: ReplyMode; loadavg: { before: number; after: number } };
+    const results = Object.fromEntries(replyModes.map((m) => [m, { runs: [] as L1Run[], voided: [] as { loadavg: { before: number; after: number }; reason: string }[] }])) as Record<ReplyMode, { runs: L1Run[]; voided: { loadavg: { before: number; after: number }; reason: string }[] }>;
+    for (let round = 0; round < runsWanted; round += 1) {
+      for (const mode of round % 2 === 0 ? replyModes : [...replyModes].reverse()) {
+        const { runs, voided } = await collect(async () => {
+          const { context, page } = await openCal(mode);
+          try {
+            // Unless --play-out, the page is thrown away after this turn, so the reply need not play out: audible is the last milestone that matters.
+            const log = await turn(page, recordMs, playOut);
+            return { mode, ...l1Milestones(log, [...server.marks]) };
+          } finally {
+            await context.close();
+          }
+        }, 1);
+        results[mode].runs.push(...runs);
+        results[mode].voided.push(...voided);
       }
-    });
-    const failed = runs.filter((r) => r.extra.outcome !== 'answered' || r.extra.pageErrors.length > 0 || r.milestonesMs.firstAudible === null);
-    const summary = {
+    }
+    const summaryOf = (runs: L1Run[]) => ({
       milestonesMs: summarizeBy(runs, (r) => r.milestonesMs),
+      firstAudibleMinusTargetMs: summarize(runs.map((r) => r.target.firstAudibleMinusTargetMs).filter((v): v is number => v !== null)),
+      targetFirstAudibleMs: summarize(runs.map((r) => r.target.targetFirstAudibleMs).filter((v): v is number => v !== null)),
       stopClickToEndMs: summarize(runs.map((r) => r.extra.stopClickToEndMs).filter((v): v is number => v !== null)),
-    };
-    write('L1', { ...header('L1 push-to-talk turn, milliseconds after t0 (the page sent end)'), runsRequested: runsWanted, failedRuns: failed.length, runs, voided, summary });
-    process.stdout.write(`${JSON.stringify(summary, null, 1)}\n`);
+      clipCount: summarize(runs.map((r) => r.extra.clipCount)),
+      sentAudioSeconds: summarize(runs.map((r) => r.extra.sentAudioSeconds)),
+      playedAudioSeconds: summarize(runs.map((r) => r.extra.playedAudioSeconds).filter((v): v is number => v !== null)),
+      playedWallSeconds: summarize(runs.map((r) => r.extra.playedWallSeconds).filter((v): v is number => v !== null)),
+      maxGapBetweenClipsMs: summarize(runs.map((r) => r.extra.maxGapBetweenClipsMs).filter((v): v is number => v !== null && Number.isFinite(v))),
+    });
+    const modes = Object.fromEntries(replyModes.map((m) => {
+      const { runs, voided } = results[m];
+      const failed = runs.filter((r) => r.extra.outcome !== 'answered' || r.extra.pageErrors.length > 0 || r.milestonesMs.firstAudible === null);
+      return [m, { failedRuns: failed.length, runs, voided, summary: summaryOf(runs) }];
+    }));
+    const p50 = (m: ReplyMode) => (modes[m] as { summary: ReturnType<typeof summaryOf> } | undefined)?.summary.milestonesMs.firstAudible?.p50;
+    const comparison = replyModes.length === 2 && p50('stream') && p50('legacy') ? { firstAudibleP50Ms: { legacy: p50('legacy'), stream: p50('stream') }, firstAudibleP50Speedup: Math.round((p50('legacy')! / p50('stream')!) * 100) / 100 } : undefined;
+    const label = `${values.label}${values.stream === 'both' ? '' : `-${replyModes[0]}`}`;
+    // What the app itself logged for the turns (a real run only: the scripted providers cost nothing).
+    const spend = real ? app?.ctx.db.all('SELECT kind, provider, model, COUNT(*) AS calls, SUM(input_units) AS input_units, SUM(output_units) AS output_units, ROUND(SUM(cost_usd), 5) AS cost_usd FROM cal_cost_log GROUP BY kind, provider, model') : undefined;
+    write('L1', { ...header('L1 push-to-talk turn, milliseconds after t0 (the page sent end)'), real, replyModes, interleaved: replyModes.length === 2, playedOut: playOut, runsRequested: runsWanted, comparison, ...(spend ? { spend } : {}), modes }, label);
+    process.stdout.write(`${JSON.stringify({ comparison, ...Object.fromEntries(replyModes.map((m) => [m, (modes[m] as { summary: unknown }).summary])) }, null, 1)}\n`);
   }
 
   if (values.metric === 'l3' || values.metric === 'both') {
