@@ -8,6 +8,12 @@
  * ("Dr.", "e.g."), an initial ("J. R. R."), inside a decimal ("3.5"), or before a lowercase word,
  * and never emits fewer than `MIN_WORDS` words except from `flush`.
  *
+ * Text is not held for a whole paragraph either: a line break ends a piece too (a list, lines with no
+ * full stop), the full-width marks of Chinese and Japanese (。！？) and the Arabic and Devanagari ones
+ * (؟ ।) end one, and a piece never grows past `MAX_PIECE_CHARS`: it is cut at the last space (or
+ * Chinese comma) before that, or at the limit itself when there is none. Every cut depends only on
+ * the text before it, so the pieces are the same however the text arrives in deltas.
+ *
  * It drops what `textForSpeech` (pipeline.ts) drops from the finished reply: a `[[cite:ID]]`
  * marker and a `[n]` footnote, each with the space before it, even when a marker arrives split
  * across several pushes. So the pieces, joined, are the finished reply's spoken text.
@@ -16,9 +22,17 @@
  */
 
 /** A piece shorter than this many words waits for the next one (a "Yes." is spoken with what follows it). */
-export const MIN_WORDS = 3;
+const MIN_WORDS = 3;
 /** The first piece may end at a clause break once at least this many characters are written. */
-export const FIRST_CLAUSE_MIN_CHARS = 30;
+const FIRST_CLAUSE_MIN_CHARS = 30;
+/**
+ * Written text is never held longer than this many characters without a cut (a list, a long run, text with no stop).
+ * The longest sentence in the measured replies is 128 characters, so a natural sentence is rarely cut inside; and the wait
+ * for a cut is the time the model takes to write this much (a second or two), not the time it takes to write a paragraph.
+ */
+export const MAX_PIECE_CHARS = 200;
+/** A line or a Chinese or Japanese sentence of fewer words than `MIN_WORDS` is long enough when it has this many ideographs or kana. */
+const MIN_CJK_CHARS = 5;
 
 /** Abbreviations whose full stop does not end a sentence (lower case, without the stop). */
 const ABBREVIATIONS = new Set([
@@ -31,11 +45,21 @@ const DROPPED = /\s*(?:\[\[cite:[A-Za-z0-9_-]+\]\]|\[\d+\])/g;
 /** The end of the text that may still turn into a marker or footnote once more arrives: held back, not yet spoken. */
 const MAYBE_DROPPED = /\s*(?:\[(?:\[(?:c(?:i(?:t(?:e(?::[A-Za-z0-9_-]*\]?)?)?)?)?)?)?|\[\d*)?$/;
 /** A sentence end: its marks, what closes after them, then whitespace or the end of the text. */
-const SENTENCE_END = /([.!?…]+)(["'”’)\]]*)(\s+|$)/g;
+const SENTENCE_END = /([.!?…؟।]+)(["'”’)\]]*)(\s+|$)/g;
+/** A full-width sentence end (Chinese, Japanese), which needs no space after it, with what closes after it. */
+const FULL_WIDTH_END = /[。！？｡]+[」』）〕】》"'”’)\]]*/g;
+/** Marks after which a piece that has grown too long may be cut when there is no space to cut at. */
+const SOFT_BREAKS = new Set(['，', '、', '；', '：', '､']);
 const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
+const CJK_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu;
 
 function wordsIn(text: string): number {
   return text.split(/\s+/).filter((word) => LETTER_OR_DIGIT.test(word)).length;
+}
+
+/** Enough to be a piece of its own: a few words, or a few ideographs (Chinese and Japanese have no spaces to count words by). */
+function substantial(text: string): boolean {
+  return wordsIn(text) >= MIN_WORDS || (text.match(CJK_CHAR)?.length ?? 0) >= MIN_CJK_CHARS;
 }
 
 const tidy = (text: string): string => text.replace(/\s+/g, ' ').trim();
@@ -63,7 +87,7 @@ export class SpeechSplitter {
    */
   endRound(): string[] {
     this.settlePending();
-    const out = wordsIn(this.buffer) >= MIN_WORDS ? this.take(true) : this.take(false);
+    const out = substantial(this.buffer) ? this.take(true) : this.take(false);
     if (this.buffer !== '' && !/\s$/.test(this.buffer)) this.buffer += ' ';
     return out;
   }
@@ -104,10 +128,46 @@ export class SpeechSplitter {
 
   /** Where the next piece ends in the buffer (an index just past it), or -1 when it is not yet certain. */
   private nextCut(atEnd: boolean): number {
-    const sentence = this.sentenceEnd(atEnd);
-    if (this.emitted) return sentence;
-    const clause = this.clauseBreak();
-    return clause >= 0 && (sentence < 0 || clause < sentence) ? clause : sentence;
+    // The earliest of the ends there are. Each looks only at the text before its own end, which is what keeps the pieces the same
+    // however the text arrives; an end that is not yet certain (the buffer stops right at it) is reported as none.
+    const cuts = [this.sentenceEnd(atEnd), this.fullWidthEnd(atEnd), this.lineEnd(), this.tooLong()];
+    if (!this.emitted) cuts.push(this.clauseBreak());
+    let cut = -1;
+    for (const at of cuts) if (at >= 0 && (cut < 0 || at < cut)) cut = at;
+    return cut;
+  }
+
+  /** The first line break after enough text for a piece, or -1. A list item or a line with no full stop is spoken as it ends. */
+  private lineEnd(): number {
+    const text = this.buffer;
+    for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', at + 1)) if (substantial(text.slice(0, at))) return at;
+    return -1;
+  }
+
+  /** The first 。！？ (with what closes after it) that ends enough text for a piece, or -1. It waits for the character after it, which may still be a closing quote. */
+  private fullWidthEnd(atEnd: boolean): number {
+    const text = this.buffer;
+    FULL_WIDTH_END.lastIndex = 0;
+    for (let match = FULL_WIDTH_END.exec(text); match; match = FULL_WIDTH_END.exec(text)) {
+      const end = match.index + match[0].length;
+      if (end === text.length && !atEnd) return -1;
+      if (substantial(text.slice(0, end))) return end;
+    }
+    return -1;
+  }
+
+  /**
+   * Where to cut text that has run past `MAX_PIECE_CHARS` without any end: just before the last space within the
+   * limit, else just after the last Chinese comma within it, else at the limit (not between the halves of a surrogate
+   * pair). The buffer never holds a citation marker, whole or begun (`push` keeps those in `pending`, with the
+   * space before it), so a cut cannot fall inside one, and it is the same cut whenever it is made.
+   */
+  private tooLong(): number {
+    const text = this.buffer;
+    if (text.length <= MAX_PIECE_CHARS) return -1;
+    for (let cut = MAX_PIECE_CHARS; cut > 0; cut -= 1) if (/\s/.test(text.charAt(cut)) || SOFT_BREAKS.has(text.charAt(cut - 1))) return cut;
+    const high = text.charCodeAt(MAX_PIECE_CHARS - 1);
+    return high >= 0xd800 && high <= 0xdbff ? MAX_PIECE_CHARS - 1 : MAX_PIECE_CHARS;
   }
 
   private sentenceEnd(atEnd: boolean): number {
@@ -115,13 +175,13 @@ export class SpeechSplitter {
     SENTENCE_END.lastIndex = 0;
     for (let match = SENTENCE_END.exec(text); match; match = SENTENCE_END.exec(text)) {
       const end = match.index + match[0].length;
-      const strong = match[1]!.includes('!') || match[1]!.includes('?');
+      const strong = /[!?؟।]/.test(match[1]!);
       // Whitespace must follow, or the reply must be over: at the end of what has arrived a stop may still become "3.5".
       if (match[3] === '' && !atEnd) return -1;
       // A full stop also needs the next word, to tell "Dr. Who" and "etc. and" from a sentence end.
       const next = text.slice(end).trimStart().charAt(0);
       if (!strong && next === '' && !atEnd) return -1;
-      if (wordsIn(text.slice(0, end)) < MIN_WORDS) continue;
+      if (!substantial(text.slice(0, end))) continue;
       if (!strong && !this.endsSentence(text.slice(0, match.index), next)) continue;
       return end;
     }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SpeechSplitter } from '../src/cal/voice/speech-splitter';
+import { MAX_PIECE_CHARS, SpeechSplitter } from '../src/cal/voice/speech-splitter';
 
 /** Every piece the splitter gives for these deltas, with the delta it came out on (-1 for `flush`). */
 function run(deltas: readonly string[]): { piece: string; at: number }[] {
@@ -38,6 +38,18 @@ describe('speech splitter: where a spoken piece ends (D347)', () => {
     { name: 'text with no end mark is spoken at the flush', text: 'No end mark at all here', expected: ['No end mark at all here'] },
     { name: 'a short remainder is spoken at the flush', text: 'First one is here. Ok', expected: ['First one is here.', 'Ok'] },
     { name: 'line breaks between rounds read as a space', text: 'Let me check the shelf.\nHere is the answer now.', expected: ['Let me check the shelf.', 'Here is the answer now.'] },
+    { name: 'a list with no full stops ends a piece at each line', text: '- First item is here\n- Second item is here\n- Third item is here', expected: ['- First item is here', '- Second item is here', '- Third item is here'] },
+    { name: 'lines with no end mark end a piece at each line', text: 'The first line goes here\nThe second line goes here\nThe third line goes here', expected: ['The first line goes here', 'The second line goes here', 'The third line goes here'] },
+    { name: 'a blank line between paragraphs ends a piece', text: 'The plot opens quietly in spring\n\nThen the weather turns on them all', expected: ['The plot opens quietly in spring', 'Then the weather turns on them all'] },
+    { name: 'a line of fewer than three words waits for the next one', text: 'Chapter One\nThe story opens quietly today', expected: ['Chapter One The story opens quietly today'] },
+    { name: 'a heading of three words is its own piece', text: '## The Plot Twist\n\nThe chapter opens quietly.', expected: ['## The Plot Twist', 'The chapter opens quietly.'] },
+    { name: 'a stop at a line end ends one piece, not two', text: 'First one is here.\nSecond one is here.\n', expected: ['First one is here.', 'Second one is here.'] },
+    { name: 'Chinese ends a piece at 。 with no space after it', text: '这是第一句话。这是第二句话。这是第三句话。', expected: ['这是第一句话。', '这是第二句话。', '这是第三句话。'] },
+    { name: 'full-width ！ and ？ end a piece, and a short one waits for what follows', text: '真的吗？是的！我们走吧。', expected: ['真的吗？是的！', '我们走吧。'] },
+    { name: 'a closing full-width bracket stays with its sentence', text: '他说「我们回家吧。」然后他就走了。', expected: ['他说「我们回家吧。」', '然后他就走了。'] },
+    { name: 'Japanese ends at 。 as well', text: '今日は天気がいいです。散歩に行きましょう。', expected: ['今日は天気がいいです。', '散歩に行きましょう。'] },
+    { name: 'an Arabic question mark ends a piece', text: 'هل هذه هي الجملة الأولى؟ نعم هذه هي الجملة الثانية.', expected: ['هل هذه هي الجملة الأولى؟', 'نعم هذه هي الجملة الثانية.'] },
+    { name: 'a Devanagari danda ends a piece', text: 'यह पहला वाक्य है। यह दूसरा वाक्य है।', expected: ['यह पहला वाक्य है।', 'यह दूसरा वाक्य है।'] },
     { name: 'marks with nothing to say are dropped', text: '...', expected: [] },
     { name: 'nothing', text: '', expected: [] },
   ];
@@ -100,5 +112,105 @@ describe('speech splitter: where a spoken piece ends (D347)', () => {
     const reply = 'That chapter opens with a quiet morning [[cite:c1]], and the narrator waits. Dr. Who is 3.5 years old [2]. Is it so? It is.';
     const spoken = 'That chapter opens with a quiet morning, and the narrator waits. Dr. Who is 3.5 years old. Is it so? It is.';
     for (let size = 1; size <= 20; size += 1) expect(pieces(chunked(reply, size)).join(' '), `delta size ${size}`).toBe(spoken);
+  });
+});
+
+/** The same text cut into deltas of random sizes (1 to `max`), from a fixed seed so a failure repeats. */
+function randomChunks(text: string, seed: number, max: number): string[] {
+  let state = seed >>> 0;
+  const next = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 2 ** 32;
+  };
+  const out: string[] = [];
+  for (let at = 0; at < text.length; ) {
+    const size = 1 + Math.floor(next() * max);
+    out.push(text.slice(at, at + size));
+    at += size;
+  }
+  return out;
+}
+
+describe('speech splitter: text is never held without bound (D347)', () => {
+  const words = Array.from({ length: 120 }, (_, i) => `word${i}`).join(' ');
+  const cjk = '字'.repeat(500);
+  const withMarkers = `${'plain words go here '.repeat(9)}[[cite:abc-12]] ${'and more words follow '.repeat(8)}[[cite:def_34]] [3] ${'the end is near '.repeat(6)}`;
+
+  it('cuts a long run with no stop at a space, before the maximum, and gives the first piece before the flush', () => {
+    const out = run([words]);
+    expect(out.length).toBeGreaterThan(3);
+    expect(out[0]!.at).toBe(0);
+    for (const { piece } of out) {
+      expect(piece.length).toBeLessThanOrEqual(MAX_PIECE_CHARS);
+      expect(piece).toMatch(/^word\d+( word\d+)*$/);
+    }
+    expect(out.map((o) => o.piece).join(' ')).toBe(words);
+  });
+
+  it('gives a piece as soon as the buffer passes the maximum, delta by delta', () => {
+    const out = run(chunked(words, 1));
+    expect(out.length).toBeGreaterThan(3);
+    expect(out[0]!.at).toBeGreaterThanOrEqual(MAX_PIECE_CHARS);
+    expect(out[0]!.at).toBeLessThanOrEqual(MAX_PIECE_CHARS + 1);
+    expect(out.slice(0, -1).every((o) => o.at >= 0)).toBe(true);
+  });
+
+  it('cuts text with no space at all at the maximum', () => {
+    const out = pieces([cjk]);
+    expect(out.length).toBe(Math.ceil(cjk.length / MAX_PIECE_CHARS));
+    for (const piece of out) expect(piece.length).toBeLessThanOrEqual(MAX_PIECE_CHARS);
+    expect(out.join('')).toBe(cjk);
+  });
+
+  it('prefers a Chinese comma to a hard cut', () => {
+    const text = `${'字'.repeat(150)}，${'字'.repeat(150)}`;
+    expect(pieces([text])).toEqual([`${'字'.repeat(150)}，`, '字'.repeat(150)]);
+  });
+
+  it('never splits a surrogate pair at the maximum', () => {
+    const text = '𠀀'.repeat(150);
+    const out = pieces([text]);
+    expect(out.length).toBeGreaterThan(1);
+    for (const piece of out) expect(piece).toMatch(/^(?:𠀀)+$/u);
+    expect(out.join('')).toBe(text);
+  });
+
+  it('never cuts inside a citation marker, and speaks none of it', () => {
+    const spoken = withMarkers.replace(/\s*\[\[cite:[A-Za-z0-9_-]+\]\]/g, '').replace(/\s*\[\d+\]/g, '').replace(/\s+/g, ' ').trim();
+    const out = pieces([withMarkers]);
+    expect(out.join(' ')).toBe(spoken);
+    for (const piece of out) {
+      expect(piece.length).toBeLessThanOrEqual(MAX_PIECE_CHARS);
+      expect(piece).not.toMatch(/\[|cite/);
+    }
+  });
+
+  it('puts the maximum at a marker boundary without losing or doubling a word', () => {
+    for (let count = 58; count <= 72; count += 1) {
+      const filler = Array.from({ length: count }, () => 'ab').join(' ');
+      const text = `${filler} [[cite:abc-12]] tail words go on here.`;
+      for (let size = 1; size <= 9; size += 1) {
+        const out = pieces(chunked(text, size));
+        expect(out.join(' '), `count ${count}, size ${size}`).toBe(`${filler} tail words go on here.`);
+        for (const piece of out) expect(piece.length).toBeLessThanOrEqual(MAX_PIECE_CHARS);
+      }
+    }
+  });
+
+  it('gives the same pieces however the text is cut into deltas: one character at a time, and random chunks', () => {
+    const inputs = [words, withMarkers, `${cjk}。${cjk}`, '- one item here\n- two items here\n\n## A Heading Here\nBody text goes on for a while, then it stops. And so on. 这是第一句话。这是第二句话。', 'Dr. Smith said: "Go home now." Then he left, quietly, and the door closed.', `${'word '.repeat(60)}\n${'more '.repeat(60)}\n\n${'end '.repeat(10)}`];
+    for (const text of inputs) {
+      const whole = pieces([text]);
+      expect(pieces(chunked(text, 1)), 'one character at a time').toEqual(whole);
+      for (let seed = 1; seed <= 40; seed += 1) expect(pieces(randomChunks(text, seed, 1 + (seed % 17))), `random chunks, seed ${seed}`).toEqual(whole);
+    }
+  });
+
+  it('gives the same pieces for the table inputs in random chunks too', () => {
+    const texts = ['First one is here. Second one is here. Third one is here.', 'That chapter opens with a quiet morning, and the narrator waits. Then it ends here.', 'It opens quietly [[cite:abc-12]]. It then ends here.', '- First item is here\n- Second item is here', 'Wait... and then it ended there. Next one is here.', '这是第一句话。这是第二句话。'];
+    for (const text of texts) {
+      const whole = pieces([text]);
+      for (let seed = 1; seed <= 30; seed += 1) expect(pieces(randomChunks(text, seed, 8)), `seed ${seed}`).toEqual(whole);
+    }
   });
 });
