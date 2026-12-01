@@ -8837,7 +8837,7 @@ turn in parallel with the first request*: it would put passages in front of the 
 changing what it sees and so how it answers, to save a tool call that takes 184 ms. *Starting a tool when its
 block closes rather than when the message ends*: the two are tens of milliseconds apart. *An output cap for
 speech* (CarPlay's 512): it does not move the first words, so it is left for its own change (a spoken reply has
-no cap today; thinking tokens count towards one; D357 is that change). *Making the model say something while it looks things up*:
+no cap today; thinking tokens count towards one; update 2026-12-01: D357 is that change). *Making the model say something while it looks things up*:
 that is a change to the persona. *Fast mode on by default*: see above.
 
 **What this does not settle.** Fast mode shortens the thinking; it does not remove it, so a lookup turn is still
