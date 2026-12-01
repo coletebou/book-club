@@ -292,7 +292,7 @@ cat >> deploy/.env <<'EOF'
 BOOKCLUB_ANTHROPIC_API_KEY=sk-ant-...
 # BOOKCLUB_CAL_EFFORT=low                    # adaptive thinking, low effort by default
 # BOOKCLUB_CAL_VOICE_SPEED=standard           # fast: spoken turns use the provider's fast mode (claude-opus-5-5, direct, not through a gateway): the same model, answers sooner, twice the price (D355). Anything but standard or fast stops the server from starting
-# BOOKCLUB_CAL_VOICE_MAX_OUTPUT_TOKENS=2048  # most tokens one model request of a spoken turn may write, thinking included (512 to 16000, D357); raise it with CAL_EFFORT if spoken answers end in "I ran out of room". A value outside the range stops the server from starting
+# BOOKCLUB_CAL_VOICE_MAX_OUTPUT_TOKENS=            # most tokens one model request of a spoken turn may write, thinking included (512 to 16000, D357). Unset, it follows the effort the turn runs at, also when an admin changes it in Cal's settings: 2048 at low (the only effort measured), 4096 medium, 8192 high, 12288 xhigh, 16000 max. A value set here applies at every effort, so you own the match with CAL_EFFORT. Outside the range the server does not start
 # BOOKCLUB_CAL_VOICE_MAX_SPOKEN_CHARS=2000    # most characters of one spoken reply read aloud (400 to 20000, D357); past it Cal says the rest is in the chat, which shows the whole reply
 # BOOKCLUB_CAL_MODEL=claude-opus-5-5          # default; any current Claude model works
 # BOOKCLUB_CAL_EMBEDDING_PROVIDER=openai      # openai | gemini | fake (fake needs no key; tests only)

@@ -8849,24 +8849,37 @@ from the reply and records when the cue starts to fade).
 turn is bounded twice, and when either bound cuts a reply the listener is told in one short line instead of
 hearing it stop.
 
-1. `CAL_VOICE_MAX_OUTPUT_TOKENS` (default 2048, from 512 to 16000; a value outside that, or not a whole
-   number, stops the server from starting) is the most tokens one model request of a spoken turn may write,
-   thinking included. `runChatTurn` takes it as `maxRoundTokens` and sends it as `max_tokens` with adaptive
+1. `CAL_VOICE_MAX_OUTPUT_TOKENS` (from 512 to 16000; a value outside that, or not a whole number, stops the
+   server from starting) is the most tokens one model request of a spoken turn may write, thinking included.
+   Unset, which is the default, it follows the effort the turn runs at (the effective effort, so a change an
+   admin makes in Cal's settings counts): 2048 at `low`, then 2, 4, 6 and 8 times that at `medium`, `high`,
+   `xhigh` and `max` (4096, 8192, 12288, 16000), never above the model's own 16000 (`spokenTokenCap`). Only
+   `low` was measured; the others are a stated rule that gives more thinking more room, not a measurement. A
+   value set explicitly always wins, at every effort, and then the match with `CAL_EFFORT` is the operator's.
+   `runChatTurn` takes it as `maxRoundTokens` and sends it as `max_tokens` with adaptive
    thinking and the configured effort kept: `maxOutputTokens` (CarPlay's 512) is a different thing, it drops
    thinking, and this model cannot run without it (D355). Without the field the model's own 16000 stays. It is
-   per request, so a turn of six tool rounds can write at most six times as much: 12288 tokens, against 96000.
+   per request, so a turn of six tool rounds can write at most six times as much: 12288 tokens at low, against 96000.
 2. `CAL_VOICE_MAX_SPOKEN_CHARS` (default 2000, from 400 to 20000) is the most characters of one reply that are
    read aloud. On the streamed path (D354) `StreamedSpeech` counts the pieces it is given (joined with a
    space); the first piece that would pass the cap, and every piece after it, is dropped. On the whole-reply
    path the text is cut after the last whole sentence that fits (`capSpoken`; a first sentence longer than the
-   cap is cut at a word, since there is no whole sentence to give). Pieces are sentences, so the cut falls
-   between sentences. The model is not stopped: it goes on writing, and the stored reply and the text shown
-   in the chat are whole, which is what the line says ("The rest is in the chat"). The spoiler gate, citations,
+   cap is cut at a word, or before a surrogate pair, since there is no whole sentence to give, and a cut with
+   no stop is closed with one before the line). Pieces are usually sentences, so the cut falls mostly between
+   sentences (the splitter also ends the first piece at a clause break and cuts a run over 200 characters at
+   a space). The speech ends with the line: once it is queued the speaker is closed, so the last clip,
+   `speakingEnd` and with them the audio and playback the listener hears end at once, not when the model is done.
+   The model is not stopped: it goes on writing, and the stored reply and the text shown
+   in the chat are whole, which is what the line says ("The rest is in the chat"). The reply is stored only
+   when the model has finished, so `turnDone` (its `replyId`, and with it the client's hands-free listening
+   again) still comes when the model has finished writing, up to its token cap after the line was heard;
+   what waits on the model is the turn's end, not the speech. The spoiler gate, citations,
    access and consent checks are not touched: the line is spoken as a clip like any other, so it is checked
    before it is synthesized and it is logged in the cost log with the rest.
 3. A round that stops at `max_tokens` ends wherever the model was. `runChatTurn` reports it (`truncated`, and
    the round's `stop_reason` to `onRoundEnd`); the splitter speaks the whole sentences written and drops the
-   fragment (`endRoundTruncated`), the whole-reply path cuts at the last whole sentence (`wholeSentences`),
+   fragment (`endRoundTruncated`; a last stop that is an abbreviation's or an initial's, "Dr." or "J.", does
+   not make a whole sentence, here and in `wholeSentences` alike; "version 3." does), the whole-reply path cuts at the last whole sentence (`wholeSentences`),
    and one line follows. When the model ran out of room before one whole sentence, the line is different and
    says so.
 4. The hand-off lines are the same text every time, plain, with no model call (so a cut turn costs no more
@@ -8892,9 +8905,11 @@ recaps). At the text-to-speech price in use (about 0.05 USD per 1000 characters 
 case of one turn goes from about 64000 characters (a 16000 token reply at about 4 characters a token, about
 3.2 USD) to 2000 (about 0.10 USD).
 
-**What this does not settle.** Not measured: how long the model thinks on a hard question or at a higher
-`CAL_EFFORT` (an operator who raises the effort may need to raise the token cap, or a deep question will end
-in the "ran out of room" line), and how often real replies meet either cap once members use it. A piece that
+**What this does not settle.** Only effort `low` was measured. How long the model thinks on a hard question, or at
+`medium` and above, is not known, so the caps for those efforts (2, 4, 6 and 8 times 2048) are a rule that gives
+more thinking more room, not data, and a deep question can still end in the "ran out of room" line. A turn that
+wrote nothing readable is logged as its own case (a warning with the effort and the cap) so an operator can see it.
+Nor is it known how often real replies meet either cap once members use it. A piece that
 the splitter already cut inside one very long sentence (its 200-character rule) was spoken before the model ran
 out of room and cannot be taken back, so a token cut can follow half of such a sentence. The hand-off lines were
 written for English and no listener has heard them on a device. Reading a cut reply aloud does not stop the model,
