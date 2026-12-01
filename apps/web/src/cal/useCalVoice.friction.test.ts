@@ -395,3 +395,29 @@ describe('Cal voice and the audiobook when no question is asked (F14)', () => {
     expect(resumes(book)).toBe(true);
   });
 });
+
+describe('Cal voice reply cut for speech (F11)', () => {
+  it('tells the panel where the voice stopped, with the reply it belongs to', async () => {
+    stubDevices(() => Promise.resolve(stream(track())));
+    const onTurnDone = vi.fn();
+    const { result } = renderHook(() => useCalVoice('club', 'conversation', undefined, { onTurnDone }));
+    await act(async () => { await result.current.start(); });
+    const ws = SlowSocket.last!;
+    act(() => ws.open());
+    act(() => { result.current.stop(); });
+    act(() => { ws.say({ type: 'transcript', text: 'a question' }); ws.say({ type: 'turnDone', outcome: 'answered', replyId: 'm_9', spokenCut: 'characters', spokenEnd: 120 }); });
+    expect(onTurnDone).toHaveBeenCalledWith('conversation', 'm_9', { spokenEnd: 120 });
+  });
+
+  it('passes nothing extra for a reply that was read whole, or cut for want of room', async () => {
+    stubDevices(() => Promise.resolve(stream(track())));
+    const onTurnDone = vi.fn();
+    const { result } = renderHook(() => useCalVoice('club', 'conversation', undefined, { onTurnDone }));
+    await act(async () => { await result.current.start(); });
+    const ws = SlowSocket.last!;
+    act(() => ws.open());
+    act(() => { result.current.stop(); });
+    act(() => { ws.say({ type: 'transcript', text: 'a question' }); ws.say({ type: 'turnDone', outcome: 'answered', replyId: 'm_9' }); });
+    expect(onTurnDone).toHaveBeenCalledWith('conversation', 'm_9');
+  });
+});

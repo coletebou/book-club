@@ -107,7 +107,8 @@ const freshClips = (): ClipReply => ({ active: false, open: null, ready: new Map
 export interface CalVoiceOptions {
   /** Save any pending book progress before the server uses it to fence the answer. */
   readonly beforeTurn?: () => Promise<void>;
-  readonly onTurnDone?: (conversationId: string, replyId?: string) => void;
+  /** `info.spokenEnd`: the offset in the reply's text where the voice stopped, when the reply was cut for speech (D357). */
+  readonly onTurnDone?: (conversationId: string, replyId?: string, info?: { readonly spokenEnd: number }) => void;
 
   /**
    * The rate a reply in this voice plays at: a narrator's voice at the listener's own speed for
@@ -772,7 +773,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
             else audioQueue.current.push(bytes);
             return;
           }
-          const msg = JSON.parse(event.data) as { type: string; seq?: number; text?: string; message?: string; voice?: ReplyVoice; mimeType?: string; outcome?: string; replyId?: string; limitReached?: boolean };
+          const msg = JSON.parse(event.data) as { type: string; seq?: number; text?: string; message?: string; voice?: ReplyVoice; mimeType?: string; outcome?: string; replyId?: string; limitReached?: boolean; spokenCut?: string; spokenEnd?: number };
           if (msg.type === 'transcript') {
             setTranscript(msg.text ?? null);
             if (!(msg.text ?? '').trim()) {
@@ -821,8 +822,10 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
             cancelCue();
             setWaiting(false);
             if (msg.outcome === 'answered' && (continuous || !interrupting.current)) {
-              if (typeof msg.replyId === 'string' && msg.replyId) optionsRef.current.onTurnDone?.(threadId, msg.replyId);
-              else if (continuous) optionsRef.current.onTurnDone?.(threadId);
+              if (typeof msg.replyId === 'string' && msg.replyId) {
+                if (msg.spokenCut === 'characters' && typeof msg.spokenEnd === 'number') optionsRef.current.onTurnDone?.(threadId, msg.replyId, { spokenEnd: msg.spokenEnd });
+                else optionsRef.current.onTurnDone?.(threadId, msg.replyId);
+              } else if (continuous) optionsRef.current.onTurnDone?.(threadId);
             }
             // A reply can finish in flight just before the server acknowledges an interruption.
             if (interrupting.current && msg.outcome !== 'aborted') return;

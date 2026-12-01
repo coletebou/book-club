@@ -50,11 +50,11 @@ const voice = vi.hoisted(() => ({
   stop: vi.fn(),
   cancel: vi.fn(),
   bargeIn: vi.fn(),
-  onTurnDone: undefined as ((id: string, replyId?: string) => void) | undefined,
+  onTurnDone: undefined as ((id: string, replyId?: string, info?: { spokenEnd?: number }) => void) | undefined,
   beforeTurn: undefined as (() => Promise<void>) | undefined,
 }));
 vi.mock('./useCalVoice', () => ({
-  useCalVoice: (_club: string, _thread: string, _speaking: unknown, options?: { onTurnDone: (id: string, replyId?: string) => void; beforeTurn?: () => Promise<void> }) => {
+  useCalVoice: (_club: string, _thread: string, _speaking: unknown, options?: { onTurnDone: (id: string, replyId?: string, info?: { spokenEnd?: number }) => void; beforeTurn?: () => Promise<void> }) => {
     voice.onTurnDone = options?.onTurnDone;
     voice.beforeTurn = options?.beforeTurn;
     return { ...voice.state, start: voice.start, stop: voice.stop, cancel: voice.cancel, bargeIn: voice.bargeIn };
@@ -225,6 +225,45 @@ describe('Cal panel threads (D183)', () => {
     api.conversation.mockResolvedValueOnce({ ...earlier, messages: [...earlier.messages, saved] });
     await act(async () => { voice.onTurnDone?.('c_rabbit', saved.id); });
     expect(screen.getByText('Fresh spoken answer')).toBeTruthy();
+  });
+
+  it('marks in the reply where the voice stopped, and keeps the whole text (F11)', async () => {
+    renderPanel();
+    await settle();
+    const earlier = details.c_rabbit!;
+    const text = 'He is late. He is very late. Nobody knows why he hurries.';
+    const spokenEnd = 'He is late. He is very late.'.length;
+    const saved = message('marked-reply', 'assistant', text);
+    api.conversation.mockResolvedValueOnce({ ...earlier, messages: [...earlier.messages, saved] });
+    await act(async () => { voice.onTurnDone?.('c_rabbit', saved.id, { spokenEnd }); });
+    const bubble = screen.getAllByTestId('cal-message-assistant').at(-1)!;
+    const cut = within(bubble).getByTestId('cal-voice-cut');
+    expect(cut.textContent).toBe('The voice stopped here. The rest is in the text below.');
+    // Before it what was read, after it the rest: nothing is lost, and the mark sits between the two.
+    expect(bubble.textContent).toBe(`He is late. He is very late.${cut.textContent}Nobody knows why he hurries.`);
+    // A reply that was read whole, or one with no mark, shows none.
+    expect(within(screen.getAllByTestId('cal-message-assistant')[0]!).queryByTestId('cal-voice-cut')).toBeNull();
+  });
+
+  it('keeps the mark when the panel is closed and opened again, and shows none for a mark that falls outside the text', async () => {
+    const first = renderPanel();
+    await settle();
+    const earlier = details.c_rabbit!;
+    const saved = message('kept-reply', 'assistant', 'One sentence. Another sentence.');
+    api.conversation.mockResolvedValueOnce({ ...earlier, messages: [...earlier.messages, saved] });
+    await act(async () => { voice.onTurnDone?.('c_rabbit', saved.id, { spokenEnd: 'One sentence.'.length }); });
+    first.unmount();
+    api.conversation.mockResolvedValue({ ...earlier, messages: [...earlier.messages, saved] });
+    renderPanel();
+    await settle();
+    expect(screen.getAllByTestId('cal-voice-cut')).toHaveLength(1);
+    cleanup();
+    const odd = message('odd-reply', 'assistant', 'Short.');
+    api.conversation.mockResolvedValue({ ...earlier, messages: [...earlier.messages, odd] });
+    renderPanel();
+    await settle();
+    await act(async () => { voice.onTurnDone?.('c_rabbit', odd.id, { spokenEnd: 500 }); });
+    expect(screen.queryByTestId('cal-voice-cut')).toBeNull();
   });
 
   it('opens on the latest thread, with its full history, and has no spoiler checkbox in the chat', async () => {

@@ -35,12 +35,30 @@ function citationLink(part: Extract<CalContentPart, { type: 'citation' }>) {
   return `/books/${part.bookId}/read?at=${part.t}`;
 }
 
+/**
+ * Where the voice stopped in a spoken reply the character cap cut (D357, U2 F11), by reply id: told by `turnDone`, kept for as long as
+ * the page lives (the stored reply has no field for it), so the panel closed and opened again still shows it.
+ */
+const spokenMarks = new Map<string, number>();
+
 function MessageBubble({ message }: { message: CalMessage }) {
   const text = message.content.find((p): p is Extract<CalContentPart, { type: 'text' }> => p.type === 'text');
   const citations = message.content.filter((p): p is Extract<CalContentPart, { type: 'citation' }> => p.type === 'citation');
+  const end = spokenMarks.get(message.id);
+  const body = text?.text ?? '';
+  // A mark outside the text, or after its last word, has nothing to say: the whole reply was read.
+  const cutAt = end !== undefined && end > 0 && body.slice(end).trim() !== '' ? end : undefined;
   return (
     <div className={`cal-msg cal-msg-${message.role}`} data-testid={`cal-message-${message.role}`}>
-      <p>{text?.text}</p>
+      {cutAt === undefined ? (
+        <p>{text?.text}</p>
+      ) : (
+        <>
+          <p>{body.slice(0, cutAt)}</p>
+          <p className="cal-voice-cut" data-testid="cal-voice-cut">The voice stopped here. The rest is in the text below.</p>
+          <p>{body.slice(cutAt).trimStart()}</p>
+        </>
+      )}
       {citations.length > 0 && (
         <ol className="cal-citations">
           {citations.map((c, i) => (
@@ -241,7 +259,8 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
   const voice = useCalVoice(clubId, conversationId, undefined, {
     replyRate,
     ...(beforeVoiceTurn ? { beforeTurn: () => beforeVoiceTurn(threadBookId) } : {}),
-    onTurnDone: (id, replyId) => {
+    onTurnDone: (id, replyId, info) => {
+      if (replyId && info) spokenMarks.set(replyId, info.spokenEnd);
       const accountGeneration = getPageUserGeneration();
       const pending = calApi.conversation(id).then((detail) => {
         if (shownThread.current !== id || voiceHistory.current?.pending !== pending || getPageUserGeneration() !== accountGeneration) return;

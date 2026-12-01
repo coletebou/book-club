@@ -8941,7 +8941,11 @@ Against the eight replies measured above (237, 379, 569, 724, 820, 837, 1311, 14
 three whole and cut the other five, so a recap or a long answer is now mostly read in the chat; the 2000 figure was chosen to
 cut none, and this one is chosen to be listened to, which is a product call, not a measurement. An operator who wants longer
 spoken replies sets `BOOKCLUB_CAL_VOICE_MAX_SPOKEN_CHARS` (400 to 20000). The cost ceiling of one turn falls with it, from about
-0.10 USD to about 0.03 USD at the price above.
+0.10 USD to about 0.03 USD at the price above. Where the voice stopped is now shown in the open chat: `turnDone` carries
+`spokenEnd`, the offset in the reply's text just after what was read, and the panel draws "The voice stopped here. The rest is
+in the text below." at that point in the reply it has open. The mark is kept in the page's memory by reply id, so the panel
+closed and opened again shows it; after a reload, or on another device, the reply is shown whole with no mark, because the stored
+reply has no field for it and this change adds no store.
 
 ## D358. The voice path asks a failed provider once more, then a named second one, and says what failed
 
