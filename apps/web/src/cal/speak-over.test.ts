@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { watchSpeakOver } from './speak-over';
+import { SpeakOverDetector, watchSpeakOver } from './speak-over';
 
 /**
  * Measurement harness (row Q3) for speaking over Cal in hands-free mode (D361).
@@ -11,10 +11,12 @@ import { watchSpeakOver } from './speak-over';
  * A run's microphone carries the room's noise (seeded), Cal's reply leaking in through a seeded room response
  * (a direct path after a delay, and 24 decaying reflections over the next 250 ms, at a leak level in dB below what
  * is played), and, in a listener run, the listener's voice from a known moment. A fake clock stands in for the
- * browser's and stand-in analysers hand the detector the 512 samples (at 48 kHz, 10.7 ms) that ended when it asks, so
+ * browser's and stand-in analysers hand the detector the 4096 samples (at 48 kHz, 85 ms) that ended when it asks, so
  * the detector's own sampling and thresholds decide. The truth of each run (when the listener began) is known to
- * the sample. Cal's reference is what a page reads from his player, with no delay; in "flag" mode the player
- * cannot be read and only its running is known.
+ * the sample. A reply is played as three clips on one audio element, whose `src` changes between them, as a streamed
+ * reply is (D354); a `captureStream()` taken during one clip carries that clip only, and goes silent after it, as
+ * Chromium's does (the review of this row proved it). Cal's reference is what a page reads from his player, with
+ * no delay; in "flag" mode the player cannot be read and only its running is known.
  *
  * Leak levels are the part this cannot know: 20 to 40 dB below what is played is what a working echo canceller
  * leaves on a laptop; the runs below go up to -8 dB, a poor one (a phone on its loudspeaker, a canceller that has
@@ -100,6 +102,8 @@ interface Built {
   /** Where Cal's audio plays (ms), as the player's running says. */
   calFromMs: number;
   calToMs: number;
+  /** The clips the reply is played in, one after another with a short gap: when each is the element's source, and when it plays. */
+  clips: { startMs: number; endMs: number; fromMs: number; toMs: number }[];
   /** When the listener's voice becomes audible (see `audibleLeadMs`), ms after the monitor started. */
   onsetMs: number | null;
   /** When the clip's first sample over 1% of full scale begins, which is earlier. */
@@ -108,6 +112,24 @@ interface Built {
 }
 
 const TAIL_MS = 600;
+/** The pause between one clip ending and the next one playing (the page starts the next as the last one ends). */
+const CLIP_GAP_MS = 40;
+
+/** Where a reply of three sentences is cut into three clips: the quietest 100 ms near a third and near two thirds, as sample numbers. */
+function splitPoints(cal: Float32Array): number[] {
+  const quietest = (from: number, to: number) => {
+    const w = RATE / 10;
+    let best = from;
+    let bestEnergy = Infinity;
+    for (let i = Math.floor(from); i + w <= to; i += w / 4) {
+      let energy = 0;
+      for (let j = i; j < i + w; j += 1) energy += cal[j]! * cal[j]!;
+      if (energy < bestEnergy) { bestEnergy = energy; best = i; }
+    }
+    return Math.round(best + w / 2);
+  };
+  return [0, quietest(cal.length * 0.2, cal.length * 0.47), quietest(cal.length * 0.53, cal.length * 0.8), cal.length];
+}
 
 function build(clips: ReturnType<typeof loadClips>, s: Scenario): Built {
   const cal = clips.cal[s.cal]!.samples;
@@ -131,6 +153,14 @@ function build(clips: ReturnType<typeof loadClips>, s: Scenario): Built {
   const leak = 10 ** (s.leakDb / 20) / norm;
   for (const t of taps) for (let i = 0; i < cal.length && start + i + t.at < total; i += 1) mic[start + i + t.at]! += cal[i]! * t.gain * leak;
 
+  const bounds = splitPoints(cal).map((sample) => s.calStartMs + (sample * 1000) / RATE);
+  const clipsMs = bounds.slice(0, -1).map((startMs, k) => ({
+    startMs,
+    endMs: bounds[k + 1]!,
+    fromMs: startMs + (k > 0 ? CLIP_GAP_MS / 2 : 0),
+    toMs: bounds[k + 1]! - (k < bounds.length - 2 ? CLIP_GAP_MS / 2 : 0),
+  }));
+
   let onsetMs: number | null = null;
   let strictOnsetMs: number | null = null;
   if (s.listener) {
@@ -150,11 +180,11 @@ function build(clips: ReturnType<typeof loadClips>, s: Scenario): Built {
     for (let i = 0; i < voice.length && from + i < total; i += 1) mic[from + i]! += voice[i]! * (s.listener.gain ?? 1);
     onsetMs = s.listener.onsetMs;
   }
-  return { mic, reference, calFromMs: s.calStartMs, calToMs: s.calStartMs + (cal.length * 1000) / RATE, onsetMs, strictOnsetMs, totalMs: (total * 1000) / RATE };
+  return { mic, reference, clips: clipsMs, calFromMs: s.calStartMs, calToMs: s.calStartMs + (cal.length * 1000) / RATE, onsetMs, strictOnsetMs, totalMs: (total * 1000) / RATE };
 }
 
 /** The samples at 48 kHz that ended at `ms`, from an 8 kHz signal, as many as `into` holds. */
-function window512(signal: Float32Array, ms: number, into: Float32Array): void {
+function windowAt(signal: Float32Array, ms: number, into: Float32Array): void {
   const end = Math.floor((ms * OUT_RATE) / 1000);
   const n = into.length;
   for (let i = 0; i < n; i += 1) {
@@ -173,7 +203,7 @@ class FakeAnalyser {
   source: object | null = null;
   getFloatTimeDomainData(samples: Float32Array) {
     const signal = this.source ? rig.feeds.get(this.source) : undefined;
-    if (signal) window512(signal, rig.clock(), samples);
+    if (signal) windowAt(signal, rig.clock(), samples);
     else samples.fill(0);
   }
 }
@@ -193,15 +223,32 @@ interface Result {
   onsetMs: number | null;
 }
 
-/** Runs the real watcher over a built scenario. `reference: false` is a player the page cannot read. */
+/**
+ * Runs the real watcher over a built scenario. `reference: false` is a player the page cannot read. Otherwise the player has
+ * `captureStream`, and each call returns a stream that carries the clip that is the source now and nothing after it.
+ */
 function run(built: Built, phaseMs: number, reference: boolean): Result {
   const micStream = {};
-  const refStream = { getAudioTracks: () => [{}] };
-  rig = { feeds: new Map([[micStream, built.mic], [refStream, built.reference]]), clock: () => performance.now() - began + phaseMs };
+  rig = { feeds: new Map([[micStream, built.mic]]), clock: () => performance.now() - began + phaseMs };
+  /** The clip that is the element's source now: the last one whose turn has come. */
+  const sourceNow = () => built.clips.reduce((found, clip, k) => (rig.clock() >= clip.startMs ? k : found), -1);
+  const playing = () => built.clips.some((clip) => rig.clock() >= clip.fromMs && rig.clock() < clip.toMs);
   const player = {
-    get paused() { return !(rig.clock() >= built.calFromMs && rig.clock() < built.calToMs); },
+    get paused() { return !playing(); },
+    get currentSrc() { const k = sourceNow(); return k < 0 ? '' : `blob:clip-${k}`; },
     ended: false,
-    ...(reference ? { captureStream: () => refStream } : {}),
+    ...(reference ? {
+      captureStream: () => {
+        const clip = built.clips[Math.max(0, sourceNow())]!;
+        const stream = { getAudioTracks: () => [{ readyState: 'live' }] };
+        const carried = new Float32Array(built.reference.length);
+        const from = Math.round((clip.startMs * RATE) / 1000);
+        const to = Math.round((clip.endMs * RATE) / 1000);
+        carried.set(built.reference.subarray(from, to), from);
+        rig.feeds.set(stream, carried);
+        return stream;
+      },
+    } : {}),
   } as unknown as HTMLMediaElement;
   const began = performance.now();
   let firedAt: number | null = null;
@@ -216,7 +263,7 @@ function naive(built: Built, phaseMs: number): number | null {
   const frame = new Float32Array(512); // the shipped detector's own window (D273)
   let run = 0;
   for (let ms = phaseMs + 350; ms < built.totalMs; ms += 50) {
-    window512(built.mic, ms, frame);
+    windowAt(built.mic, ms, frame);
     let energy = 0;
     for (const sample of frame) energy += sample * sample;
     run = Math.sqrt(energy / 512) > 0.035 ? run + 1 : 0;
@@ -374,4 +421,85 @@ describe('speaking over Cal (row Q3)', { timeout: 60_000 }, () => {
     }
     writeFileSync(process.env.SPEAK_OVER_REPORT!, `${JSON.stringify({ report, sweep }, null, 1)}\n`);
   }, 300_000);
+});
+
+describe('the reading of what Cal plays follows the source of the element (review of row Q3)', () => {
+  const LEVEL = 0.2;
+  const steady = (seconds: number, level: number) => new Float32Array(RATE * seconds).fill(level);
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  /** An element whose source changes between clips, and a `captureStream` that gives each call a stream of that call's clip alone. */
+  function rigWithClips(tracksFor: (call: number) => { readyState: string }[]) {
+    const micStream = {};
+    rig = { feeds: new Map([[micStream, steady(30, 0)]]), clock: () => performance.now() };
+    let calls = 0;
+    const live: object[] = [];
+    const player = {
+      paused: false,
+      ended: false,
+      currentSrc: 'blob:clip-0',
+      captureStream: () => {
+        calls += 1;
+        const stream = { getAudioTracks: () => tracksFor(calls) };
+        // A stream taken for a clip carries that clip's sound; it is silent once the element has gone on to another source.
+        const mine = player.currentSrc;
+        live.push(stream);
+        rig.feeds.set(stream, steady(30, LEVEL));
+        const feed = rig.feeds.get(stream)!;
+        const silenceWhenGone = setInterval(() => { if (player.currentSrc !== mine) { feed.fill(0); clearInterval(silenceWhenGone); } }, 5);
+        return stream;
+      },
+    };
+    // The spy calls through: it only records what the watcher asked the rule at each read.
+    const spy = vi.spyOn(SpeakOverDetector.prototype, 'step');
+    const steps = { get all() { return spy.mock.calls.map(([, , reference, playing]) => ({ reference, playing })); } };
+    const watcher = watchSpeakOver(micStream as MediaStream, () => [player as unknown as HTMLMediaElement], () => {});
+    return { player, watcher, steps, calls: () => calls };
+  }
+
+  it('reads Cal again after the element goes on to the next clip, with a new tap for each source', () => {
+    const { player, watcher, steps, calls } = rigWithClips(() => [{ readyState: 'live' }]);
+    const lastRead = () => steps.all.at(-1)!.reference;
+    vi.advanceTimersByTime(1000);
+    expect(calls()).toBe(1);
+    expect(lastRead()).toBeGreaterThan(0.15);
+    player.currentSrc = 'blob:clip-1';
+    vi.advanceTimersByTime(1000);
+    expect(calls()).toBe(2);
+    expect(lastRead()).toBeGreaterThan(0.15);
+    player.currentSrc = 'blob:clip-2';
+    vi.advanceTimersByTime(1000);
+    expect(calls()).toBe(3);
+    expect(lastRead()).toBeGreaterThan(0.15);
+    // No read in the whole run was a dead zero while Cal played.
+    expect(steps.all.filter((step) => step.playing && step.reference === 0)).toEqual([]);
+    watcher.stop();
+  });
+
+  it('does not read a new tap as quiet while it fills: for that moment the reference is unknown (flag mode), never zero', () => {
+    const { player, watcher, steps } = rigWithClips(() => [{ readyState: 'live' }]);
+    vi.advanceTimersByTime(1000);
+    const before = steps.all.length;
+    player.currentSrc = 'blob:clip-1';
+    vi.advanceTimersByTime(300);
+    const after = steps.all.slice(before);
+    expect(after[0]!.reference).toBeNull();
+    expect(after.at(-1)!.reference).toBeGreaterThan(0.15);
+    expect(after.every((step) => step.reference === null || step.reference > 0.15)).toBe(true);
+    watcher.stop();
+  });
+
+  it('is in flag mode while the new source has no live audio track, and reads it once it has one', () => {
+    // The second source gives a stream with no track (or only an ended one) for its first three asks.
+    const { player, watcher, steps, calls } = rigWithClips((call) => (call >= 2 && call <= 4 ? (call === 3 ? [{ readyState: 'ended' }] : []) : [{ readyState: 'live' }]));
+    vi.advanceTimersByTime(1000);
+    player.currentSrc = 'blob:clip-1';
+    const before = steps.all.length;
+    vi.advanceTimersByTime(150);
+    expect(steps.all.slice(before).every((step) => step.reference === null)).toBe(true);
+    vi.advanceTimersByTime(1000);
+    expect(calls()).toBeGreaterThanOrEqual(5);
+    expect(steps.all.at(-1)!.reference).toBeGreaterThan(0.15);
+    watcher.stop();
+  });
 });

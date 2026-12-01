@@ -87,15 +87,22 @@ export class SpeakOverDetector {
 /** A media element that Firefox's older name for `captureStream` may be on. */
 type Capturable = HTMLMediaElement & { mozCaptureStream?: () => MediaStream };
 
-/** What reads one element's sound: nothing, when the browser will not let the page (or not yet). */
+/** What reads one element's sound, for one source of it: nothing, when the browser will not let the page (or not yet). */
 interface ReferenceTap {
+  /** The source the tap was made for: a reply is played as clip after clip on one element, and a tap is good for one clip. */
+  readonly src: string;
   readonly analyser: AnalyserNode | null;
   readonly samples: Float32Array<ArrayBuffer> | null;
+  readonly source: MediaStreamAudioSourceNode | null;
   readonly tries: number;
+  /** When the analyser holds a whole window of the clip's sound; before, it reads low and is not trusted. */
+  readonly readyAt: number;
 }
 
 /** An element whose sound cannot be read is asked this many times (it may only have no audio track yet) before it is taken as unreadable. */
 const TAP_TRIES = 20;
+/** A new tap's analyser has not yet filled its window of samples: until it has, the reference is unknown rather than low. */
+const TAP_WARMUP_MS = 100;
 
 const level = (analyser: AnalyserNode, samples: Float32Array<ArrayBuffer>): number => {
   analyser.getFloatTimeDomainData(samples);
@@ -130,18 +137,29 @@ export function watchSpeakOver(
   const samples = new Float32Array(analyser.fftSize);
   const detector = new SpeakOverDetector();
   const taps = new WeakMap<HTMLMediaElement, ReferenceTap>();
-  const tap = (el: HTMLMediaElement): ReferenceTap => {
+  /**
+   * A streamed reply (D354) changes the element's `src` for every clip, and a captured stream stays with the track it was
+   * made with: that track goes dead after the clip it was taken in (the review of this row proved it in Chromium). So a tap
+   * lasts one source; when the source changes the old one is dropped and a new one is made from a fresh `captureStream()`.
+   */
+  const tap = (el: HTMLMediaElement, now: number): ReferenceTap => {
+    const src = el.currentSrc || el.src || '';
     const before = taps.get(el);
-    if (before && (before.analyser || before.tries >= TAP_TRIES)) return before;
-    let found: ReferenceTap = { analyser: null, samples: null, tries: (before?.tries ?? 0) + 1 };
+    const same = before?.src === src;
+    if (before && same && (before.analyser || before.tries >= TAP_TRIES)) return before;
+    if (before && !same) {
+      try { before.source?.disconnect(); } catch { /* already gone */ }
+    }
+    let found: ReferenceTap = { src, analyser: null, samples: null, source: null, tries: same ? before.tries + 1 : 1, readyAt: 0 };
     try {
       const media = el as Capturable;
       const captured = media.captureStream?.() ?? media.mozCaptureStream?.();
-      if (captured && captured.getAudioTracks().length > 0) {
+      if (captured && captured.getAudioTracks().some((track) => track.readyState !== 'ended')) {
         const tapAnalyser = context.createAnalyser();
         tapAnalyser.fftSize = WINDOW_SAMPLES;
-        context.createMediaStreamSource(captured).connect(tapAnalyser);
-        found = { analyser: tapAnalyser, samples: new Float32Array(tapAnalyser.fftSize), tries: found.tries };
+        const source = context.createMediaStreamSource(captured);
+        source.connect(tapAnalyser);
+        found = { ...found, analyser: tapAnalyser, samples: new Float32Array(tapAnalyser.fftSize), source, readyAt: now + TAP_WARMUP_MS };
       }
     } catch {
       // No reference from this element: it is told apart by running alone.
@@ -156,9 +174,9 @@ export function watchSpeakOver(
     const running = elements.filter((el) => !el.paused && !el.ended);
     let reference: number | null = null;
     for (const el of running) {
-      const { analyser: tapAnalyser, samples: tapSamples } = tap(el);
-      if (!tapAnalyser || !tapSamples) {
-        // One of the sounds cannot be read: the reference is not whole, so none of it is trusted.
+      const { analyser: tapAnalyser, samples: tapSamples, readyAt } = tap(el, now);
+      if (!tapAnalyser || !tapSamples || now < readyAt) {
+        // One of the sounds cannot be read (or not yet): the reference is not whole, so none of it is trusted, and it is not zero.
         reference = null;
         break;
       }
