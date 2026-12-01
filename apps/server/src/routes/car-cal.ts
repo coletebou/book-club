@@ -120,6 +120,8 @@ export function carCalRoutes(app: FastifyInstance, ctx: AppContext): void {
       let bytes = 0;
       await speakCalReply({
         ctx, tts, clubId: book.club_id, userId: user.id, signal: controller.signal,
+        // A retry or the second provider is checked as strongly as the first request was: the session, the book and the consent.
+        verifyAccess: requireOriginalAccount,
         onAudioChunk: (chunk) => {
           bytes += chunk.length;
           if (bytes > CAR_CAL_AUDIO_MAX_BYTES) throw new HttpError(502, 'spoken_answer_too_large', 'The spoken answer was too long.');

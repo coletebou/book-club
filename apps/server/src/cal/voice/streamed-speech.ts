@@ -1,4 +1,5 @@
-import { type TtsProvider, type TtsVoice } from './types';
+import { type VoiceProviderError } from './errors';
+import { newSpeechTurn, type ProviderIdentity, type TtsProvider, type TtsVoice } from './types';
 
 /**
  * The speaker of a reply that is spoken while it is still being written (D354): pieces of text go
@@ -23,8 +24,8 @@ export interface StreamedSpeechOptions {
   readonly onChunk: (chunk: Uint8Array) => void;
   readonly onClipEnd: (seq: number) => void;
   readonly onEnd: () => void;
-  /** One synthesis was requested of the provider (whatever became of its delivery): for the cost log. */
-  readonly onSynthesized: (text: string, fromCache: boolean) => void;
+  /** One synthesis was requested of the provider (whatever became of its delivery): for the cost log. `servedBy` is set when a second provider spoke it (D358). */
+  readonly onSynthesized: (text: string, fromCache: boolean, servedBy?: ProviderIdentity) => void;
   /**
    * The most characters of the reply to speak (D357), counted over the pieces as they are joined with a space. The first piece that
    * would pass it, and every piece after, is dropped, and `cutLine` is spoken instead. Pieces are usually whole sentences (the
@@ -34,6 +35,8 @@ export interface StreamedSpeechOptions {
    */
   readonly maxChars?: number;
   readonly cutLine?: string;
+  /** A provider failure the retry and the second provider got past, for the operator's log (D358). */
+  readonly onProviderFailure?: (error: VoiceProviderError) => void;
 }
 
 export class StreamedSpeech {
@@ -47,6 +50,8 @@ export class StreamedSpeech {
   private offered = 0;
   private capped = false;
   private readonly done: Promise<void>;
+  /** What this turn's providers have done so far (D358): this speaker is one turn, so it is dropped with it. */
+  private readonly turn = newSpeechTurn();
 
   constructor(private readonly options: StreamedSpeechOptions) {
     this.signal = AbortSignal.any([options.signal, this.stop.signal]);
@@ -139,13 +144,27 @@ export class StreamedSpeech {
     }
     this.options.onClipStart(seq);
     let fromCache = false;
+    let servedBy: ProviderIdentity | undefined;
     try {
-      for await (const chunk of this.options.tts.speak(text, { signal: this.signal, voice: this.options.voice, onCacheHit: () => { fromCache = true; } })) {
+      const speak = this.options.tts.speak(text, {
+        signal: this.signal,
+        voice: this.options.voice,
+        onCacheHit: () => { fromCache = true; },
+        onProvider: (provider) => { servedBy = provider; },
+        // A retry, or the second provider, is a new request to a recipient: the turn is asked again whether it may send it (D358).
+        beforeAttempt: () => {
+          this.options.verify();
+          this.signal.throwIfAborted();
+        },
+        turn: this.turn,
+        ...(this.options.onProviderFailure ? { onFailure: this.options.onProviderFailure } : {}),
+      });
+      for await (const chunk of speak) {
         if (this.signal.aborted) break;
         this.options.onChunk(chunk);
       }
     } finally {
-      this.options.onSynthesized(text, fromCache);
+      this.options.onSynthesized(text, fromCache, servedBy);
     }
     if (!this.signal.aborted) this.options.onClipEnd(seq);
   }

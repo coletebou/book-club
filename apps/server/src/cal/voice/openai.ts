@@ -1,4 +1,7 @@
+import { ProviderCall, DEFAULT_STT_TIMEOUT_MS, DEFAULT_TTS_TIMEOUT_MS, defaultFetch, statusFailure, streamedWithin } from './provider-call';
 import { type SpeakOptions, type SttOptions, type SttProvider, type SttResult, type TtsProvider, type TtsVoice } from './types';
+
+type Fetch = typeof fetch;
 
 /** USD per minute of audio sent to gpt-transcribe (D280), checked 2026-11-28. */
 const STT_PRICE_PER_MINUTE = 0.0045;
@@ -10,17 +13,33 @@ export class OpenAiSttProvider implements SttProvider {
   readonly model = 'gpt-transcribe';
   readonly estimatedCostUsdPerMinute = STT_PRICE_PER_MINUTE;
 
-  constructor(private readonly apiKey: string) {}
+  private readonly fetchImpl: Fetch;
+  private readonly timeoutMs: number;
+
+  constructor(
+    private readonly apiKey: string,
+    options: { readonly fetchImpl?: Fetch; readonly timeoutMs?: number } = {},
+  ) {
+    this.fetchImpl = options.fetchImpl ?? defaultFetch;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_STT_TIMEOUT_MS;
+  }
 
   async transcribe(audio: Uint8Array, mimeType: string, options?: SttOptions): Promise<SttResult> {
     const form = new FormData();
     form.append('model', this.model);
     form.append('file', new Blob([audio], { type: mimeType }), `audio.${extFor(mimeType)}`);
-    const res = await fetch('https://api.openai.com/v1/audio/transcriptions', { method: 'POST', headers: { authorization: `Bearer ${this.apiKey}` }, body: form, ...(options?.signal ? { signal: options.signal } : {}) });
-    if (!res.ok) throw new Error(`OpenAI STT failed: ${res.status} ${await res.text()}`);
-    const body = (await res.json()) as { text: string };
-    const minutes = (options?.durationSeconds ?? audio.byteLength / 16_000) / 60;
-    return { text: body.text, costUsd: minutes * this.estimatedCostUsdPerMinute };
+    const call = new ProviderCall('stt', 'OpenAI STT', this.timeoutMs, options?.signal);
+    try {
+      const body = await call.within(async () => {
+        const res = await this.fetchImpl('https://api.openai.com/v1/audio/transcriptions', { method: 'POST', headers: { authorization: `Bearer ${this.apiKey}` }, body: form, signal: call.signal });
+        if (!res.ok) throw statusFailure('stt', 'OpenAI STT', res.status, await res.text());
+        return (await res.json()) as { text: string };
+      }, options?.timeoutMs);
+      const minutes = (options?.durationSeconds ?? audio.byteLength / 16_000) / 60;
+      return { text: body.text, costUsd: minutes * this.estimatedCostUsdPerMinute };
+    } finally {
+      call.dispose();
+    }
   }
 }
 
@@ -29,25 +48,43 @@ export class OpenAiTtsProvider implements TtsProvider {
   readonly model = 'tts-1';
   readonly outputMimeType = 'audio/mpeg';
 
+  private readonly fetchImpl: Fetch;
+  private readonly timeoutMs: number;
+
   constructor(
     private readonly apiKey: string,
     readonly voice = 'alloy',
-  ) {}
+    options: { readonly fetchImpl?: Fetch; readonly timeoutMs?: number } = {},
+  ) {
+    this.fetchImpl = options.fetchImpl ?? defaultFetch;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TTS_TIMEOUT_MS;
+  }
 
   /** OpenAI has no narrator voices: a narrator's ElevenLabs voice is not one it can speak (D223). */
   accepts(voice: TtsVoice): boolean {
     return voice.kind === 'cal';
   }
 
-  async *speak(text: string, { signal }: SpeakOptions): AsyncIterable<Uint8Array> {
-    const res = await fetch('https://api.openai.com/v1/audio/speech', {
-      method: 'POST',
-      signal,
-      headers: { authorization: `Bearer ${this.apiKey}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ model: this.model, voice: this.voice, input: text, response_format: 'mp3' }),
-    });
-    if (!res.ok || !res.body) throw new Error(`OpenAI TTS failed: ${res.status} ${res.ok ? '' : await res.text()}`);
-    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) yield chunk;
+  async *speak(text: string, { signal, firstAudioTimeoutMs }: SpeakOptions): AsyncIterable<Uint8Array> {
+    const call = new ProviderCall('tts', 'OpenAI TTS', this.timeoutMs, signal);
+    try {
+      yield* streamedWithin(
+        call,
+        async () => {
+          const answer = await this.fetchImpl('https://api.openai.com/v1/audio/speech', {
+            method: 'POST',
+            signal: call.signal,
+            headers: { authorization: `Bearer ${this.apiKey}`, 'content-type': 'application/json' },
+            body: JSON.stringify({ model: this.model, voice: this.voice, input: text, response_format: 'mp3' }),
+          });
+          if (!answer.ok || !answer.body) throw statusFailure('tts', 'OpenAI TTS', answer.status, answer.ok ? '' : await answer.text());
+          return answer.body;
+        },
+        firstAudioTimeoutMs,
+      );
+    } finally {
+      call.dispose();
+    }
   }
 }
 

@@ -5,6 +5,7 @@ import { calBackendConfig } from '../cal/backend';
 import { calConsentFor } from '../cal/consent';
 import { CAL_REPLY_PENDING, calRepliesFor } from '../cal/reply-lifetime';
 import { calBudgetSpent, conversationById, settingsFor } from '../cal/store';
+import { voiceFailureMessage, VoiceProviderError } from '../cal/voice/errors';
 import { runVoiceTurn } from '../cal/voice/pipeline';
 import { voiceRateLimiterFor } from '../cal/voice/transcription';
 import { sttProviderFor, ttsProviderFor } from '../cal/voice';
@@ -224,8 +225,8 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
         sendTurn({ type: 'turnDone', ...result, ...(bounded && handsFreeTurns >= CAL_HANDS_FREE_MAX_TURNS ? { limitReached: true } : {}) });
       }).catch((err: unknown) => {
         if (controller.signal.aborted) return;
-        ctx.log.error({ err, conversationId }, 'cal voice turn failed');
-        send({ type: 'error', message: 'Cal had trouble with that. Try again.' });
+        ctx.log.error({ err, conversationId, ...(err instanceof VoiceProviderError ? { stage: err.stage, provider: err.provider, failure: err.failure, status: err.status, timedOut: err.timedOut } : {}) }, 'cal voice turn failed');
+        send({ type: 'error', message: voiceFailureMessage(err) ?? 'Cal had trouble with that. Try again.' });
       }).finally(() => {
         releaseReply();
         if (abort === controller) abort = null;

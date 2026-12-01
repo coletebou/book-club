@@ -8932,6 +8932,112 @@ chat shows the whole reply.
 Tests: `spoken-cap.test.ts`, `speech-splitter.test.ts`, `cal-voice-stream.test.ts`, `anthropic.test.ts` and
 `mantle.test.ts` (the configuration).
 
+## D358. The voice path asks a failed provider once more, then a named second one, and says what failed
+
+**Decision.** A spoken turn's speech calls (D160, D167) are bounded, retried where that is safe, covered by a
+second provider the operator names, and when they fail the listener is told which kind of failure it was and what to
+do. The consent, access and spoiler checks, the model, the persona and what is logged are as they were (D168, D223,
+D354). The code is `cal/voice/errors.ts`, `provider-call.ts`, `resilient.ts` and the two providers.
+
+1. **Deadlines.** Speech to text has `CAL_STT_TIMEOUT_SECONDS` (default 20) for the request and its answer.
+   Text to speech has `CAL_TTS_TIMEOUT_SECONDS` (default 10) for the first audio of a sentence, one clock from the
+   request to that first piece, and again for each piece after it. The clock runs only while a provider is being waited
+   on, never while the listener is taking a piece. Each setting is at least 1 second (less would make every call fail),
+   and an empty value counts as unset. Before this, speech to text had no deadline of its own (a dictation had 20 s from its route, a spoken turn
+   none) and text to speech none at all, so a provider that went quiet held the turn open until the listener left.
+2. **One bounded retry, only where it is safe.** A call that failed on a 5xx, a 429, a 408 or a broken connection is
+   asked again once, 250 ms later. Not after a timeout (the wait is already spent: the next step is the second
+   provider), not after a refused key or an exhausted quota (asking again changes nothing), not when the listener has
+   left. A transcription is safe to repeat (it changes nothing; the bill is logged for what answered). A synthesis is
+   safe to repeat only before any of its audio has reached the listener: after the first piece it is never retried and
+   never switched, because a second voice would speak the sentence over the first. The deadline of a provider covers its
+   retry: the pause and the second request have what is left of it (`budgetMs` of the resilient wrappers, the same number
+   as the setting), and a retry that would be given less than half a second of it is not sent: a billed request that
+   cannot answer in that time only holds the turn up, so the turn goes to the second provider, or fails, at once.
+3. **A second provider, only when the operator names it.** `CAL_STT_FALLBACK_PROVIDER` and
+   `CAL_TTS_FALLBACK_PROVIDER` (`none`, `elevenlabs` or `openai`; default `none`). It is used when it is named, has a
+   key, is not the first provider and the first is real (the stand-in is never backed up). It gets the same bounded
+   tries and the same refusals. A recording the provider refused as unintelligible (400, 415, 422) or too long (413)
+   goes nowhere else: it is the listener's to fix. A narrator's reply (D223) is never spoken by a provider that cannot
+   speak that voice, nor in another audio format than the client was told at `speakingStart`; Cal's own voice is. Each
+   provider keeps its own spoken-reply copies (the cache key already names the provider), so a backup's voice is never
+   served later as the first provider's. The cost log names the provider that answered and prices it at its own rate.
+4. **What is told.** The privacy policy lists a named second provider with what it receives and when ("only when
+   ElevenLabs cannot turn it into text"), and the consent members give (D272) changes with it, so they are asked
+   again; with none named neither changes by a byte. The listener's message: the voice service is not answering (try
+   again, or type); the recording could not be made out (check the microphone); it was too long (shorter); and, when
+   the answer was written and saved but could not be spoken, where it is. A failure that is not the speech providers' keeps
+   "Cal had trouble with that. Try again." The operator sees a warn line for each provider failure the retry or the
+   second provider got past (stage, provider, status, whether it timed out; never the recording, the words, the
+   provider's answer or a key), and a refused key or quota (401, 402, 403) says so, since the listener's message cannot.
+5. **Every new request asks the turn again.** The turn checks consent and access before its first request, but a retry or
+   the second provider can start a whole deadline later. Both wrappers take a `beforeAttempt` check in the call's options
+   and run it before each request but the first (the turn's own `verifyActive`, or the consent check of a dictation or a
+   CarPlay answer, which re-runs the route's own check of the session, the book and the consent). If it throws, nothing more
+   is sent and what it threw ends the call. A member who withdrew consent, signed out or left the club, while a sentence
+   waited out a stalled provider, is not sent to the second one. A dictation whose client has gone also sends nothing
+   new: its first request may settle (so the charge is logged), but no retry and no second provider are asked.
+6. **A provider that stalled is not waited for twice in a turn.** The turn's speaker (`StreamedSpeech`, which lives for
+   exactly one turn) hands every sentence the same small `SpeechTurn` memo. When a provider times out before it sends any
+   audio, later sentences of that turn start at the other provider, so a stalled first provider costs one deadline per
+   turn, not one per sentence (it used to cost the full deadline on each of up to 2000 characters of sentences). The memo
+   is passed in the call, not kept in the provider: nothing outlives the turn, nothing is shared between turns or members,
+   and a provider that has not timed out (a 5xx, a refused key) is not remembered. When every provider has stalled in the
+   turn, all are tried again.
+
+**Why not the obvious thing.** The brief's plain reading is "fall back to the second provider whenever both have a
+key". `OPENAI_API_KEY` is set on most servers for embeddings (D161), so that would have started sending members'
+recordings to OpenAI on a server whose members consented to ElevenLabs alone; consent here is per recipient and per
+what they receive (D272). Naming it is the operator saying so, and the policy and the consent say so too.
+
+**Rejected.** Retrying on a timeout (doubles the wait of the case that already waited longest). Retrying or switching
+mid-synthesis (a double voice). One deadline for everything (a transcription of a long clip and the first byte of a
+sentence are not the same wait). Wrapping the first provider and its backup in one cache (the backup's audio would be
+served as the first provider's voice). Telling the listener the provider's own wording (it names keys and quotas).
+
+**Bounds.** Each provider gets one budget for its part of a call, its retry included. With defaults the longest a
+transcription can take before the listener is told is 20 s without a second provider and 40 s with one; the first audio of
+a sentence 10 s and 20 s, and once a first provider has stalled in a turn, 10 s once for the turn and then only the second
+provider's own time for each sentence. (The first version said 41 s and 21 s and was wrong: the first audio ran two clocks,
+one to the headers and a new one to the first piece, and a transcription that failed fast was asked again with a full new
+deadline, up to about 80 s.) These
+deadlines bound one provider call; the bound on a whole spoken turn (D357: output tokens and characters read aloud) sits
+above them and shortens what is spoken, not how long one call may take.
+
+**With the spoken-turn bounds (D357).** Both hold at once. The retry and the second provider work per sentence, so a
+sentence is still never spoken twice: when the character cap is reached while a sentence waits for its retry, that
+sentence is spoken once, by the retry or the second provider, and only then the hand-off line. The hand-off line is a
+clip like any other: it is checked for access and consent before it is synthesised, has the same deadlines, one retry and
+second provider, is logged at the price of the provider that spoke it, and if it cannot be spoken the listener gets the
+"saved in this conversation" message. A deadline is armed only while a provider is being waited on, so the time the
+speaker stays closed after the cap (the model still writing) counts against nothing. A reply cut by the cap, or by
+`max_tokens`, is whole in the chat as before.
+
+**Not done.** Dictation (`routes/dictation.ts`) shares the retry and the second provider (it asks the same
+`sttProviderFor`) and keeps its single "Could not transcribe that recording. Try again." (a 502 the web client already
+reads); it has no timer of its own now, because a signal that aborts is read as the listener leaving and a 20 s one equal to the
+provider's deadline kept it from ever reaching the second provider. CarPlay and Siri answers (`routes/car-cal.ts`) get the
+deadlines, the retry and the second provider through the same cached provider and keep their own errors. A fallback that
+answered is logged by what it cost and by its provider in the cost log, and a failure it covered by the warn line above.
+The cost log under-counts a failed attempt: a failed transcription is logged once at the first provider's rate when the
+duration is known (dictation), whatever the number of attempts or providers, and a first attempt that timed out and was
+then covered is not logged; the estimate is bounded (at most 4 calls) but the spend cap sees less than was spent. A 400 or
+422 is always read as "the recording was unclear", from the providers' documentation and not from observed bodies; one
+caused by our own request (a retired model id) would say so wrongly and skip the second provider. The deadline relies on
+the request honouring its abort, as `fetch` does; only a scripted stream has stood in for a real socket.
+
+Tests: `cal-voice-providers.test.ts` (both providers against hand-written recorded responses, errors included),
+`cal-voice-tts-cache.test.ts` (a sentence cut off by a barge-in, or one that failed part-way, is never kept; the
+sentences before it are), `cal-voice-resilience.test.ts` (classification and deadlines), `cal-voice-fallback.test.ts`
+(retry and fallback rules), `cal-voice-wiring.test.ts` (settings, the second provider only when named, its own cache
+copies, the policy and the consent), `cal-voice-errors.test.ts` (what the listener is told over the real WebSocket,
+through the real providers on a scripted network), `cal-voice-cap-resilience.test.ts` (with D357: the cap reached
+while a retry or a second provider is pending, the hand-off line through the same deadline, retry, second provider and
+access check, the closed speaker counting against no deadline; and after review: consent withdrawn while a retry or the
+second provider is pending, a stalled provider remembered for the turn, one clock for the first audio, a budget that
+covers the retry), `dictation.test.ts` (a stalled first provider, the second answers), `cal-consent.test.ts` (a version-2
+grant is not carried over to a named second speech provider).
+
 ## D359. A voice note whose recording could not be prepared says why to its writer, and can be tried again
 
 **Decision.** D141 lets a voice note play as its own bytes when ffmpeg fails on it. That is kept, but
