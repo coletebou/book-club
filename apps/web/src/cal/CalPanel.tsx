@@ -14,7 +14,7 @@ import { listeningCaptureAllowed } from '../player/native-bridge';
 import { type CalContentPart, type CalConversationSummary, type CalMessage, calApi } from '../lib/cal-api';
 import { draftStorageKey, readStoredDraft, writeStoredDraft } from '../lib/composer-drafts';
 import { streamCalMessage } from './text-reply';
-import { type CalVoiceMode, type ReplyVoice, useCalVoice } from './useCalVoice';
+import { type CalVoiceMode, type CalVoiceState, type ReplyVoice, useCalVoice } from './useCalVoice';
 import './cal.css';
 
 const restoredCalDrafts = new EventTarget();
@@ -143,6 +143,15 @@ export function replyVoiceLine(v: Extract<ReplyVoice, { kind: 'narrator' }>): st
 /** A narrator's reply plays at the listener's own speed for the book, times the server's correction for the narrator's pace (D223); Cal's own at 1. */
 export function narratorReplyRate(v: ReplyVoice, listenerSpeed: number): number {
   return v.kind === 'narrator' ? listenerSpeed * (v.rate ?? 1) : 1;
+}
+
+/** What the status line says of a voice turn, push-to-talk or hands-free, in the phase it is in (F1, F6). Empty when nothing is under way. */
+function voiceStatus(voice: Pick<CalVoiceState, 'connecting' | 'recording' | 'replying' | 'speaking' | 'waiting' | 'handsFree'>): string {
+  if (voice.connecting) return 'Connecting…';
+  if (voice.recording) return voice.handsFree ? 'Listening…' : 'Recording…';
+  if (voice.replying) return 'Cal is speaking…';
+  if (voice.handsFree || voice.waiting || voice.speaking) return 'Waiting for Cal…';
+  return '';
 }
 
 export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeVoiceTurn, onClose }: CalPanelProps) {
@@ -483,10 +492,13 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
     });
   };
 
+  /** Cal is talking, or his voice is being prepared (F8): the one button then stops him, and starts nothing. */
+  const calTalking = voice.speaking || voice.replying;
   const talk = async (mode: CalVoiceMode = 'push-to-talk') => {
     if (voice.handsFree) return voice.cancel();
     if (voice.recording) return voice.stop();
-    if (voice.speaking) return voice.bargeIn();
+    if (voice.connecting) return voice.cancel();
+    if (calTalking) return voice.bargeIn();
     if (busy || loadingThread || voiceStart.current || !listeningCaptureAllowed() || document.hidden) return;
     const attempt = Symbol();
     voiceStart.current = attempt;
@@ -567,6 +579,8 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
   }
 
   const showingThreads = view === 'threads';
+  // One meaning for the button at a time (F8): stop the recording, cancel the connecting, stop Cal, or talk.
+  const micLabel = voice.recording ? 'Stop talking to Cal' : voice.connecting ? 'Cancel' : calTalking ? 'Stop Cal' : 'Talk to Cal';
 
   return (
     <Modal
@@ -666,7 +680,7 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
           ) : null}
           <div className="cal-hint cal-voice-status" role="status" data-testid="cal-voice-status">
             {voiceThread === conversationId && voice.error ? <span className="cal-error">{voice.error}</span>
-              : voice.handsFree ? (voice.recording ? 'Listening…' : voice.replying ? 'Cal is speaking…' : 'Waiting for Cal…') : ''}
+              : voiceStatus(voice)}
           </div>
           <form
             className="cal-input"
@@ -707,13 +721,14 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
               <button
                 type="button"
                 className={`icon-btn cal-mic${voice.recording ? ' is-recording' : ''}`}
-                aria-label={voice.recording ? 'Stop talking to Cal' : 'Talk to Cal'}
-                title={voice.recording ? 'Stop talking to Cal' : 'Talk to Cal'}
-                // Never off while recording or Cal is talking: this same button is how either is stopped.
-                disabled={(busy || loadingThread) && !voice.recording && !voice.speaking}
+                aria-label={micLabel}
+                title={micLabel}
+                aria-busy={voice.connecting || undefined}
+                // Never off while recording, connecting or Cal is talking: this same button is how each is stopped.
+                disabled={(busy || loadingThread) && !voice.recording && !voice.connecting && !calTalking}
                 onClick={() => void talk()}
               >
-                <Icon name={voice.recording ? 'stop' : 'headphones'} size={18} />
+                <Icon name={voice.recording || calTalking ? 'stop' : 'headphones'} size={18} />
               </button>
             )}
             <button type="submit" className="icon-btn" aria-label="Send" data-testid="cal-send" disabled={busy || loadingThread || !draft.trim()}>

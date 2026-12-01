@@ -38,8 +38,11 @@ vi.mock('../player/pauseWhile', () => ({ usePauseAudiobookWhile: () => undefined
 
 /** A stand-in for push-to-talk (jsdom has no microphone): a turn's state is set by each test. */
 const voice = vi.hoisted(() => ({
-  state: { supported: true, handsFree: false, handsFreeSupported: false, recording: false, speaking: false, replying: false, transcript: null as string | null, error: null as string | null, busy: false },
+  state: { supported: true, handsFree: false, handsFreeSupported: false, recording: false, speaking: false, replying: false, connecting: false, waiting: false, transcript: null as string | null, error: null as string | null, busy: false },
   start: vi.fn((_inConversation?: string) => Promise.resolve()),
+  stop: vi.fn(),
+  cancel: vi.fn(),
+  bargeIn: vi.fn(),
   onTurnDone: undefined as ((id: string, replyId?: string) => void) | undefined,
   beforeTurn: undefined as (() => Promise<void>) | undefined,
 }));
@@ -47,7 +50,7 @@ vi.mock('./useCalVoice', () => ({
   useCalVoice: (_club: string, _thread: string, _speaking: unknown, options?: { onTurnDone: (id: string, replyId?: string) => void; beforeTurn?: () => Promise<void> }) => {
     voice.onTurnDone = options?.onTurnDone;
     voice.beforeTurn = options?.beforeTurn;
-    return { ...voice.state, start: voice.start, stop: vi.fn(), bargeIn: vi.fn() };
+    return { ...voice.state, start: voice.start, stop: voice.stop, cancel: voice.cancel, bargeIn: voice.bargeIn };
   },
 }));
 
@@ -99,7 +102,7 @@ beforeEach(() => {
     handlers.onDone?.(message(`reply-${text}`, 'assistant', `Answer to ${text}`));
   });
   vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => setTimeout(() => cb(0), 0));
-  voice.state = { supported: true, handsFree: false, handsFreeSupported: false, recording: false, speaking: false, replying: false, transcript: null, error: null, busy: false };
+  voice.state = { supported: true, handsFree: false, handsFreeSupported: false, recording: false, speaking: false, replying: false, connecting: false, waiting: false, transcript: null, error: null, busy: false };
   // jsdom lays nothing out, so it has no scrollTo for the panel's keep-the-latest-in-view effect.
   Element.prototype.scrollTo = vi.fn();
 });
@@ -516,6 +519,52 @@ describe('Cal panel threads (D183)', () => {
     view.rerender(<MemoryRouter><CalPanel clubId="club_1" bookId={null} onClose={() => undefined} /></MemoryRouter>);
     expect(status()).toBe('Cal is speaking…');
     expect(screen.getByRole('button', { name: 'Interrupt reply' })).toBeTruthy();
+  });
+
+  it('says in words what push-to-talk is doing in every phase (F6), and that it is connecting (F1, F16)', async () => {
+    const view = renderPanel();
+    await settle();
+    const status = () => screen.getByTestId('cal-voice-status').textContent;
+    const show = (state: Partial<typeof voice.state>) => {
+      voice.state = { ...voice.state, ...state };
+      view.rerender(<MemoryRouter><CalPanel clubId="club_1" bookId={null} onClose={() => undefined} /></MemoryRouter>);
+    };
+    expect(status()).toBe('');
+    show({ busy: true, connecting: true });
+    expect(status()).toBe('Connecting…');
+    show({ connecting: false, recording: true });
+    expect(status()).toBe('Recording…');
+    show({ recording: false, waiting: true });
+    expect(status()).toBe('Waiting for Cal…');
+    show({ waiting: false, speaking: true });
+    expect(status()).toBe('Waiting for Cal…');
+    show({ replying: true });
+    expect(status()).toBe('Cal is speaking…');
+    show({ busy: false, speaking: false, replying: false });
+    expect(status()).toBe('');
+  });
+
+  it('marks the talk button busy while connecting, and lets it cancel', async () => {
+    voice.state = { ...voice.state, busy: true, connecting: true };
+    renderPanel();
+    await settle();
+    const button = screen.getByRole('button', { name: 'Cancel' });
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    expect(button.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(button);
+    expect(voice.cancel).toHaveBeenCalledOnce();
+  });
+
+  it.each([{ speaking: true, replying: false }, { speaking: false, replying: true }, { speaking: true, replying: true }])('has one meaning for the talk button while Cal is speaking or replying: Stop Cal, and no new recording (%o)', async (state) => {
+    voice.state = { ...voice.state, busy: true, ...state };
+    renderPanel();
+    await settle();
+    const button = screen.getByRole('button', { name: 'Stop Cal' });
+    expect(button.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(button);
+    await settle();
+    expect(voice.bargeIn).toHaveBeenCalledOnce();
+    expect(voice.start).not.toHaveBeenCalled();
   });
 
   it('the voice transcript belongs to the thread it was spoken in', async () => {

@@ -136,6 +136,8 @@ export interface CalVoiceState {
   readonly busy: boolean;
   /** A turn was asked for and nothing is recorded yet: the microphone or the connection is still being set up (F1). */
   readonly connecting: boolean;
+  /** The question is in and the reply has not begun (D355): Cal is thinking (F6). */
+  readonly waiting: boolean;
   /** Start a turn; `inConversation` names the thread when it was only just created (D183), before a re-render has passed it in. */
   start(inConversation?: string, mode?: CalVoiceMode): Promise<void>;
   stop(): void;
@@ -940,5 +942,5 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   const captureAllowed = useListeningCaptureAllowed();
   const supported = captureAllowed && supportsVoiceRecording();
   const handsFreeSupported = supported && typeof AudioContext === 'function';
-  return { supported, handsFreeSupported, handsFree, recording, speaking, replying, transcript, replyVoice, error, busy, connecting, start, stop, cancel: resetSession, bargeIn };
+  return { supported, handsFreeSupported, handsFree, recording, speaking, replying, transcript, replyVoice, error, busy, connecting, waiting, start, stop, cancel: resetSession, bargeIn };
 }
