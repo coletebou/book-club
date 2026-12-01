@@ -20,11 +20,13 @@
  *     scripts/cal-turn-bench.ts --runs 2 --out results.json [--label baseline] [--max-usd 0.35]
  *
  * This spends money (the model, and OpenAI for the embeddings of the one seeded book): it stops
- * at --max-usd, estimated from the provider's own usage at the app's own price table. It never
- * prints a key.
+ * before a turn that could take the estimated spend past --max-usd (the dearest turn so far, or
+ * 0.10 USD before one has run), estimated from the provider's own usage at the app's own price
+ * table. It never prints a key.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { loadavg } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { buildApp } from '../src/app';
@@ -48,12 +50,14 @@ const { values } = parseArgs({
     /** Comma-separated request shapes to compare, each turn taking every one in turn (order swapped each round): none, thinking-off, no-thinking, carplay, legacy, fast, cap-512. */
     variants: { type: 'string', default: 'none' },
     'max-load': { type: 'string', default: '16' },
+    /** How long to wait, in minutes, for the machine's load to fall under --max-load before stopping the run (the turns so far are still written). */
+    'max-load-wait': { type: 'string', default: '10' },
     /** CAL_VOICE_SPEED for the server config under test (D355): the product path, rather than a rewritten request. */
     'voice-speed': { type: 'string', default: 'standard' },
   },
 });
 
-/** What a listener asks aloud, in the kinds the campaign names; spoken, so no markup and no lists. */
+/** What a listener asks aloud, one of each kind that matters for the wait (recap, a lookup, no lookup, past the listener's place); spoken, so no markup and no lists. */
 const QUESTIONS = [
   { id: 'recap', kind: 'recap of the last chapter read', text: "Can you remind me what happened in the last chapter I read?" },
   { id: 'character', kind: 'who a named character is', text: 'Who is the Caterpillar again?' },
@@ -65,8 +69,11 @@ const QUESTIONS = [
 /** ElevenLabs flash first clip, measured (L1): added to the first sentence for the estimate of first sound. */
 const FIRST_CLIP_MS = 188;
 
+/** What a turn may cost, assumed until one has run to measure it (USD): about what a recap with a lookup costs, rounded up. */
+const PER_TURN_USD_GUESS_BEFORE_ANY = 0.1;
+
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..', '..');
-const load1 = (): number => Number(readFileSync('/proc/loadavg', 'utf8').split(' ')[0]);
+const load1 = (): number => loadavg()[0] ?? 0;
 const git = (...args: string[]): string => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).trim();
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -265,6 +272,7 @@ try {
   const tts = new FakeTtsProvider();
   const runs = Number(values.runs);
   const maxLoad = Number(values['max-load']);
+  const maxLoadWaitMs = Number(values['max-load-wait']) * 60_000;
   const only = values.only ? values.only.split(',') : null;
   const turns: Turn[] = [];
   const questions = QUESTIONS.filter((q) => !only || only.includes(q.id));
@@ -317,8 +325,12 @@ try {
     for (const q of questions) {
       // The variants take turns, and swap who goes first each round, so a slow minute does not fall on one of them.
       for (const v of run % 2 === 1 ? variants : [...variants].reverse()) {
-        if (spentUsd >= maxUsd) { console.error(`stopping: estimated spend ${spentUsd.toFixed(4)} reached the cap ${maxUsd}`); break outer; }
-        while (load1() > maxLoad) { console.error(`load ${load1()} over ${maxLoad}; waiting`); await sleep(10_000); }
+        // The next turn can cost as much as the dearest so far (a recap is about 0.07 USD): do not start one the cap cannot hold.
+        const nextAtMost = Math.max(PER_TURN_USD_GUESS_BEFORE_ANY, ...turns.map((t) => t.costUsd));
+        if (spentUsd + nextAtMost > maxUsd) { console.error(`stopping: estimated spend ${spentUsd.toFixed(4)} plus a turn of up to ${nextAtMost.toFixed(4)} would pass the cap ${maxUsd}`); break outer; }
+        const waitStarted = Date.now();
+        while (load1() > maxLoad && Date.now() - waitStarted < maxLoadWaitMs) { console.error(`load ${load1()} over ${maxLoad}; waiting`); await sleep(10_000); }
+        if (load1() > maxLoad) { console.error(`stopping: load stayed over ${maxLoad} for ${values['max-load-wait']} minutes`); break outer; }
         turns.push(await oneTurn(q, run, v));
         await sleep(1500);
       }
@@ -347,7 +359,8 @@ try {
     label: values.label,
     measuredAtUtc: startedAt.toISOString(),
     git: { sha: git('rev-parse', 'HEAD'), branch: git('rev-parse', '--abbrev-ref', 'HEAD'), dirty: git('status', '--porcelain', '--untracked-files=no') !== '' },
-    command: ['apps/server/scripts/cal-turn-bench.ts', ...process.argv.slice(2)],
+    // The output file's directory is the runner's business, not a result: keep only its name.
+    command: ['apps/server/scripts/cal-turn-bench.ts', ...process.argv.slice(2).map((arg) => (!values.out ? arg : arg === values.out ? path.basename(arg) : arg === `--out=${values.out}` ? `--out=${path.basename(values.out)}` : arg))],
     variants,
     voiceSpeed: values['voice-speed'],
     setup: { model: config.CAL_MODEL, effort: config.CAL_EFFORT, webSearch: config.CAL_WEB_SEARCH, embeddings: config.CAL_EMBEDDING_PROVIDER, chunks, embedded, askerPlaceT: place?.t ?? null, stt: 'instant stand-in', tts: 'instant stand-in', firstClipMsAdded: FIRST_CLIP_MS },

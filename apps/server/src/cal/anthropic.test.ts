@@ -138,7 +138,7 @@ describe('runChatTurn', () => {
 
   it('counts a fast request at the standard price when the response says it was served at the standard speed', async () => {
     const { owner, club } = await setupOwner(t);
-    const served = (speed: 'standard' | 'fast' | null): FinalMessage => ({ ...textOnly('Hello there.'), usage: { ...usage, speed } as Anthropic.Usage });
+    const served = (speed: 'standard' | 'fast' | null): FinalMessage => ({ ...textOnly('Hello there.'), usage: { ...usage, speed } });
     for (const speed of ['standard', 'fast', null] as const) {
       await runChatTurn(
         { ctx: t.ctx, embeddings: null, model: new ScriptedModel([served(speed)]) },
