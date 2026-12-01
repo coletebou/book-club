@@ -1,3 +1,4 @@
+import { ProviderCall, DEFAULT_STT_TIMEOUT_MS, DEFAULT_TTS_TIMEOUT_MS, defaultFetch, statusFailure, streamedWithin } from './provider-call';
 import { type SpeakOptions, type SttOptions, type SttProvider, type SttResult, type TtsProvider, type TtsVoice, type TtsVoiceSettings } from './types';
 
 /** $ per minute of audio transcribed (Scribe), checked 2026-10-28. Logged for the spend cap, never billed from this. */
@@ -14,18 +15,34 @@ export class ElevenLabsSttProvider implements SttProvider {
   readonly model = 'scribe_v1';
   readonly estimatedCostUsdPerMinute = STT_PRICE_PER_MINUTE;
 
-  constructor(private readonly apiKey: string) {}
+  private readonly fetchImpl: Fetch;
+  private readonly timeoutMs: number;
+
+  constructor(
+    private readonly apiKey: string,
+    options: { readonly fetchImpl?: Fetch; readonly timeoutMs?: number } = {},
+  ) {
+    this.fetchImpl = options.fetchImpl ?? defaultFetch;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_STT_TIMEOUT_MS;
+  }
 
   async transcribe(audio: Uint8Array, mimeType: string, options?: SttOptions): Promise<SttResult> {
     const form = new FormData();
     form.append('model_id', this.model);
     form.append('file', new Blob([audio], { type: mimeType }), 'audio');
-    const res = await fetch(`${API}/v1/speech-to-text`, { method: 'POST', headers: { 'xi-api-key': this.apiKey }, body: form, ...(options?.signal ? { signal: options.signal } : {}) });
-    if (!res.ok) throw new Error(`ElevenLabs STT failed: ${res.status} ${await res.text()}`);
-    const body = (await res.json()) as { text: string };
-    // Estimate from encoded bytes when the caller has no verified duration.
-    const minutes = (options?.durationSeconds ?? audio.byteLength / 16_000) / 60;
-    return { text: body.text, costUsd: minutes * this.estimatedCostUsdPerMinute };
+    const call = new ProviderCall('stt', 'ElevenLabs STT', this.timeoutMs, options?.signal);
+    try {
+      const body = await call.within(async () => {
+        const res = await this.fetchImpl(`${API}/v1/speech-to-text`, { method: 'POST', headers: { 'xi-api-key': this.apiKey }, body: form, signal: call.signal });
+        if (!res.ok) throw statusFailure('stt', 'ElevenLabs STT', res.status, await res.text());
+        return (await res.json()) as { text: string };
+      });
+      // Estimate from encoded bytes when the caller has no verified duration.
+      const minutes = (options?.durationSeconds ?? audio.byteLength / 16_000) / 60;
+      return { text: body.text, costUsd: minutes * this.estimatedCostUsdPerMinute };
+    } finally {
+      call.dispose();
+    }
   }
 }
 
@@ -45,7 +62,8 @@ export class ElevenLabsTtsProvider implements TtsProvider {
   constructor(
     private readonly apiKey: string,
     private readonly voiceId: string,
-    private readonly fetchImpl: Fetch = fetch,
+    private readonly fetchImpl: Fetch = defaultFetch,
+    private readonly timeoutMs: number = DEFAULT_TTS_TIMEOUT_MS,
   ) {}
 
   accepts(voice: TtsVoice): boolean {
@@ -65,14 +83,22 @@ export class ElevenLabsTtsProvider implements TtsProvider {
 
   async *speak(text: string, options: SpeakOptions): AsyncIterable<Uint8Array> {
     const { voiceId, body } = this.requestFor(text, options.voice);
-    const res = await this.fetchImpl(`${API}/v1/text-to-speech/${encodeURIComponent(voiceId)}/stream?output_format=mp3_44100_128`, {
-      method: 'POST',
-      signal: options.signal,
-      headers: { 'xi-api-key': this.apiKey, 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok || !res.body) throw new Error(`ElevenLabs TTS failed: ${res.status} ${res.ok ? '' : await res.text()}`);
-    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) yield chunk;
+    const call = new ProviderCall('tts', 'ElevenLabs TTS', this.timeoutMs, options.signal);
+    try {
+      const res = await call.within(async () => {
+        const answer = await this.fetchImpl(`${API}/v1/text-to-speech/${encodeURIComponent(voiceId)}/stream?output_format=mp3_44100_128`, {
+          method: 'POST',
+          signal: call.signal,
+          headers: { 'xi-api-key': this.apiKey, 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (!answer.ok || !answer.body) throw statusFailure('tts', 'ElevenLabs TTS', answer.status, answer.ok ? '' : await answer.text());
+        return answer;
+      });
+      yield* streamedWithin(call, res.body as unknown as AsyncIterable<Uint8Array>);
+    } finally {
+      call.dispose();
+    }
   }
 }
 

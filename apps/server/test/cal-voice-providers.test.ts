@@ -98,13 +98,15 @@ describe('ElevenLabs speech-to-text (Scribe)', () => {
   });
 
   it('hands the caller\'s signal to the request, so a barge-in stops the upload', async () => {
-    const sent = cannedFetch(Response.json(scribe));
+    const sent: Sent[] = [];
+    vi.stubGlobal('fetch', (input: Parameters<typeof fetch>[0], init: RequestInit = {}) => {
+      sent.push({ url: input instanceof Request ? input.url : String(input), init });
+      return new Promise<Response>((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(init.signal!.reason as Error), { once: true }));
+    });
     const controller = new AbortController();
-    await new ElevenLabsSttProvider('k').transcribe(clip, 'audio/wav', { signal: controller.signal });
-    const signal = sent[0]!.init.signal!;
-    expect(signal.aborted).toBe(false);
-    controller.abort();
-    expect(signal.aborted).toBe(true);
+    const pending = new ElevenLabsSttProvider('k').transcribe(clip, 'audio/wav', { signal: controller.signal });
+    controller.abort(new DOMException('barge-in', 'AbortError'));
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   });
 });
 
