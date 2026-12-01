@@ -8555,3 +8555,37 @@ after progress has moved. The player-lane visibility contract keeps private
 notes author-only on every read path. If that contract is absent, Siri reports that private
 notes are unavailable. Cancelling before submission leaves no note. A save already committed
 when Siri stops is a private note, and the UUID prevents duplicate writes of that invocation.
+
+## D350. The audio engine pauses a player before it lets it go
+
+A member heard two audiobook streams at once in CarPlay. The native engine (D130) holds one
+`expo-audio` player and makes a new one for each source. Before opening the next source it
+called `remove()` on the old player and nothing else. On iOS, expo-audio 58's `remove()` takes
+the player off the module's registry and unregisters its session keeper. It does not pause the
+AVPlayer. The AVPlayer stops only when JavaScript collects the player object, and with the page
+asleep in a car that can take minutes. So any source change during playback left the old
+stream sounding under the new one: another book or chapter chosen in CarPlay, a CarPlay start
+over what the phone played, a phone tap over the car's book, or a restore after a failed car
+start. A player off the registry is also out of reach of expo-audio's interruption handling.
+Chapter advance did not show it, because the finished player was already silent, and `unload`
+did not, because it paused first.
+
+The engine now lets a player go in one place, `retirePlayer`: pause, then `remove()`. `load`
+and `unload` both use it. `unload` also clears the lock-screen controls, as before. A source
+change leaves them in place so Now Playing does not blank while the next track opens.
+
+One path remains while the next source opens. expo-audio sends the lock screen's and the car's
+Play to its last lock-screen player, natively, and that is still the old player until the new
+one takes the lock screen (after its first seek, D196 and D241). The engine therefore keeps
+listening to a player it let go, and pauses it if it ever reports playing. Its statuses still
+never reach the page or the saved place.
+
+Rejected: releasing the shared object at once (`release()`), which clears Now Playing while a
+car start seeks; `setActiveForLockScreen(false)` on the old player, for the same reason;
+`keepAudioSessionActive`, which changes when other apps get the session back; and one player
+reused with `replace()` for every source, a larger change to the load sequencing (PR #13) and
+its recovery paths than this defect needs. Pausing the old player lets expo-audio release the
+session 100 ms later if nothing plays, which a track's natural end already does today.
+
+The tests model the real behaviour, players whose `remove()` does not stop them, and assert at
+most one plays after each source change (`NativeAudioEngine.test.ts`, "one audible stream").
