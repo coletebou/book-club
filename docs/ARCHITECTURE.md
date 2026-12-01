@@ -414,7 +414,7 @@ messages the client uses to pause an audiobook while Cal talks, and a `bargeIn` 
 whatever is still being generated. A client that asks (`streamSpeech` in its `start` message) is
 spoken to while Cal is still writing: after `speakingStart`, one `clipStart`/audio/`clipEnd` per
 sentence, each clip a whole file, then `speakingEnd` (D354). Provider adapters (ElevenLabs, OpenAI, and a fake for tests) are
-pluggable through config; `scripts/cal-voice-bench.ts` measures real latency to pick the default.
+pluggable through config; `apps/server/scripts/cal-voice-bench.ts` measures real latency to pick the default.
 
 **Cal's shelf (D163).** A member can feed Cal a PDF/EPUB/TXT/MD upload or a URL beyond the club's
 own books; URLs are fetched through an SSRF-safe fetch (hostname and every redirect resolved and
