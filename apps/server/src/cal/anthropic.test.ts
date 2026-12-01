@@ -130,8 +130,25 @@ describe('runChatTurn', () => {
     };
     expect(await ask()).not.toHaveProperty('speed');
     expect(await ask(true)).toMatchObject({ speed: 'fast', thinking: { type: 'adaptive' }, output_config: { effort: 'low' }, max_tokens: 16_000 });
-    const costs = t.ctx.db.all<{ cost_usd: number }>('SELECT cost_usd FROM cal_cost_log WHERE club_id = ? ORDER BY rowid', [club.id]);
+    const costs = t.ctx.db.all<{ cost_usd: number; provider: string }>('SELECT cost_usd, provider FROM cal_cost_log WHERE club_id = ? ORDER BY rowid', [club.id]);
     expect(costs.map((c) => c.cost_usd)).toEqual([expect.closeTo(0.00012, 8), expect.closeTo(0.00024, 8)]);
+    // A row that was billed at fast mode's price says so, so that an admin can tell it later.
+    expect(costs.map((c) => c.provider)).toEqual(['anthropic', 'anthropic-fast']);
+  });
+
+  it('counts a fast request at the standard price when the response says it was served at the standard speed', async () => {
+    const { owner, club } = await setupOwner(t);
+    const served = (speed: 'standard' | 'fast' | null): FinalMessage => ({ ...textOnly('Hello there.'), usage: { ...usage, speed } as Anthropic.Usage });
+    for (const speed of ['standard', 'fast', null] as const) {
+      await runChatTurn(
+        { ctx: t.ctx, embeddings: null, model: new ScriptedModel([served(speed)]) },
+        { clubId: club.id, userId: await userId(owner), wholeSeries: false, contextLine: '', history: [], message: 'hi', fast: true },
+      );
+    }
+    const costs = t.ctx.db.all<{ cost_usd: number; provider: string }>('SELECT cost_usd, provider FROM cal_cost_log WHERE club_id = ? ORDER BY rowid', [club.id]);
+    // Served standard: the standard price. Served fast, or not said (as asked): twice the price.
+    expect(costs.map((c) => c.cost_usd)).toEqual([expect.closeTo(0.00012, 8), expect.closeTo(0.00024, 8), expect.closeTo(0.00024, 8)]);
+    expect(costs.map((c) => c.provider)).toEqual(['anthropic', 'anthropic-fast', 'anthropic-fast']);
   });
 
   it('goes on at the standard speed when fast mode is rate limited before anything was written, and counts that at the standard price (D355)', async () => {

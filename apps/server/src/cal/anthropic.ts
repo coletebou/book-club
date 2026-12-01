@@ -265,10 +265,11 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
   /** Tokens billed at fast mode's price, counted once more at the standard rate in the cost log. */
   let fastInputTokens = 0;
   let fastOutputTokens = 0;
-  const countUsage = (input: number, output: number) => {
+  /** `served` is the speed the provider says it ran the request at, when it says (a stream that failed does not): else what was asked. */
+  const countUsage = (input: number, output: number, served?: 'standard' | 'fast' | null) => {
     inputTokens += input;
     outputTokens += output;
-    if (ranFast()) { fastInputTokens += input; fastOutputTokens += output; }
+    if (ranFast() && served !== 'standard') { fastInputTokens += input; fastOutputTokens += output; }
   };
 
   try {
@@ -329,7 +330,7 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
         model = config.CAL_SOL_MODEL;
         response = await call();
       }
-      countUsage(response.usage.input_tokens, response.usage.output_tokens);
+      countUsage(response.usage.input_tokens, response.usage.output_tokens, response.usage.speed);
       req.signal?.throwIfAborted();
 
       const textBlocks = response.content.filter((b): b is Anthropic.TextBlock => b.type === 'text');
@@ -365,7 +366,8 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
           clubId: req.clubId,
           userId: req.userId,
           kind: 'chat',
-          provider: usedSol ? 'mantle-sol' : 'anthropic',
+          // A row that includes tokens billed at fast mode's price says so (D355).
+          provider: usedSol ? 'mantle-sol' : fastInputTokens || fastOutputTokens ? 'anthropic-fast' : 'anthropic',
           model,
           inputUnits: inputTokens,
           outputUnits: outputTokens,
