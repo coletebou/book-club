@@ -272,7 +272,7 @@ describe('the stated bounds hold at small deadlines (D358, S3)', () => {
     const tts = new ResilientTtsProvider(
       new ElevenLabsTtsProvider('k', 'voice', first.fetch, 300),
       new OpenAiTtsProvider('k', 'alloy', { fetchImpl: second.fetch, timeoutMs: 300 }),
-      { backoffMs: 0, budgetMs: 300 },
+      { backoffMs: 0, budgetMs: 300, minRetryMs: 0 },
     );
     const started = Date.now();
     expect(await drain(tts.speak('Hello.', { signal: new AbortController().signal }))).toEqual([5]);

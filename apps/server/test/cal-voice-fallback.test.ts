@@ -399,7 +399,7 @@ describe('a provider\'s budget covers its retry (D358, S3)', () => {
 
   it('gives the retry of a transcription what is left of the provider\'s budget, not a new one', async () => {
     const primary = new TimedStt('elevenlabs', [{ after: 60, error: failure('stt', 'down-retryable') }]);
-    await new ResilientSttProvider(primary, null, { backoffMs: 10, budgetMs: 300 }).transcribe(new Uint8Array(1), 'audio/wav');
+    await new ResilientSttProvider(primary, null, { backoffMs: 10, budgetMs: 300, minRetryMs: 0 }).transcribe(new Uint8Array(1), 'audio/wav');
     expect(primary.offered[0]).toBeUndefined();
     expect(primary.offered[1]).toBeGreaterThan(0);
     expect(primary.offered[1]).toBeLessThanOrEqual(300 - 60 - 10);
@@ -415,7 +415,7 @@ describe('a provider\'s budget covers its retry (D358, S3)', () => {
 
   it('gives the retry of a synthesis what is left of the first-audio budget', async () => {
     const primary = new TimedTts('elevenlabs', [{ after: 60, error: failure('tts', 'down-retryable') }]);
-    await heard(new ResilientTtsProvider(primary, null, { backoffMs: 10, budgetMs: 300 }).speak('Hi.', options()));
+    await heard(new ResilientTtsProvider(primary, null, { backoffMs: 10, budgetMs: 300, minRetryMs: 0 }).speak('Hi.', options()));
     expect(primary.offered[0]).toBeUndefined();
     expect(primary.offered[1]).toBeGreaterThan(0);
     expect(primary.offered[1]).toBeLessThanOrEqual(300 - 60 - 10);
@@ -427,5 +427,33 @@ describe('a provider\'s budget covers its retry (D358, S3)', () => {
     await heard(new ResilientTtsProvider(primary, fallback, { backoffMs: 0, budgetMs: 100 }).speak('Hi.', options()));
     expect(primary.offered).toHaveLength(1);
     expect(fallback.offered).toEqual([undefined]);
+  });
+
+  // Half a second is the default floor: the retry is sent only when it would be given at least that. The budgets here are a
+  // second, so a failure at 600 ms leaves under half a second and one at 100 ms leaves most of it.
+  it('does not retry a transcription that would be given under half a second, and does when it would get more', async () => {
+    const late = new TimedStt('elevenlabs', [{ after: 600, error: failure('stt', 'down-retryable') }, { after: 0 }]);
+    const lateFallback = new TimedStt('openai', [{ after: 0 }]);
+    await new ResilientSttProvider(late, lateFallback, { backoffMs: 10, budgetMs: 1_000 }).transcribe(new Uint8Array(1), 'audio/wav');
+    expect(late.offered).toHaveLength(1);
+    expect(lateFallback.offered).toEqual([undefined]);
+
+    const early = new TimedStt('elevenlabs', [{ after: 100, error: failure('stt', 'down-retryable') }, { after: 0 }]);
+    await new ResilientSttProvider(early, null, { backoffMs: 10, budgetMs: 1_000 }).transcribe(new Uint8Array(1), 'audio/wav');
+    expect(early.offered).toHaveLength(2);
+    expect(early.offered[1]).toBeGreaterThanOrEqual(500);
+  });
+
+  it('does not retry a synthesis that would be given under half a second, and does when it would get more', async () => {
+    const late = new TimedTts('elevenlabs', [{ after: 600, error: failure('tts', 'down-retryable') }, { after: 0 }]);
+    const lateFallback = new TimedTts('openai', [{ after: 0 }]);
+    await heard(new ResilientTtsProvider(late, lateFallback, { backoffMs: 10, budgetMs: 1_000 }).speak('Hi.', options()));
+    expect(late.offered).toHaveLength(1);
+    expect(lateFallback.offered).toEqual([undefined]);
+
+    const early = new TimedTts('elevenlabs', [{ after: 100, error: failure('tts', 'down-retryable') }, { after: 0 }]);
+    await heard(new ResilientTtsProvider(early, null, { backoffMs: 10, budgetMs: 1_000 }).speak('Hi.', options()));
+    expect(early.offered).toHaveLength(2);
+    expect(early.offered[1]).toBeGreaterThanOrEqual(500);
   });
 });

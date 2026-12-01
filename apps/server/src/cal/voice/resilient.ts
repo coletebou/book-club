@@ -22,6 +22,12 @@ import { CAL_VOICE, type SpeakOptions, type SttOptions, type SttProvider, type S
  */
 
 const BACKOFF_MS = 250;
+/**
+ * The least a retry may be given. A 503 that arrives with a few milliseconds of the budget left would send a billed request
+ * that cannot answer (a speech provider needs a few hundred milliseconds even to start), count as a stall in a synthesis, and
+ * ask the member's consent again for nothing; the turn goes to the second provider, or fails, instead.
+ */
+const MIN_RETRY_MS = 500;
 
 export interface ResilienceOptions {
   /** Wait before the one retry. */
@@ -31,6 +37,8 @@ export interface ResilienceOptions {
    * audio. The retry and the pause before it count against it. Unset: the retry has the provider's own full deadline.
    */
   readonly budgetMs?: number;
+  /** The least of the budget a retry may be given; a retry that would get less is not sent. Default 500 ms. Only used with a budget. */
+  readonly minRetryMs?: number;
 }
 
 function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
@@ -57,6 +65,7 @@ export class ResilientSttProvider implements SttProvider {
   readonly estimatedCostUsdPerMinute?: number;
   private readonly backoffMs: number;
   private readonly budgetMs: number | undefined;
+  private readonly minRetryMs: number;
 
   constructor(
     private readonly primary: SttProvider,
@@ -68,6 +77,7 @@ export class ResilientSttProvider implements SttProvider {
     if (primary.estimatedCostUsdPerMinute !== undefined) this.estimatedCostUsdPerMinute = primary.estimatedCostUsdPerMinute;
     this.backoffMs = options.backoffMs ?? BACKOFF_MS;
     this.budgetMs = options.budgetMs;
+    this.minRetryMs = options.minRetryMs ?? MIN_RETRY_MS;
   }
 
   async transcribe(audio: Uint8Array, mimeType: string, options?: SttOptions): Promise<SttResult> {
@@ -105,7 +115,7 @@ export class ResilientSttProvider implements SttProvider {
       await sleep(this.backoffMs, signal);
       signal?.throwIfAborted();
       const left = remaining(this.budgetMs, startedAt);
-      if (left !== undefined && left <= 0) throw error;
+      if (left !== undefined && left < this.minRetryMs) throw error;
       options?.beforeAttempt?.();
       try {
         return await attempt(left);
@@ -123,6 +133,7 @@ export class ResilientTtsProvider implements TtsProvider {
   readonly outputMimeType: string;
   private readonly backoffMs: number;
   private readonly budgetMs: number | undefined;
+  private readonly minRetryMs: number;
 
   constructor(
     private readonly primary: TtsProvider,
@@ -134,6 +145,7 @@ export class ResilientTtsProvider implements TtsProvider {
     this.outputMimeType = primary.outputMimeType;
     this.backoffMs = options.backoffMs ?? BACKOFF_MS;
     this.budgetMs = options.budgetMs;
+    this.minRetryMs = options.minRetryMs ?? MIN_RETRY_MS;
   }
 
   accepts(voice: TtsVoice): boolean {
@@ -161,7 +173,7 @@ export class ResilientTtsProvider implements TtsProvider {
       const startedAt = Date.now();
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const left = attempt === 0 ? undefined : remaining(this.budgetMs, startedAt);
-        if (left !== undefined && left <= 0) break;
+        if (left !== undefined && left < this.minRetryMs) break;
         // Every request but the turn's first is a new one to a recipient: the turn must still be allowed to send it.
         if (requests > 0) beforeAttempt?.();
         requests += 1;

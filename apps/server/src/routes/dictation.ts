@@ -86,7 +86,12 @@ export function dictationRoutes(app: FastifyInstance, ctx: AppContext): void {
         // call settles under the providers' deadlines (CAL_STT_TIMEOUT_SECONDS for each, D358) and a successful result is still
         // logged. A timer here would cut that short, and a provider reads a signal that aborts as the listener leaving, so it
         // would also stop the retry and the second provider from being asked.
-        beforeAttempt: () => requireClubCalConsent(ctx, clubId, user.id, config),
+        // A retry, or the second provider, is a new request to a recipient: not for a clip whose answer the client has left (the first request
+        // may settle, so its charge is logged, but nothing new is sent), and not once consent is withdrawn.
+        beforeAttempt: () => {
+          disconnected.signal.throwIfAborted();
+          requireClubCalConsent(ctx, clubId, user.id, config);
+        },
       });
       return disconnected.signal.aborted ? reply : { text: text.trim() };
     } catch (error) {

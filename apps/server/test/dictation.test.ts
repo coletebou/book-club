@@ -405,6 +405,39 @@ describe('dictation', () => {
     }
   });
 
+  it('sends no retry and asks no second provider once the client has left (D358)', async () => {
+    const both = await makeTestApp({
+      CAL_STT_PROVIDER: 'elevenlabs', ELEVENLABS_API_KEY: 'test-only', CAL_STT_FALLBACK_PROVIDER: 'openai', OPENAI_API_KEY: 'test-only',
+    });
+    try {
+      const { owner: member, club: testClub } = await setupOwner(both);
+      await allowCal(member);
+      const leaving = new AbortController();
+      const realFetch = globalThis.fetch;
+      const asked: string[] = [];
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
+        const url = String(input);
+        if (url.startsWith(`${both.baseUrl}/`)) return realFetch(input, options);
+        asked.push(url);
+        // The first try fails in a way worth another, and the client goes away while it does.
+        leaving.abort();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return new Response('unavailable', { status: 503 });
+      });
+      const body = new FormData();
+      body.append('file', new Blob([new Uint8Array(tone)], { type: 'audio/wav' }), 'clip.wav');
+      const response = await realFetch(`${both.baseUrl}/api/clubs/${testClub.id}/dictation`, {
+        method: 'POST', headers: { cookie: member.cookieHeader, origin: both.baseUrl }, body, signal: leaving.signal,
+      }).catch((err: unknown) => err);
+      expect(response).toMatchObject({ name: 'AbortError' });
+      // Long enough for the retry's pause (250 ms) to end and the retry, or the second provider, to be sent if anything would send it.
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      expect(asked).toEqual(['https://api.elevenlabs.io/v1/speech-to-text']);
+    } finally {
+      await closeApp(both);
+    }
+  });
+
   it('sends decoded dictation to the supported OpenAI file-transcription model and logs its rate', async () => {
     const openai = await makeTestApp({ CAL_STT_PROVIDER: 'openai', OPENAI_API_KEY: 'test-only' });
     try {

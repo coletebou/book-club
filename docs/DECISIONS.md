@@ -8943,7 +8943,8 @@ D354). The code is `cal/voice/errors.ts`, `provider-call.ts`, `resilient.ts` and
    safe to repeat only before any of its audio has reached the listener: after the first piece it is never retried and
    never switched, because a second voice would speak the sentence over the first. The deadline of a provider covers its
    retry: the pause and the second request have what is left of it (`budgetMs` of the resilient wrappers, the same number
-   as the setting), and a retry that finds nothing left is not sent.
+   as the setting), and a retry that would be given less than half a second of it is not sent: a billed request that
+   cannot answer in that time only holds the turn up, so the turn goes to the second provider, or fails, at once.
 3. **A second provider, only when the operator names it.** `CAL_STT_FALLBACK_PROVIDER` and
    `CAL_TTS_FALLBACK_PROVIDER` (`none`, `elevenlabs` or `openai`; default `none`). It is used when it is named, has a
    key, is not the first provider and the first is real (the stand-in is never backed up). It gets the same bounded
@@ -8963,8 +8964,10 @@ D354). The code is `cal/voice/errors.ts`, `provider-call.ts`, `resilient.ts` and
 5. **Every new request asks the turn again.** The turn checks consent and access before its first request, but a retry or
    the second provider can start a whole deadline later. Both wrappers take a `beforeAttempt` check in the call's options
    and run it before each request but the first (the turn's own `verifyActive`, or the consent check of a dictation or a
-   CarPlay answer). If it throws, nothing more is sent and what it threw ends the call. A member who withdrew consent, or
-   left the club, while a sentence waited out a stalled provider is not sent to the second one.
+   CarPlay answer, which re-runs the route's own check of the session, the book and the consent). If it throws, nothing more
+   is sent and what it threw ends the call. A member who withdrew consent, signed out or left the club, while a sentence
+   waited out a stalled provider, is not sent to the second one. A dictation whose client has gone also sends nothing
+   new: its first request may settle (so the charge is logged), but no retry and no second provider are asked.
 6. **A provider that stalled is not waited for twice in a turn.** The turn's speaker (`StreamedSpeech`, which lives for
    exactly one turn) hands every sentence the same small `SpeechTurn` memo. When a provider times out before it sends any
    audio, later sentences of that turn start at the other provider, so a stalled first provider costs one deadline per

@@ -122,18 +122,36 @@ describe('the speech-to-text a configuration builds', () => {
     let first = true;
     const asked = network((url) => {
       if (url === OPENAI_STT) return Response.json({ text: 'from openai' });
-      // The first answer is a 503 after 700 ms; the retry then has 300 ms of the second, and does not answer.
+      // The first answer is a 503 after 700 ms of a 2 s deadline; the retry then has what is left (about 1.05 s after the pause), and does not answer.
       if (first) {
         first = false;
         return new Promise<Response>((resolve) => setTimeout(() => resolve(down()), 700));
       }
       return new Promise<Response>(() => undefined);
     });
-    const stt = sttProviderFor(configOf({ ...both, CAL_STT_FALLBACK_PROVIDER: 'openai', CAL_STT_TIMEOUT_SECONDS: '1' }))!;
+    const stt = sttProviderFor(configOf({ ...both, CAL_STT_FALLBACK_PROVIDER: 'openai', CAL_STT_TIMEOUT_SECONDS: '2' }))!;
     const started = Date.now();
     expect(await stt.transcribe(Uint8Array.of(1), 'audio/wav')).toMatchObject({ text: 'from openai' });
     expect(asked).toEqual([ELEVENLABS_STT, ELEVENLABS_STT, OPENAI_STT]);
-    expect(Date.now() - started).toBeLessThan(1_000 + 400);
+    expect(Date.now() - started).toBeLessThan(2_000 + 400);
+  });
+
+  it('sends no retry that would get less than half a second of the deadline, and goes to the second provider at once', async () => {
+    let first = true;
+    const asked = network((url) => {
+      if (url === OPENAI_STT) return Response.json({ text: 'from openai' });
+      if (first) {
+        first = false;
+        // 600 ms of a 1 s deadline, and the 250 ms pause: about 150 ms would be left, too little for any provider to answer in.
+        return new Promise<Response>((resolve) => setTimeout(() => resolve(down()), 600));
+      }
+      return new Promise<Response>(() => undefined);
+    });
+    const stt = sttProviderFor(configOf({ ...both, CAL_STT_FALLBACK_PROVIDER: 'openai', CAL_STT_TIMEOUT_SECONDS: '1' }))!;
+    const started = Date.now();
+    expect(await stt.transcribe(Uint8Array.of(1), 'audio/wav')).toMatchObject({ text: 'from openai' });
+    expect(asked).toEqual([ELEVENLABS_STT, OPENAI_STT]);
+    expect(Date.now() - started).toBeLessThan(1_000);
   });
 
   it('answers with no key as before: no provider', () => {
@@ -179,17 +197,35 @@ describe('the text-to-speech a configuration builds', () => {
     let first = true;
     const asked = network((url) => {
       if (url === OPENAI_TTS) return mp3(9);
+      // A 503 after 700 ms of a 2 s deadline: the retry has what is left (about 1.05 s after the pause), and does not answer.
       if (first) {
         first = false;
         return new Promise<Response>((resolve) => setTimeout(() => resolve(down()), 700));
       }
       return new Promise<Response>(() => undefined);
     });
-    const tts = ttsProviderFor(configOf({ ...both, CAL_TTS_FALLBACK_PROVIDER: 'openai', CAL_TTS_TIMEOUT_SECONDS: '1', CAL_TTS_CACHE_MB: '0' }))!;
+    const tts = ttsProviderFor(configOf({ ...both, CAL_TTS_FALLBACK_PROVIDER: 'openai', CAL_TTS_TIMEOUT_SECONDS: '2', CAL_TTS_CACHE_MB: '0' }))!;
     const started = Date.now();
     expect(await heard(tts.speak('Hello there.', { signal: stop() }))).toEqual([9]);
     expect(asked.map((u) => (isElevenLabsTts(u) ? 'elevenlabs' : 'openai'))).toEqual(['elevenlabs', 'elevenlabs', 'openai']);
-    expect(Date.now() - started).toBeLessThan(1_000 + 400);
+    expect(Date.now() - started).toBeLessThan(2_000 + 400);
+  });
+
+  it('sends no synthesis retry that would get less than half a second of the deadline', async () => {
+    let first = true;
+    const asked = network((url) => {
+      if (url === OPENAI_TTS) return mp3(9);
+      if (first) {
+        first = false;
+        return new Promise<Response>((resolve) => setTimeout(() => resolve(down()), 600));
+      }
+      return new Promise<Response>(() => undefined);
+    });
+    const tts = ttsProviderFor(configOf({ ...both, CAL_TTS_FALLBACK_PROVIDER: 'openai', CAL_TTS_TIMEOUT_SECONDS: '1', CAL_TTS_CACHE_MB: '0' }))!;
+    const started = Date.now();
+    expect(await heard(tts.speak('Hello there.', { signal: stop() }))).toEqual([9]);
+    expect(asked.map((u) => (isElevenLabsTts(u) ? 'elevenlabs' : 'openai'))).toEqual(['elevenlabs', 'openai']);
+    expect(Date.now() - started).toBeLessThan(1_000);
   });
 
   it('keeps the first provider\'s identity for the client and the cost log', () => {
