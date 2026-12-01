@@ -5,9 +5,17 @@
  * same tools, the same spoiler rule as text chat) -> streaming TTS, rather than a speech-to-speech
  * realtime model, so Cal stays one consistent mind in both surfaces (see anthropic.ts).
  */
+/** Which provider and model did the work: the log of what it cost names them. */
+export interface ProviderIdentity {
+  readonly name: string;
+  readonly model: string;
+}
+
 export interface SttResult {
   readonly text: string;
   readonly costUsd: number;
+  /** Set when a provider other than the one configured answered (D358), so its cost is logged against it. */
+  readonly servedBy?: ProviderIdentity;
 }
 
 export interface SttOptions {
@@ -64,6 +72,8 @@ export interface SpeakOptions {
   readonly voice?: TtsVoice;
   /** Called once, before the first chunk, when the audio comes from the cache rather than the provider (nothing is spent). */
   readonly onCacheHit?: () => void;
+  /** Called once, before the first chunk, with the provider that is speaking: the second provider's when the first one failed (D358). */
+  readonly onProvider?: (provider: ProviderIdentity) => void;
 }
 
 export interface TtsProvider {
