@@ -906,6 +906,8 @@ download or build; it keeps the newest two such tags. A failed deploy still fail
 if rollback succeeds. It never resets or restores the live database; schema-changing commits must be
 reviewed for backward compatibility (an image rollback cannot undo an incompatible migration).
 The newest previous-image tags are retained for manual recovery (see Disk retention).
+Once migration 039 has run, never roll back below the release that added the newer-schema
+startup guard. Earlier releases can expose private notes to the club.
 
 ### Disk retention
 

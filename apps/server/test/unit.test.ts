@@ -285,6 +285,17 @@ describe('db/db', () => {
     expect(loadMigrations().map((m) => m.name)).toEqual(files);
   });
 
+  it('refuses to open a database from a newer release', () => {
+    const file = path.join(tempDir(), 'newer.db');
+    const newest = Math.max(...loadMigrations().map(({ version }) => version));
+    const newer = newest + 1;
+    const db = openDb(file);
+    db.raw.exec(`PRAGMA user_version = ${newer}`);
+    db.close();
+
+    expect(() => openDb(file)).toThrow(`Database schema version ${newer} is newer than this server supports (maximum ${newest}).`);
+  });
+
   it("022 gives every reply sent before it its thread's root, however deep its chain (D200)", () => {
     const db = new Db(path.join(tempDir(), 'threads.db'));
     const before = loadMigrations().filter((m) => m.version < 22);
