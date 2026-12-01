@@ -201,7 +201,7 @@ describe('Cal voice replies', () => {
         return;
       }
       await act(async () => { saveProgress(); });
-      expect(ws.send.mock.calls.map(([data]) => typeof data === 'string' ? JSON.parse(data).type : data.size)).toEqual(['start', 65_536, 4_464, 'end']);
+      expect(ws.send.mock.calls.map(([data]) => typeof data === 'string' ? (JSON.parse(data) as { type: string }).type : (data as Blob).size)).toEqual(['start', 65_536, 4_464, 'end']);
 
       act(() => {
         ws.onmessage?.({ data: JSON.stringify({ type: 'speakingStart' }) });

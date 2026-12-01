@@ -133,19 +133,19 @@ it('matches per-book summaries for a library with mixed editions, progress and m
   expect(batched).toEqual(perBook);
   expect(batched).toHaveLength(2);
   expect(batched.find((book) => book.id === mixed.id)).toMatchObject({
-    kinds: expect.arrayContaining(['audio', 'pdf']),
-    progress: expect.arrayContaining([
+    kinds: (expect.arrayContaining(['audio', 'pdf']) as unknown),
+    progress: (expect.arrayContaining([
       expect.objectContaining({ userId: ownerId, kind: 'audio', t: 0.25 }),
       expect.objectContaining({ userId: memberId, kind: 'pdf', t: 0.75 }),
-    ]),
+    ]) as unknown),
     meeting: { rsvps: [{ userId: memberId, answer: 'yes' }] },
   });
   expect(batched.find((book) => book.id === noMeeting.id)).toMatchObject({
     kinds: [],
-    progress: expect.arrayContaining([
+    progress: (expect.arrayContaining([
       expect.objectContaining({ userId: ownerId, kind: null, t: 0.25 }),
       expect.objectContaining({ userId: memberId, kind: null, t: 0, updatedAt: null }),
-    ]),
+    ]) as unknown),
     meeting: null,
   });
 });

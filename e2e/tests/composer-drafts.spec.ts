@@ -82,7 +82,7 @@ test('chat restores each channel and thread draft and clears text once sent', as
 
     // Keep the stored drafts through the fixture's account switch. A real sign-out would
     // wipe them, which would hide a missing account component in the draft keys.
-    const savedDrafts = () => page.evaluate(() => Object.entries(localStorage).filter(([key]) => key.startsWith('bookclub:draft:')).sort());
+    const savedDrafts = () => page.evaluate(() => Object.entries(localStorage).filter(([key]) => key.startsWith('bookclub:draft:')).sort() as [string, string][]);
     const oldDrafts = await savedDrafts();
     expect(oldDrafts.map(([, text]) => text)).toEqual(expect.arrayContaining([generalText, bookText]));
     const ben = club.members.Ben!;

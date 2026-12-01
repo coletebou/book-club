@@ -1,3 +1,4 @@
+import type { VoiceRecorder } from '../components/VoiceRecorder';
 import { type KeyboardEvent, type RefObject, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { type ComposerStore, type MentionCandidate, type MentionDirectory, canSend, findMentions, imageFilesFrom, mentionTokenFor, sameTarget } from '@coletebou/chat-core';
 import { Avatar } from '../components/People';
@@ -62,7 +63,7 @@ export function ChatComposer({ clubId, selfId, dictationScope, store, directory,
   const fileRef = useRef<HTMLInputElement>(null);
   const toast = useToast();
   const [dictating, setDictating] = useState(false);
-  const [recording, setRecording] = useState<{ scope: string; Recorder?: typeof import('../components/VoiceRecorder').VoiceRecorder; failed?: boolean; uploading?: boolean } | null>(null);
+  const [recording, setRecording] = useState<{ scope: string; Recorder?: typeof VoiceRecorder; failed?: boolean; uploading?: boolean } | null>(null);
   const captureAllowed = useListeningCaptureAllowed();
   if (recording && (recording.scope !== dictationScope || blocked || (!captureAllowed && !recording.Recorder))) setRecording(null);
   const Recorder = recording?.Recorder;

@@ -157,7 +157,7 @@ test.describe('the book is its text', () => {
         const sent = page.waitForResponse((res) => {
           const req = res.request();
           if (!res.url().endsWith(`/api/books/${book.id}/progress`) || req.method() !== 'PUT') return false;
-          const report = req.postDataJSON();
+          const report = req.postDataJSON() as { editionId?: string; locator: { track?: number } };
           return report.editionId === edition.id && report.locator.track === 1;
         });
         releaseSave();

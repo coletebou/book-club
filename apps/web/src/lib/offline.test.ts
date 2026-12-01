@@ -151,7 +151,7 @@ describe('wipeDevice (signing out of a shared phone)', () => {
     vi.stubGlobal('BookClubNative', { postMessage });
     await act(async () => { await wipeDevice(); });
 
-    expect(JSON.parse(postMessage.mock.calls[0]![0])).toMatchObject({ type: 'widgets', signedIn: false });
+    expect(JSON.parse(postMessage.mock.calls[0]![0] as string)).toMatchObject({ type: 'widgets', signedIn: false });
     expect(await pendingCount()).toBe(0);
     expect(await (await db()).count('positions')).toBe(0);
     expect(result.current).toBe(false);

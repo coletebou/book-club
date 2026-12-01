@@ -81,7 +81,7 @@ test('club search transcribes a query and pauses the playing audiobook during mi
     const disclosure = page.getByRole('dialog', { name: 'Allow AI access for dictation?' });
     await expect(disclosure).toBeVisible();
     await expect.poll(paused).toBe(false);
-    const enabled = page.waitForResponse(async (r) => r.url().endsWith('/cal/status') && r.ok() && (await r.json()).dictation === true);
+    const enabled = page.waitForResponse(async (r) => r.url().endsWith('/cal/status') && r.ok() && ((await r.json()) as { dictation?: boolean }).dictation === true);
     await disclosure.getByRole('button', { name: 'Allow', exact: true }).click();
     await enabled;
     await expect(disclosure).toHaveCount(0);

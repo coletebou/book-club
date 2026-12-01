@@ -97,7 +97,7 @@ async function measureScroll(list: Locator, steps: 'regular' | 'jumps', takeTask
       previous = frame;
       peakMounted = Math.max(peakMounted, element.querySelectorAll('[data-message-id]').length);
     }
-    return { peakMounted, p95FrameMs: frames.sort((a, b) => a - b)[47]! };
+    return { peakMounted, p95FrameMs: frames.sort((a, b) => a - b)[47] };
   }, steps);
   const pressurePercent = (cpuPressure() - pressure) / ((performance.now() - start) * 10);
   const taskSeconds = await takeTaskSeconds();
@@ -248,7 +248,7 @@ async function checkQuotes(page: Page, list: Locator) {
 async function postChat(api: APIRequestContext, url: string, text: string, bookId?: string): Promise<string> {
   const response = await api.post(url, { data: { text, bookId } });
   assert(response.ok(), await response.text());
-  return (await response.json()).id;
+  return ((await response.json()) as { id: string }).id;
 }
 
 async function checkNewMessages(page: Page, list: Locator, baseURL: string, clubId: string) {
