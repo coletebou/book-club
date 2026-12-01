@@ -102,7 +102,7 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
     let handsFreeTurns = 0;
     let handsFreeDeadline: number | undefined;
     let handsFreeTimer: ReturnType<typeof setTimeout> | undefined;
-    /** Aborted when the socket closes: what is being spoken stops, and a turn still being written carries on to its saved answer (U2 F12). */
+    /** Aborted when the socket closes: what is being spoken stops, and a turn still being written carries on to its saved answer (D363). */
     const listenerGone = new AbortController();
     /** Lets go of the deadline of a turn that outlived its socket, once the turn is over. */
     let afterRunningTurn: (() => void) | undefined;

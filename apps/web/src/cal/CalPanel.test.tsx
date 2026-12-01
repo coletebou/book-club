@@ -38,7 +38,7 @@ vi.mock('../player/pauseWhile', () => ({ usePauseAudiobookWhile: () => undefined
 /** The audiobook player, as the panel sees it: what is loaded and whether it plays, and the one control it uses (Play). */
 const player = vi.hoisted(() => ({ state: { book: null as { id: string } | null, playing: false, speed: 1 }, play: vi.fn(() => Promise.resolve()) }));
 vi.mock('../player/AudioProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../player/AudioProvider')>()),
+  ...(await importOriginal<Record<string, unknown>>()),
   useAudioState: () => player.state,
   useAudioMaybe: () => ({ play: player.play }),
 }));

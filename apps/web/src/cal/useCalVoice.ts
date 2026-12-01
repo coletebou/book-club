@@ -5,6 +5,8 @@ import { isIos } from '../lib/ios';
 import { isNativeApp, listeningCaptureAllowed, useListeningCaptureAllowed } from '../player/native-bridge';
 import { usePauseAudiobookWhile } from '../player/pauseWhile';
 import { oneMomentBlob } from './oneMoment';
+import type { watchSpeakOver as WatchSpeakOver } from './speak-over';
+import type { watchSpeechEnd as WatchSpeechEnd } from './speech-end';
 
 // The server's WebSocket payload limit applies to each message, even within one voice turn.
 const CAL_VOICE_FRAME_BYTES = 64 * 1024;
@@ -28,7 +30,7 @@ const CAL_PUSH_TO_TALK_IDLE_MS = 30_000;
 /** A kept socket whose turn has not ended this long after the window closed the microphone is given up: the server has hung (D362). */
 const CAL_PUSH_TO_TALK_STUCK_MS = 300_000;
 const HANDS_FREE_LIMIT = 'Hands-free listening ended. Tap Talk hands-free to start again.';
-/** How long a new voice socket may take to open before the page says so and lets the microphone go (U2 F1). Not counted while a microphone prompt is open and the socket is. */
+/** How long a new voice socket may take to open before the page says so and lets the microphone go (U2 F1, D363). Not counted while a microphone prompt is open and the socket is. */
 const CAL_CONNECT_TIMEOUT_MS = 8_000;
 /** What the browser's refusal of the microphone is told as (F3): where to change it, and the way round it. */
 const MICROPHONE_BLOCKED = "Cal can't hear you because microphone access is blocked. Allow the microphone for this site in your browser settings, or type your question.";
@@ -616,9 +618,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
       const holdMicrophone = continuous && mayKeepMicrophone;
       // Push-to-talk keeps it between presses under the same rule (D362), for the idle window.
       const keepBetweenPresses = !continuous && mayKeepMicrophone;
-      let watchSpeechEnd: typeof import('./speech-end').watchSpeechEnd | undefined;
+      let watchSpeechEnd: typeof WatchSpeechEnd | undefined;
       let firstListenIdleMs: number | undefined;
-      let watchSpeakOver: typeof import('./speak-over').watchSpeakOver | undefined;
       const params = new URLSearchParams({ clubId, conversationId: threadId });
       let ws: WebSocket;
       let turnDone = false;
@@ -975,7 +976,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
         watchSpeechEnd = speechEnd.watchSpeechEnd;
         firstListenIdleMs = speechEnd.FIRST_LISTEN_IDLE_MS;
       }
-      watchSpeakOver = holdMicrophone ? await import('./speak-over').then((module) => module.watchSpeakOver, () => undefined) : undefined;
+      const watchSpeakOver: typeof WatchSpeakOver | undefined = holdMicrophone ? await import('./speak-over').then((module) => module.watchSpeakOver, () => undefined) : undefined;
       const stream = await openMicrophone();
       if (!stream || !current()) return;
       if (reuseSocket) {

@@ -81,7 +81,7 @@ afterEach(() => { vi.useRealTimers(); Reflect.deleteProperty(document, 'hidden')
 describe('Cal voice connecting (F1)', () => {
   it('opens the socket while the microphone is being asked for, and says it is connecting until the recording begins', async () => {
     let grant!: (value: MediaStream) => void;
-    stubDevices(() => new Promise((resolve) => { grant = resolve as typeof grant; }));
+    stubDevices(() => new Promise((resolve) => { grant = resolve; }));
     const { result } = renderHook(() => useCalVoice('club', 'conversation'));
     let starting!: Promise<void>;
     act(() => { starting = result.current.start(); });
@@ -144,7 +144,7 @@ describe('Cal voice connecting (F1)', () => {
   it('gives up on the socket while the microphone prompt is still open, and releases the stream that arrives late', async () => {
     vi.useFakeTimers();
     let grant!: (value: MediaStream) => void;
-    stubDevices(() => new Promise((resolve) => { grant = resolve as typeof grant; }));
+    stubDevices(() => new Promise((resolve) => { grant = resolve; }));
     const { result } = renderHook(() => useCalVoice('club', 'conversation'));
     let starting!: Promise<void>;
     act(() => { starting = result.current.start(); });
@@ -171,7 +171,7 @@ describe('Cal voice connecting (F1)', () => {
 describe('Cal voice microphone refusals (F3)', () => {
   const refused = (name: string) => Object.assign(new Error(name), { name });
   const attempt = async (error: unknown) => {
-    stubDevices(() => Promise.reject(error));
+    stubDevices(() => Promise.reject(error instanceof Error ? error : new Error(String(error))));
     const { result } = renderHook(() => useCalVoice('club', 'conversation'));
     await act(async () => { await result.current.start(); });
     return result.current;
@@ -214,7 +214,7 @@ describe('Cal voice microphone refusals (F3)', () => {
     act(() => { vi.advanceTimersByTime(300); });
     level = 0;
     await act(async () => { await vi.advanceTimersByTimeAsync(1_200); });
-    expect(ws.sent.map((data) => (typeof data === 'string' ? JSON.parse(data).type : 'audio'))).toContain('end');
+    expect(ws.sent.map((data) => (typeof data === 'string' ? (JSON.parse(data) as { type: string }).type : 'audio'))).toContain('end');
     act(() => {
       ws.say({ type: 'transcript', text: 'hello' });
       ws.say({ type: 'turnDone', outcome: 'answered' });
@@ -330,7 +330,7 @@ describe('Cal voice and the audiobook when no question is asked (F14)', () => {
 
   it('does not hold the book while the microphone and connection are still being set up', async () => {
     let grant!: (value: MediaStream) => void;
-    stubDevices(() => new Promise((resolve) => { grant = resolve as typeof grant; }));
+    stubDevices(() => new Promise((resolve) => { grant = resolve; }));
     vi.stubGlobal('AudioContext', class {
       createMediaStreamSource = () => ({ connect() {} });
       createAnalyser = () => ({ fftSize: 0, getFloatTimeDomainData: (samples: Float32Array) => samples.fill(0) });
