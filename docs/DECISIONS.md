@@ -2871,6 +2871,10 @@ starts a question (a push-to-talk press, or a hands-free session) until the repl
 already paused when Cal speaks. A solo player still stays paused afterwards; a listening party rejoins the
 shared clock when the last hold lets go.*
 
+*Update 2026-12-01 (D363): the book does come back by itself in one case, when the server never heard a question (a refused
+microphone, a socket that did not open, an idle timeout). A turn that never happened is not an interruption the listener chose to
+extend; an answered turn still leaves the book paused, as above.*
+
 ---
 
 ### Measured numbers (run on a development host, 2026-10-28)
@@ -9388,8 +9392,8 @@ changed and the choices inside it. Where a finding was a product call, the campa
    its turn closes quietly. A refused microphone (`NotAllowedError`, `PermissionDeniedError`, `SecurityError`) says how to allow it
    in the browser or to type; a missing or busy device uses the wording the dictation button has (`microphoneErrorMessage`).
 3. **A speech failure after the answer was saved (F4).** The server puts the saved answer's `replyId` on that error
-   (`VoiceProviderError.replyId`, set where `runVoiceTurn` saves), and the client refreshes the open chat with it before showing the
-   line. The error text is unchanged. Not done: letting clips already whole play out before the message (F5, left).
+   (`VoiceProviderError.replyId`, set where `runVoiceTurn` saves), and the client refreshes the open chat with it and shows the line when that refresh is done
+   (or after 3 seconds, whichever comes first), so the line never points to an answer that is not there yet. The error text is unchanged. Not done: letting clips already whole play out before the message (F5, left).
 4. **Words and one meaning (F6, F8, F10).** The status line says Connecting, Recording or Listening, Waiting for Cal, Still thinking
    and Cal is speaking in both modes. While Cal is speaking or his reply plays the talk button says "Stop Cal" and only stops him; a
    second press talks. After 6 seconds with no reply the line says "Still thinking…" until the first audio or text, the end of the
@@ -9405,12 +9409,17 @@ changed and the choices inside it. Where a finding was a product call, the campa
    `CAL_TEXT_TURN_DEADLINE_MS` and the server's shutdown, with no tie to the client. A voice turn now does the same: closing the socket
    ends the speech (`listenerGone`: nothing more is synthesized or sent) but not the turn, which goes on to the same `insertMessage`.
    The access checks (session, membership, consent) run for as long as it does, and a barge-in still calls it off. The turn is
-   still counted as `interrupted` (D360): the listener did not hear it. No new store or table.
+   still counted as `interrupted` (D360): the listener did not hear it. No new store or table. The turn is handed to the server's
+   agents (`ctx.agents.run`) as the text chat's answer is, so a stopping server stops it and waits for it to unwind before the database
+   closes; its deadline is `CAL_TEXT_TURN_DEADLINE_MS` counted from the start of the turn, not from the close, and a socket that
+   reports an error and then a close counts once. Consequence: the departed turn keeps the conversation's pending-reply lock (D183)
+   until it ends, so a member who closes the panel and at once asks again in that chat is told Cal is still answering there.
 8. **A hidden tab (F13).** Our own handler (`stopCaptureWhenHidden` on `visibilitychange`) reset the whole session, and the page also
    ignored everything the server sent while hidden. A hidden page now lets go of the microphone and what listens; a question on its
    way and a reply arriving or playing carry on in the background, and a hands-free conversation ends after that reply with "Cal
    stopped listening because you left the app." instead of listening from a page nobody sees. Before the question is on its way, and
-   on `pagehide`, everything goes as before. What the browser itself does with a backgrounded tab or a locked phone is not ours and
+   on `pagehide`, everything goes as before. A question already spoken is sent when a slow socket opens even though the page was
+   hidden meanwhile (opening the socket needs only the turn to be ours, not a visible page). What the browser itself does with a backgrounded tab or a locked phone is not ours and
    was not tested (a headless browser only emulates `visibilitychange`).
 9. **The first listen (F15).** There was no cold start (the microphone is ready within 200 ms of the tap); the cause was the idle
    window, 12 seconds, which the first listen of a conversation shares with every later one. The first listen of a hands-free
