@@ -6,6 +6,15 @@ import { CARPLAY_ROLE, CARPLAY_SCENE_DELEGATE, withCarPlayAppDelegate, withCarPl
 const PHONE = { UIApplicationSupportsMultipleScenes: false, UISceneConfigurations: { UIWindowSceneSessionRoleApplication: [{ UISceneConfigurationName: 'Default Configuration', UISceneDelegateClassName: '$(PRODUCT_MODULE_NAME).SceneDelegate' }] } };
 
 describe('CarPlay in the app’s Info.plist and config (D221)', () => {
+  it('uses the same internal import access in Siri and the CarPlay delegate', () => {
+    const delegate = readFileSync(new URL('../plugins/carplay/BookClubCarPlaySceneDelegate.swift', import.meta.url), 'utf8');
+    const siri = readFileSync(new URL('../plugins/siri/BookClubSiriIntents.swift', import.meta.url), 'utf8');
+    const internalModules = new Set(Array.from(delegate.matchAll(/^internal import (\w+)\b/gm), (match) => match[1]));
+    const sharedImports = Array.from(siri.matchAll(/^(?:(\w+) )?import (\w+)\b/gm)).filter((match) => internalModules.has(match[2]));
+    expect(sharedImports.map((match) => match[2])).toContain('BookClubNative');
+    for (const [, access, module] of sharedImports) expect(access, module).toBe('internal');
+  });
+
   it('adds the car’s scene with its own delegate, and leaves the phone’s exactly as it was', () => {
     const out = withCarPlayScene({ CFBundleName: 'Book Club', UIApplicationSceneManifest: PHONE });
     const manifest = out.UIApplicationSceneManifest as typeof PHONE & { UISceneConfigurations: Record<string, unknown> };

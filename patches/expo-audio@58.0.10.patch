@@ -1,5 +1,5 @@
 diff --git a/ios/AudioModule.swift b/ios/AudioModule.swift
-index 42ce9e8f213ebc243db25ef836456757b0daeb09..dbcd781529f851e8b8eae8d8232cd8b8a8f82b54 100644
+index 42ce9e8f213ebc243db25ef836456757b0daeb09..78e9c3c88a90f7e96a2224637687ea784500a169 100644
 --- a/ios/AudioModule.swift
 +++ b/ios/AudioModule.swift
 @@ -35,7 +35,7 @@ public class AudioModule: Module {
@@ -11,7 +11,7 @@ index 42ce9e8f213ebc243db25ef836456757b0daeb09..dbcd781529f851e8b8eae8d8232cd8b8
  
      AsyncFunction("setIsAudioActiveAsync") { (isActive: Bool) in
        try setIsAudioActive(isActive)
-@@ -234,7 +234,9 @@ public class AudioModule: Module {
+@@ -234,9 +234,13 @@ public class AudioModule: Module {
        }
  
        Function("setPlaybackRate") { (player, rate: Double, pitchCorrectionQuality: PitchCorrectionQuality?) in
@@ -22,7 +22,11 @@ index 42ce9e8f213ebc243db25ef836456757b0daeb09..dbcd781529f851e8b8eae8d8232cd8b8
          player.currentRate = playerRate
  
          if player.isPlaying {
-@@ -734,7 +736,8 @@ public class AudioModule: Module {
+           player.ref.rate = playerRate
++        } else if player.isActiveForLockScreen {
++          MediaController.shared.updateNowPlayingInfo(for: player)
+         }
+@@ -734,7 +738,8 @@ public class AudioModule: Module {
    }
  
    private func reconfigureAudioSession() {
@@ -32,7 +36,7 @@ index 42ce9e8f213ebc243db25ef836456757b0daeb09..dbcd781529f851e8b8eae8d8232cd8b8
        guard let self else {
          return
        }
-@@ -746,11 +749,14 @@ public class AudioModule: Module {
+@@ -746,11 +751,14 @@ public class AudioModule: Module {
          log.warn("[expo-audio] Failed to reconfigure the audio session after a media services reset: \(error.localizedDescription)")
          return
        }
@@ -51,7 +55,7 @@ index 42ce9e8f213ebc243db25ef836456757b0daeb09..dbcd781529f851e8b8eae8d8232cd8b8
      }
    }
    #endif
-@@ -841,6 +847,17 @@ public class AudioModule: Module {
+@@ -841,6 +849,17 @@ public class AudioModule: Module {
    }
  
    private func setAudioMode(mode: AudioMode) throws {
@@ -91,3 +95,17 @@ index 0f68a52003416eb0e7be03d44dba1be76cd38116..73422ffdbd2edeac29213ab140b7190f
          }
        }
        .store(in: &cancellables)
+diff --git a/ios/MediaController.swift b/ios/MediaController.swift
+index 9b66e45411fab8e869144994c35c54c947626cf2..31335376880c4df4a93cdcf7a4e1ca611c330472 100644
+--- a/ios/MediaController.swift
++++ b/ios/MediaController.swift
+@@ -129,6 +129,9 @@ class MediaController {
+       info[MPMediaItemPropertyPlaybackDuration] = playable.duration
+       info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = playable.currentTime
+     }
++    // Keep the selected speed available independently of the paused playback clock.
++    let selectedRate = playable.currentRate
++    info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = Double(selectedRate.isFinite && selectedRate > 0 ? selectedRate : 1.0)
+     info[MPNowPlayingInfoPropertyPlaybackRate] = playable.isPlaying ? playable.lockScreenPlayer.rate : 0.0
+     info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
+   }

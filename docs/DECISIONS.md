@@ -8513,3 +8513,45 @@ private recording through the recogniser as a side effect of pressing Stop.
 
 **Rejected.** Treating private notes as hidden spoiler markers reveals their existence. Sharing
 by default makes a personal recording visible as soon as the member stops the microphone.
+
+## D348. Siri asks Cal with the active audiobook's authenticated listening place
+
+Build 11 registers release App Shortcuts in the iOS app target. The person invokes Siri and
+dictates a required text parameter. The app supplies a short intent dialog and uses its
+playback-only CarPlay session (D266). It does not record, open a phone scene for the intent,
+start a second player, or retain an intent's input or account credentials on disk.
+
+Use App Intents' requires-authentication policy. An authenticated initiating device can run the
+action while the iPhone is locked; the system may require authentication when no participating
+device is unlocked. Both actions still need the same signed-in Book Club session and the active
+audiobook's account, edition, and track. An intent-only launch without the running player
+returns a short status. We do not guess from the kept place or rehydrate a player in Siri.
+
+The in-process broker confirms a progress save and calls the existing spoken Cal route with
+the expected account and exact audio locator. It uses D245's bounded place reread and keeps the
+provider consent, current session, transcript ranges, spoiler gate, per-person allowance and
+monthly caps. The free-text question can use only the last ten minutes of gated passages and no
+tools. The question and dialog are each limited to 400 characters. Siri is the speaker for this
+variant, so the server returns the dialog alone. The prepared-tap clients still receive their
+audio. The native turn allows 27 seconds, with a 22-second server deadline, to leave time for
+Siri's background dialog. Cancelling Siri aborts outstanding work without touching audiobook
+transport. A seek or source change invalidates the captured place, and ordinary playback can
+continue during the turn.
+
+## D349. A Siri note uses a private-only comment path and a confirmed audiobook place
+
+The release Add a Book Club note intent takes dictated text from Siri and saves one author-only
+text note. The broker binds it to the live account and audiobook locator and confirms progress
+before submitting. There is no captured audio attachment and no offline delivery queue.
+
+The broker asks the server for private-note capability before sending text. A distinct write URL
+uses the existing authenticated comment handler. A server without the visibility contract
+refuses that URL, so an old deployment or rollback cannot silently treat the note as public.
+The private path requires the current account and exact audible locator and checks that the
+row was stored as private before committing. If a background save wins between confirmation
+and submission, Siri retries once at a saved locator within one second on the same edition
+and track. A replay uses the same invocation ID and returns the existing private note even
+after progress has moved. The player-lane visibility contract keeps private
+notes author-only on every read path. If that contract is absent, Siri reports that private
+notes are unavailable. Cancelling before submission leaves no note. A save already committed
+when Siri stops is a private note, and the UUID prevents duplicate writes of that invocation.

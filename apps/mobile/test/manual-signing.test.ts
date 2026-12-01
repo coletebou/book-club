@@ -20,7 +20,7 @@ const profiles = [
   ['ai.badland.books.watchkitapp', 'Test-Watch-Distribution'],
 ] as const;
 
-it('applies manual store signing to the app and all three native targets in a clean project', async () => {
+it('signs the store targets and adds release Siri intents to the app target in a clean project', async () => {
   const projectRoot = await mkdtemp(join(tmpdir(), 'bookclub-signing-'));
   try {
     await Promise.all(files.map((file) => cp(join(app, file), join(projectRoot, file), { recursive: true })));
@@ -40,6 +40,20 @@ it('applies manual store signing to the app and all three native targets in a cl
       },
     });
     const project = IOSConfig.XcodeUtils.getPbxproj(projectRoot);
+    const projectName = IOSConfig.XcodeUtils.getProjectName(projectRoot);
+    const appTarget = IOSConfig.XcodeUtils.getApplicationNativeTarget({ project, projectName });
+    const siriSources = 'BookClubSiriIntents.swift in Sources';
+    const sources = project.pbxSourcesBuildPhaseObj(appTarget.uuid) as { files: Array<{ comment: string }> };
+    expect(sources.files.filter((file) => file.comment === siriSources)).toHaveLength(1);
+    for (const uuid of Object.keys(project.pbxNativeTargetSection())) {
+      if (uuid === appTarget.uuid || uuid.endsWith('_comment')) continue;
+      const other = project.pbxSourcesBuildPhaseObj(uuid) as { files: Array<{ comment: string }> } | null;
+      expect(other?.files.some((file) => file.comment === siriSources)).not.toBe(true);
+    }
+    const intent = await readFile(join(projectRoot, 'ios', projectName, 'BookClubSiriIntents.swift'), 'utf8');
+    expect(intent).toBe(await readFile(join(app, 'plugins/siri/BookClubSiriIntents.swift'), 'utf8'));
+    expect(intent).toContain('struct BookClubSiriShortcuts: AppShortcutsProvider');
+    expect(intent).not.toContain('#if DEBUG');
     const configs = project.pbxXCBuildConfigurationSection() as Record<string, {
       name?: string;
       buildSettings?: Record<string, string>;

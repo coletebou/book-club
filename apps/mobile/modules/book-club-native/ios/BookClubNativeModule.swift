@@ -2,6 +2,7 @@
 // the App Group), to the audiobook's Live Activity, and to CarPlay's templates (D221). The work is in
 // NowPlayingController.swift and CarPlayController.swift.
 import ExpoModulesCore
+import Foundation
 
 struct NowPlayingRecord: Record {
   @Field var bookId: String = ""
@@ -18,12 +19,13 @@ struct NowPlayingRecord: Record {
 public class BookClubNativeModule: Module {
   private var observer: NSObjectProtocol?
   private var watchObserver: NSObjectProtocol?
+  private let siriObserver = UUID()
 
   public func definition() -> ModuleDefinition {
     Name("BookClubNative")
 
     /** The Live Activity's Play/Pause was pressed (JavaScript has the player toggle); a row tapped in the car; a watch button. */
-    Events("onTogglePlayback", "onCarPlayCommand", "onWatchCommand")
+    Events("onTogglePlayback", "onCarPlayCommand", "onWatchCommand", "onSiriAction")
 
     // The watch app's session (D222), from the start: the watch may ask before JavaScript says anything.
     OnCreate {
@@ -57,6 +59,21 @@ public class BookClubNativeModule: Module {
     }
     OnStopObserving("onCarPlayCommand") {
       DispatchQueue.main.async { BookClubCarPlay.shared.connection.onCommand = nil }
+    }
+    OnStartObserving("onSiriAction") {
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        BookClubSiriBridge.shared.observe(owner: self.siriObserver) { [weak self] id, action, text in
+          self?.sendEvent("onSiriAction", ["id": id, "action": action, "text": text ?? ""])
+        }
+      }
+    }
+    OnStopObserving("onSiriAction") {
+      let owner = self.siriObserver
+      DispatchQueue.main.async { BookClubSiriBridge.shared.stop(owner: owner) }
+    }
+    AsyncFunction("finishSiriIntent") { (id: String, dialog: String) in
+      await BookClubSiriBridge.shared.finish(id: id, message: dialog)
     }
 
     AsyncFunction("setWidgetSnapshot") { (json: String, covers: [String: String]) in

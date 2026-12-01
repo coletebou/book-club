@@ -5,6 +5,7 @@ import { BookClubNative } from '../../modules/book-club-native';
 import { CarPlayDriver, type ServerPlace } from '../carplay/CarPlayDriver';
 import { carControl, carControlsForCal } from '../carplay/carActions';
 import { CarCal, requestCarCal, requestCarCalAvailability } from '../carplay/CarCal';
+import { SiriBroker } from '../carplay/SiriBroker';
 import { KeptQueues } from '../carplay/keptQueues';
 import { reactionFile } from '../carplay/reactionFile';
 import { ReactionOutbox } from '../carplay/reactionOutbox';
@@ -109,6 +110,19 @@ const cal = new CarCal({
 });
 const sheets = Platform.OS === 'ios' && Number.parseInt(String(Platform.Version), 10) >= 17;
 let signedOut: boolean | undefined;
+if (BookClubNative?.finishSiriIntent) {
+  const native = BookClubNative;
+  const siri = new SiriBroker({
+    engine: {
+      livePlace: () => cal.active() ? null : engine.livePlace(),
+      listeningPlaceRevision: () => engine.listeningPlaceRevision(),
+      flushPlace: (here, signal) => engine.flushPlace(here, signal),
+    },
+    serverUrl: SERVER_URL, fetch: (url, init) => fetch(url, init), signedOut: () => signedOut === true,
+    finish: async (id, dialog) => { await native.finishSiriIntent?.(id, dialog); },
+  });
+  native.addListener('onSiriAction', (event) => { void siri.handle(event).catch(() => undefined); });
+}
 let calAvailable = false;
 let calStatusCheck: AbortController | null = null;
 

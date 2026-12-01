@@ -1,4 +1,5 @@
 import {
+  AudioLocatorSchema,
   type CommentView,
   CreateCommentBodySchema,
   CreateReplyBodySchema,
@@ -13,10 +14,10 @@ import {
   locatorToM,
   mToT,
 } from '@bookclub/shared';
-import { type FastifyInstance, type FastifyRequest } from 'fastify';
+import { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { requireBook, requireComment } from '../auth/access';
-import { requireUser } from '../auth/plugin';
+import { EXPECTED_USER_HEADER, requireUser } from '../auth/plugin';
 import { type AppContext } from '../context';
 import { badRequest, conflict, forbidden, notFound, parse } from '../lib/errors';
 import { fromJson, toJson } from '../lib/json';
@@ -34,6 +35,7 @@ import { applyProgress, bookProgress, readUpTo, tFor } from '../services/progres
 import { deviceOf, recordHistory } from '../services/history';
 
 const CalRetryProgressSchema = ProgressUpdateBodySchema.extend({ ifPlaceAt: z.number().int().nonnegative().nullable() });
+const PRIVATE_NOTES_AVAILABLE = 'visibility' in CreateCommentBodySchema.shape;
 
 function publishComment(ctx: AppContext, book: BookRow, gate: Gate, comment: CommentWithAuthor, media: readonly CommentMediaRow[]): void {
   ctx.hub.publish(book.club_id, (viewerId) => !commentVisibleTo(comment, viewerId) || commentBlocked(ctx.db, comment, viewerId) ? null : ({
@@ -223,10 +225,18 @@ export function readingRoutes(app: FastifyInstance, ctx: AppContext): void {
     return bookComments(book, user.id, true);
   });
 
-  app.post<{ Params: { bookId: string } }>('/api/books/:bookId/comments', async (request, reply) => {
+  const createComment = (request: FastifyRequest<{ Params: { bookId: string } }>, reply: FastifyReply, privateOnly = false) => {
     const user = requireUser(request);
     const { book } = requireBook(ctx.db, parse(IdSchema, request.params.bookId), user.id);
+    if (privateOnly && !PRIVATE_NOTES_AVAILABLE) throw notFound('Private notes are unavailable.');
     const body = parse(CreateCommentBodySchema, request.body);
+    if (privateOnly) {
+      if (request.headers[EXPECTED_USER_HEADER] !== user.id) throw conflict('Sign-in required.', 'session_changed');
+      if (!('visibility' in body) || body.visibility !== 'private' || body.locator.kind !== 'audio'
+        || !body.text || body.mediaIds?.length || body.reaction || body.endLocator || body.quote) {
+        throw badRequest('A private Siri note needs text at one listening place.');
+      }
+    }
     if (body.clientId) {
       const existing = commentByClientId(ctx.db, user.id, body.clientId);
       if (existing) {
@@ -236,6 +246,15 @@ export function readingRoutes(app: FastifyInstance, ctx: AppContext): void {
         if (existing.visibility !== (body.visibility ?? 'club')) throw conflict('That client id belongs to a comment with different visibility.');
         if (existing.visibility === 'private') reply.header('Cache-Control', 'private, no-store');
         return reply.code(200).send(toCommentView(existing, true, null, null, mediaForComment(ctx.db, existing.id)));
+      }
+    }
+    // A replay of a committed note succeeds even if background playback has since changed the place.
+    if (privateOnly) {
+      const progress = progressFor(ctx.db, user.id, book.id);
+      const saved = AudioLocatorSchema.safeParse(fromJson<unknown>(progress?.locator_json ?? 'null', null));
+      if (progress?.edition_id !== body.editionId || !saved.success || body.locator.kind !== 'audio'
+        || saved.data.track !== body.locator.track || saved.data.ms !== body.locator.ms) {
+        throw conflict('Listening place has not synced.', 'place_unavailable');
       }
     }
     const edition = requireReadyEdition(book, body.editionId, ctx);
@@ -270,6 +289,11 @@ export function readingRoutes(app: FastifyInstance, ctx: AppContext): void {
         // they are only about this passage; a reaction alone says nothing more.
         horizon: (!body.text && !hasMedia) || body.aboutHere ? null : writerHorizon(ctx.db, gate, book, user.id, place),
       });
+      if (privateOnly) {
+        const note = commentById(ctx.db, created);
+        // Roll back if a partial deployment accepts the field but fails to store it (D349).
+        if (!note || note.visibility !== 'private') throw notFound('Private notes are unavailable.');
+      }
       claimMedia(ctx, book.id, user.id, created, body.mediaIds, body.visibility === 'private');
       return created;
     });
@@ -281,6 +305,21 @@ export function readingRoutes(app: FastifyInstance, ctx: AppContext): void {
     // The writer's own view: with where friends must have read to before its words reach them.
     if (comment.visibility === 'private') reply.header('Cache-Control', 'private, no-store');
     return reply.code(201).send(gate.view(comment, user.id, readingOf(ctx.db, user.id, book.id), media));
+  };
+  app.post<{ Params: { bookId: string } }>('/api/books/:bookId/comments', async (request, reply) => createComment(request, reply));
+  // A distinct path prevents an older server from dropping visibility and publishing a note (D349).
+  const privateNotes = '/api/books/:bookId/comments/private';
+  app.get<{ Params: { bookId: string } }>(privateNotes, async (request, reply) => {
+    reply.header('cache-control', 'private, no-store');
+    const user = requireUser(request);
+    requireBook(ctx.db, parse(IdSchema, request.params.bookId), user.id);
+    if (!PRIVATE_NOTES_AVAILABLE) throw notFound('Private notes are unavailable.');
+    if (request.headers[EXPECTED_USER_HEADER] !== user.id) throw conflict('Sign-in required.', 'session_changed');
+    return { visibility: 'private' };
+  });
+  app.post<{ Params: { bookId: string } }>(privateNotes, async (request, reply) => {
+    reply.header('cache-control', 'private, no-store');
+    return createComment(request, reply, true);
   });
 
   app.post<{ Params: { commentId: string } }>('/api/comments/:commentId/share', async (request, reply): Promise<CommentView> => {

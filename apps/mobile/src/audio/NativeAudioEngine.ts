@@ -263,6 +263,8 @@ export class NativeAudioEngine {
   private readonly onNowPlaying: ((np: EngineNowPlaying | null) => void) | null;
   private readonly onPagePlayback: (() => void) | null;
   private lastStatus: AudioStatus | null = null;
+  private lastPositionSampleAt = 0;
+  private placeRevision = 0;
   /** The kept place read from the device at start; `tellKept` waits for it (D196). */
   private readonly restoring: Promise<void>;
   private readonly onQueue: ((queue: Queue, metadata: AudioMetadata | null) => void) | null;
@@ -451,6 +453,7 @@ export class NativeAudioEngine {
     const player = this.player;
     const status = this.lastStatus;
     if (!player || !status?.isLoaded || !Number.isFinite(seconds)) return;
+    this.placeRevision++;
     const duration = Number.isFinite(status.duration) && status.duration > 0 ? status.duration : Infinity;
     void player.seekTo(Math.min(Math.max(0, status.currentTime + seconds), duration)).catch(() => undefined);
   }
@@ -615,6 +618,11 @@ export class NativeAudioEngine {
     const seconds = player.currentTime;
     if (!Number.isFinite(seconds) || seconds < 0) return null;
     return { bookId: queue.bookId, editionId: queue.editionId, userId: queue.userId ?? null, locator: { kind: 'audio', track, ms: Math.round(seconds * 1000) }, trackUrl: queue.tracks[track]!.url, playing: player.playing };
+  }
+
+  /** Advances on a seek or source change, but not during ordinary narration (D348). */
+  listeningPlaceRevision(): number {
+    return this.placeRevision;
   }
 
   flushPlace(here: LiveAudioPlace, signal: AbortSignal, ifPlaceAt?: number | null): Promise<boolean> {
@@ -813,6 +821,7 @@ export class NativeAudioEngine {
           return;
         }
         if (typeof cmd.time === 'number' && this.player) {
+          this.placeRevision++;
           const started = Date.now();
           const player = this.player;
           const time = cmd.time;
@@ -893,6 +902,7 @@ export class NativeAudioEngine {
   }
 
   private async load(url: string, autoplay: boolean | 'automatic' = false, resumeAt = 0, owedSeek = false, restoreMode: PositionRestore = false, token = this.loadSequencer.begin()): Promise<void> {
+    this.placeRevision++;
     this.failedPageRestore = null;
     // Keep tracking this chapter through source retries until it plays (D241).
     this.chapterAdvance = this.chapterAdvance?.url === url ? { url, failed: false } : null;
@@ -1121,6 +1131,7 @@ export class NativeAudioEngine {
   }
 
   private unload(): void {
+    this.placeRevision++;
     this.stopCarSpeech();
     this.carSpeech = null;
     this.finishCarStart(false);
@@ -1221,6 +1232,15 @@ export class NativeAudioEngine {
   private onStatus(status: AudioStatus, restoreMode: PositionRestore): Promise<void> | undefined {
     const previousStatus = this.lastStatus;
     if (!restoreMode) {
+      // Car and lock-screen skips can seek AVPlayer without a JavaScript command.
+      const now = this.now();
+      if (previousStatus?.isLoaded && status.isLoaded) {
+        const distance = status.currentTime - previousStatus.currentTime;
+        const elapsed = Math.max(0, now - this.lastPositionSampleAt) / 1000;
+        const expected = elapsed * Math.max(this.rate, previousStatus.playbackRate, status.playbackRate);
+        if (distance < -1 || distance > expected + 1) this.placeRevision++;
+      }
+      this.lastPositionSampleAt = now;
       this.lastStatus = status;
       this.tellNowPlaying();
     }
