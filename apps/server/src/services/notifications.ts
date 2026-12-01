@@ -71,7 +71,7 @@ const SELECT = `SELECT n.id, n.kind, n.book_id, b.title AS book_title, n.comment
        u.display_name AS actor_name, m.color AS actor_slot, n.actor_id, n.created_at, n.read_at,
        n.club_id, cl.name AS club_name, n.chat_message_id, cm.text AS chat_text, cm.book_id AS chat_book_id, cm.spoiler_t AS chat_spoiler_t, cm.spoiler_edition_id AS chat_spoiler_edition_id, cm.spoiler_user_id AS chat_spoiler_user_id
   FROM notifications n
-  LEFT JOIN comments c ON c.id = n.comment_id AND c.deleted_at IS NULL
+  LEFT JOIN comments c ON c.id = n.comment_id AND c.deleted_at IS NULL AND c.visibility = 'club'
   LEFT JOIN books b ON b.id = n.book_id
   LEFT JOIN clubs cl ON cl.id = n.club_id
   LEFT JOIN chat_messages cm ON cm.id = n.chat_message_id AND cm.deleted_at IS NULL
@@ -255,6 +255,7 @@ function create(ctx: AppContext, userId: string, kind: 'reply', book: BookRow, c
 
 /** A reply: its note's author and everyone else who answered it hear about it (not the replier). */
 export function notifyReply(ctx: AppContext, book: BookRow, root: CommentWithAuthor, reply: CommentWithAuthor): void {
+  if (root.visibility === 'private' || reply.visibility === 'private') return;
   const people = new Set([root.user_id, ...repliesTo(ctx.db, root.id).map((r) => r.user_id)]);
   people.delete(reply.user_id);
   for (const userId of people) create(ctx, userId, 'reply', book, reply.id, reply.user_id);
@@ -271,7 +272,7 @@ export function notifyReached(ctx: AppContext, book: BookRow, readerId: string, 
   // in the same chapter: a long-offline catch-up must not toast (or socket-push) once per note.
   const touched = new Map<string, boolean>(); // id -> whether it is new (alerts) or a bump (does not)
   for (const c of revealed) {
-    if (c.userId === readerId || c.parentId) continue;
+    if (c.userId === readerId || c.parentId || c.visibility === 'private') continue;
     const chapterIndex = chapterIndexAt(chapters, c.t);
     const existing = ctx.db.get<{ id: string }>(
       `SELECT id FROM notifications WHERE user_id = ? AND actor_id = ? AND book_id = ? AND kind = 'reached' AND chapter_index = ? AND read_at IS NULL`,

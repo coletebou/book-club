@@ -866,3 +866,10 @@ together; an optional Live Activity and iOS widgets.
 | Req | Behaviour | Code | Proof |
 |---|---|---|---|
 | VO27 | A configured instance administrator can change Cal's speech or model choices for subsequent requests, see the effective settings and readiness, and reset an override to the environment. The server validates model switches and warns about changes to the consent disclosure. Each save is audited. | Migration 038, `auth/instance-admin.ts`, `routes/admin-cal.ts`, `cal/backend.ts`, `cal/anthropic.ts`, `cal/consent.ts`, provider callers, `CalBackendPage.tsx` | `admin-cal-backend.test.ts` checks access, live dispatch, unusable settings recovery, recipient-based consent, probe failures, cache separation, resets and audit. `CalBackendPage.test.tsx` verifies disabled options and the consent warning. `cal-backend-admin.spec.ts` checks Settings access, disabled options, a saved browser change and its audit entry. |
+
+## Private notes and one-tap voice memos (D347)
+
+| Req | Behaviour | Code | Proof |
+|---|---|---|---|
+| PL91 | A single tap records at the current reader or audiobook place. A second tap saves a private memo in the timeline without a composer. Capture stops after two minutes or cancels on car connection. | `QuickVoiceMemo.tsx`, reader bars and player dock, `ClubBar.tsx`, `NoteMediaView.tsx` | `private-voice-memo.spec.ts` |
+| PL92 | The author alone sees a private note and its media. Club reads, delivery and Cal exclude private notes. Only the author can share, which starts voice transcription and preserves the spoiler gate. | Migration 039, `repos/comments.ts`, `routes/reading.ts`, `routes/media.ts`, `services/notifications.ts`, `cal/spoken-questions.ts` | `private-notes.test.ts`, `car-cal.test.ts` |

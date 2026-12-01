@@ -741,6 +741,7 @@ export function toCommentView(
     reaction: comment.deleted_at === null ? comment.reaction : null,
     createdAt: isoRequired(comment.created_at),
     parentId: comment.parent_id,
+    ...(comment.visibility === 'private' ? { visibility: 'private' as const } : {}),
     ...(comment.deleted_at !== null ? { deleted: true } : {}),
   };
   const gone = comment.deleted_at !== null;
