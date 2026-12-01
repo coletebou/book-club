@@ -7,6 +7,11 @@ import { Icon } from './Icon';
 
 type RecordState = 'idle' | 'starting' | 'recording' | 'paused' | 'preview';
 
+/** Said when the browser ends a take the member did not end: the audio it had is kept (Q4-04). */
+export const VOICE_RECORDER_STOPPED_EARLY = 'The recording stopped early. What was captured so far is kept: listen to it and use it, or record again.';
+/** Said when it stopped before any audio was captured, so there is nothing to keep. */
+export const VOICE_RECORDER_STOPPED_EMPTY = 'The recording stopped early, before anything was captured. Try again.';
+
 function formatSeconds(ms: number): string {
   const s = Math.floor(ms / 1000);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
@@ -37,6 +42,8 @@ export function VoiceRecorder({ onUse, onCancel, autoStart = false }: { onUse: (
   const startedAtRef = useRef(0);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const requestRef = useRef<object | null>(null);
+  /** The member (or the five minute limit) has asked this take to stop: its stop is not a fault. */
+  const stopAskedRef = useRef(false);
 
   usePauseAudiobookWhile(state === 'recording' || state === 'paused' || previewPlaying);
 
@@ -64,6 +71,7 @@ export function VoiceRecorder({ onUse, onCancel, autoStart = false }: { onUse: (
     const recorder = recorderRef.current;
     if (recorder) {
       recorder.ondataavailable = null;
+      recorder.onerror = null;
       recorder.onstop = null;
     }
     teardown();
@@ -135,12 +143,35 @@ export function VoiceRecorder({ onUse, onCancel, autoStart = false }: { onUse: (
       recorder.ondataavailable = (e) => {
         if (e.data.size > 0) chunksRef.current.push(e.data);
       };
-      recorder.onstop = () => {
+      stopAskedRef.current = false;
+      // A take ends once, whichever of the browser's error and stop events comes first (an error
+      // is normally followed by a stop). Ending it without being asked is a fault: the audio it
+      // had is kept, the microphone is let go, and the member is told (Q4-04).
+      let ended = false;
+      const end = (fault: boolean) => {
+        if (ended) return;
+        ended = true;
         const made = new Blob(chunksRef.current, { type: mimeTypeRef.current || recorder.mimeType || 'audio/webm' });
+        teardown();
+        // An error need not end the recorder: make sure it is not left running with nobody listening.
+        if (fault && recorder.state !== 'inactive') {
+          try {
+            recorder.stop();
+          } catch {
+            // already ended
+          }
+        }
+        if (fault && made.size === 0) {
+          setError(VOICE_RECORDER_STOPPED_EMPTY);
+          setState('idle');
+          return;
+        }
+        if (fault) setError(VOICE_RECORDER_STOPPED_EARLY);
         setBlob(made);
         setState('preview');
-        teardown();
       };
+      recorder.onerror = () => end(true);
+      recorder.onstop = () => end(!stopAskedRef.current);
       recorderRef.current = recorder;
       startedAtRef.current = Date.now();
       recorder.start();
@@ -166,7 +197,10 @@ export function VoiceRecorder({ onUse, onCancel, autoStart = false }: { onUse: (
 
   // Stops itself at the limit, so nobody discovers it the hard way (a failed upload after five minutes).
   useEffect(() => {
-    if (state === 'recording' && elapsedMs >= LIMITS.voiceNoteSeconds * 1000) recorderRef.current?.stop();
+    if (state === 'recording' && elapsedMs >= LIMITS.voiceNoteSeconds * 1000) {
+      stopAskedRef.current = true;
+      recorderRef.current?.stop();
+    }
   }, [state, elapsedMs]);
 
   const pause = () => {
@@ -182,10 +216,14 @@ export function VoiceRecorder({ onUse, onCancel, autoStart = false }: { onUse: (
     startedAtRef.current = resumedAt - elapsedMs;
     meter();
   };
-  const stop = () => recorderRef.current?.stop();
+  const stop = () => {
+    stopAskedRef.current = true;
+    recorderRef.current?.stop();
+  };
   const reRecord = () => {
     if (!listeningCaptureAllowed()) return;
     setBlob(null);
+    setError(null);
     setElapsedMs(0);
     setState('idle');
   };
