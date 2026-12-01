@@ -55,6 +55,46 @@ describe('runChatTurn', () => {
     expect(costs[0]?.cost_usd).toBeCloseTo(0.00012, 8);
   });
 
+  it('caps a request’s output, thinking included, when the caller asks, and keeps adaptive thinking at the configured effort (D357)', async () => {
+    const { owner, club } = await setupOwner(t);
+    const ask = async (extra: { maxRoundTokens?: number; maxOutputTokens?: number }) => {
+      const model = new ScriptedModel([textOnly('Hello there.')]);
+      await runChatTurn(
+        { ctx: t.ctx, embeddings: null, model },
+        { clubId: club.id, userId: await userId(owner), wholeSeries: false, contextLine: '', history: [], message: 'hi', ...extra },
+      );
+      return model.params[0]!;
+    };
+    expect(await ask({ maxRoundTokens: 2048 })).toMatchObject({ max_tokens: 2048, thinking: { type: 'adaptive' }, output_config: { effort: 'low' } });
+    // Text chat sets none: the model's own default stays.
+    expect(await ask({})).toMatchObject({ max_tokens: 16_000, thinking: { type: 'adaptive' } });
+    // The small single-answer budget (CarPlay, D168's route) is a different thing and still drops thinking.
+    const small = await ask({ maxOutputTokens: 512 });
+    expect(small).toMatchObject({ max_tokens: 512 });
+    expect(small).not.toHaveProperty('thinking');
+  });
+
+  it('says when a reply stopped for want of room, and tells the round end why (D357)', async () => {
+    const { owner, club } = await setupOwner(t);
+    const run = async (stop: Anthropic.Message['stop_reason'], text: string) => {
+      const reasons: unknown[] = [];
+      const final: FinalMessage = { ...textOnly(text), stop_reason: stop };
+      const result = await runChatTurn(
+        { ctx: t.ctx, embeddings: null, model: new ScriptedModel([final]) },
+        { clubId: club.id, userId: await userId(owner), wholeSeries: false, contextLine: '', history: [], message: 'hi', onRoundEnd: (reason) => reasons.push(reason) },
+      );
+      return { result, reasons };
+    };
+    const cut = await run('max_tokens', 'It was a dark and stormy');
+    expect(cut.result.truncated).toBe(true);
+    expect(cut.reasons).toEqual(['max_tokens']);
+    // The text it did write is kept as it is: only what is spoken is cut short, never what is stored.
+    expect(cut.result.content).toEqual([{ type: 'text', text: 'It was a dark and stormy' }]);
+    const whole = await run('end_turn', 'Hello there.');
+    expect(whole.result.truncated).toBeFalsy();
+    expect(whole.reasons).toEqual(['end_turn']);
+  });
+
   it('counts a cancelled provider stream that emitted part of its answer', async () => {
     const { owner, club } = await setupOwner(t);
     const controller = new AbortController();
