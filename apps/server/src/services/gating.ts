@@ -713,7 +713,7 @@ function noteMediaView(m: CommentMediaRow, forWriter: boolean): NonNullable<Reve
     height: m.height,
     transcript: m.transcript,
     transcriptStatus: m.transcript_status,
-    // Why a recording could not be prepared, and what is left to try, is for its writer alone (D358).
+    // Why a recording could not be prepared, and what is left to try, is for its writer alone (D359).
     ...(forWriter && m.kind === 'voice'
       ? { transcodeError: m.transcode_error, transcodeRetriesLeft: m.transcode_error ? Math.max(0, LIMITS.voiceTranscodeRetries - m.transcode_retries) : 0 }
       : {}),

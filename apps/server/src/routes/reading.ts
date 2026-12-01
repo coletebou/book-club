@@ -350,7 +350,7 @@ export function readingRoutes(app: FastifyInstance, ctx: AppContext): void {
   });
 
   /**
-   * Try a voice note's failed transcode again (D358), from the stored original and with no new
+   * Try a voice note's failed transcode again (D359), from the stored original and with no new
    * recording. Only its writer may; a note that is fine, or has used its tries, says so (409). Runs
    * inline, as the upload did (D142): the answer is the note as it now stands.
    */

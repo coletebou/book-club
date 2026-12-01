@@ -33,7 +33,7 @@ function show(comment: CommentView) {
   return client;
 }
 
-describe('a voice note whose recording could not be prepared (D358)', () => {
+describe('a voice note whose recording could not be prepared (D359)', () => {
   it('says why in a plain sentence, keeps the player, and offers to try again', () => {
     show(note({ ...playable, transcodeError: 'unreadable', transcodeRetriesLeft: 3 }));
     expect(screen.getByTestId('note-voice-player')).toBeTruthy();

@@ -78,14 +78,14 @@ function signalAll(child: ChildProcess, signal: NodeJS.Signals): void {
   }
 }
 
-/** A tool run that failed, with the class of its failure (D358); its message is for the server's log, never a member. */
+/** A tool run that failed, with the class of its failure (D359); its message is for the server's log, never a member. */
 class ToolFailure extends Error {
   constructor(message: string, readonly failure: NoteTranscodeError) {
     super(message);
   }
 }
 
-/** The class a member is told, from whatever went wrong while a voice note was being made web-safe (D358). */
+/** The class a member is told, from whatever went wrong while a voice note was being made web-safe (D359). */
 export function classifyTranscodeFailure(err: unknown): NoteTranscodeError {
   return err instanceof ToolFailure ? err.failure : 'other';
 }
@@ -270,16 +270,16 @@ async function processVoice(ctx: AppContext, mediaId: string, file: string, byte
   } catch (err) {
     if (!commentMediaById(ctx.db, mediaId)) throw err;
     ctx.log.warn({ err: err instanceof Error ? err.message : String(err) }, 'a voice note could not be transcoded; its own bytes are served');
-    // Served as recorded, and its writer is told why and may try again (D358).
+    // Served as recorded, and its writer is told why and may try again (D359).
     return { status: 'ready', originalBlobId: original.id, derivedBlobId: original.id, posterBlobId: null, mime: null, durationMs, width: null, height: null, transcriptStatus: 'none', error: null, transcodeError: classifyTranscodeFailure(err) };
   }
 }
 
-/** Voice notes being tried again right now: one try at a time per note (D358). */
+/** Voice notes being tried again right now: one try at a time per note (D359). */
 const retrying = new Set<string>();
 
 /**
- * Run a voice note's failed transcode again from the stored original (D358), with no new
+ * Run a voice note's failed transcode again from the stored original (D359), with no new
  * recording. `busy`: a try is already running; `refused`: nothing to retry or no tries left (the
  * route has said which, so this is a race); `healed`: the web-safe copy is stored, the failure is
  * cleared, and, when the note is shared and a recogniser is set, its transcript is queued (a private

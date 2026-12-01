@@ -7,7 +7,7 @@ import { ffmpegAvailable } from '../src/services/note-media';
 import { FIXTURES, type Client, type TestApp, ALICE_EPUB, bookDetail, closeApp, fileFrom, joinClub, makeTestApp, openSocket, readEpubTo, setupOwner, uploadBook, uploadNoteMedia } from './helpers';
 
 /**
- * A voice note whose transcode failed (D358): the writer is told why and may try again from the
+ * A voice note whose transcode failed (D359): the writer is told why and may try again from the
  * stored original, a bounded number of times, with no new recording.
  */
 
@@ -25,7 +25,7 @@ function unreadableVoice(): Uint8Array {
   return bytes;
 }
 
-describe.skipIf(!ffmpegAvailable())('voice note transcode failure and retry (D358)', () => {
+describe.skipIf(!ffmpegAvailable())('voice note transcode failure and retry (D359)', () => {
   let app: TestApp;
   let club: ClubDetail;
   let owner: Client;

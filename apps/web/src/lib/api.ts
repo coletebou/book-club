@@ -350,7 +350,7 @@ export const api = {
   },
   deleteComment: (commentId: string) => del(`/api/comments/${commentId}`),
   shareComment: (commentId: string) => post<CommentView>(`/api/comments/${commentId}/share`, {}),
-  /** Run a voice note's failed transcode again from its stored original (D358); answers with the note as it now stands. */
+  /** Run a voice note's failed transcode again from its stored original (D359); answers with the note as it now stands. */
   retryNoteTranscode: (mediaId: string) => post<CommentView>(`/api/notes-media/${mediaId}/retry`, {}),
   /**
    * Upload a voice recording, a photo or a video before the note that will carry it (D140): a

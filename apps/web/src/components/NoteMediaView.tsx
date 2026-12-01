@@ -55,7 +55,7 @@ function hasTranscript(media: NoteMediaViewModel): boolean {
   return media.transcriptStatus === 'ready' && !!media.transcript;
 }
 
-/** Why a recording could not be prepared, in a member's words (D358). */
+/** Why a recording could not be prepared, in a member's words (D359). */
 const TRANSCODE_REASON: Record<NoteTranscodeError, string> = {
   timeout: 'Preparing this recording took too long',
   unreadable: 'This recording could not be read',
@@ -64,7 +64,7 @@ const TRANSCODE_REASON: Record<NoteTranscodeError, string> = {
 };
 
 /**
- * What a voice note's writer sees when its recording could not be made web-safe (D358): why, that
+ * What a voice note's writer sees when its recording could not be made web-safe (D359): why, that
  * it still plays as they made it, and a way to try again from what the server kept, a few times.
  * Only the writer is ever sent the failure, so only the writer sees this.
  */

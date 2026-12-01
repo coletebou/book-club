@@ -79,7 +79,7 @@ export const LIMITS = {
   chatAttachmentsPerMessage: 10,
   /** A voice note's transcript: a five-minute note holds nowhere near this many words. */
   noteTranscriptWords: 4000,
-  /** How many times a writer may ask for a voice note's failed transcode to be run again (D358). */
+  /** How many times a writer may ask for a voice note's failed transcode to be run again (D359). */
   voiceTranscodeRetries: 3,
 } as const;
 

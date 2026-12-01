@@ -29,7 +29,7 @@ export type NoteMediaKind = z.infer<typeof NoteMediaKindSchema>;
 export const NoteMediaStatusSchema = z.enum(['processing', 'ready', 'failed']);
 export const NoteTranscriptStatusSchema = z.enum(['none', 'queued', 'ready', 'failed']);
 /**
- * Why a voice note's recording could not be made web-safe (D358): a class, never the tool's own
+ * Why a voice note's recording could not be made web-safe (D359): a class, never the tool's own
  * words. `timeout`: it took too long; `unreadable`: the decoder could not open it; `unavailable`:
  * the tool could not be started; `other`: anything else.
  */
@@ -771,7 +771,7 @@ export const NoteMediaViewSchema = z.object({
   transcript: z.string().nullable(),
   transcriptStatus: NoteTranscriptStatusSchema,
   /**
-   * Given to the note's writer only (D358): why its voice recording could not be prepared, and how
+   * Given to the note's writer only (D359): why its voice recording could not be prepared, and how
    * many times it may be tried again. Absent for everyone else and from servers that predate it;
    * `null` once the recording is fine.
    */

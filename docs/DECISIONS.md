@@ -8918,7 +8918,7 @@ chat shows the whole reply.
 Tests: `spoken-cap.test.ts`, `speech-splitter.test.ts`, `cal-voice-stream.test.ts`, `anthropic.test.ts` and
 `mantle.test.ts` (the configuration).
 
-## D358. A voice note whose recording could not be prepared says why to its writer, and can be tried again
+## D359. A voice note whose recording could not be prepared says why to its writer, and can be tried again
 
 **Decision.** D141 lets a voice note play as its own bytes when ffmpeg fails on it. That is kept, but
 the failure is no longer silent. The upload that hit it stores an error class on the media row
