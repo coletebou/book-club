@@ -157,17 +157,119 @@ describe('runChatTurn', () => {
     expect(cost?.cost_usd).toBeCloseTo(0.00012, 8);
   });
 
-  it('does not hide a rate limit that was not fast mode’s, or one that came after words were written (D355)', async () => {
-    const { owner, club } = await setupOwner(t);
-    const limited = (written: boolean): ChatModel => ({
-      stream: () => ({
-        on: (_event, listener) => { if (written) listener('Hello'); },
-        finalMessage: () => Promise.reject(Object.assign(new Error('rate limited'), { status: 429 })),
-      }),
+  describe('a rate limit on a fast request (D355)', () => {
+    const rateLimited = () => Object.assign(new Error('rate limited'), { status: 429 });
+    const toolRound = (text: string): FinalMessage => ({
+      content: [
+        ...(text ? [{ type: 'text', text, citations: null }] : []),
+        { type: 'tool_use', id: 'call-1', name: 'whats_my_place', input: {} },
+      ] as unknown as Anthropic.ContentBlock[],
+      stop_reason: 'tool_use',
+      usage,
     });
-    const base = { clubId: club.id, userId: await userId(owner), wholeSeries: false, contextLine: '', history: [], message: 'hi' } as const;
-    await expect(runChatTurn({ ctx: t.ctx, embeddings: null, model: limited(false) }, base)).rejects.toMatchObject({ status: 429 });
-    await expect(runChatTurn({ ctx: t.ctx, embeddings: null, model: limited(true) }, { ...base, fast: true })).rejects.toMatchObject({ status: 429 });
+    /** A model that answers each request from `script`: a message, or a 429 (after `words` of text were streamed, if any). */
+    const scripted = (script: ({ message: FinalMessage } | { limited: true; words?: string })[]) => {
+      const requests: Parameters<ChatModel['stream']>[0][] = [];
+      const model: ChatModel = {
+        stream: (params) => {
+          requests.push(params);
+          const step = script[requests.length - 1] ?? script[script.length - 1]!;
+          return {
+            on: (_event, listener) => {
+              if ('limited' in step) { if (step.words) listener(step.words); return; }
+              for (const block of step.message.content) if (block.type === 'text') listener(block.text);
+            },
+            finalMessage: () => ('limited' in step ? Promise.reject(rateLimited()) : Promise.resolve(step.message)),
+          };
+        },
+      };
+      return { model, requests };
+    };
+
+    it('says it again at the standard speed when nothing was written yet, and counts that request at the standard price', async () => {
+      const { owner, club } = await setupOwner(t);
+      const { model, requests } = scripted([{ limited: true }, { message: textOnly('Hello there.') }]);
+      const spoken: string[] = [];
+      const result = await runChatTurn(
+        { ctx: t.ctx, embeddings: null, model },
+        { clubId: club.id, userId: await userId(owner), wholeSeries: false, contextLine: '', history: [], message: 'hi', fast: true, onDelta: (d) => spoken.push(d) },
+      );
+      expect(result.content).toEqual([{ type: 'text', text: 'Hello there.' }]);
+      expect(requests.map((p) => p.speed)).toEqual(['fast', undefined]);
+      expect(spoken).toEqual(['Hello there.']);
+      const cost = t.ctx.db.get<{ cost_usd: number }>('SELECT cost_usd FROM cal_cost_log WHERE club_id = ?', [club.id]);
+      expect(cost?.cost_usd).toBeCloseTo(0.00012, 8);
+    });
+
+    it('does the same on a later round after the model wrote text before a tool call, without repeating any text or tool call', async () => {
+      const { owner, club } = await setupOwner(t);
+      const { model, requests } = scripted([
+        { message: toolRound('Let me check.') },
+        { limited: true },
+        { message: textOnly('You are at the start.') },
+      ]);
+      const spoken: string[] = [];
+      let rounds = 0;
+      const result = await runChatTurn(
+        { ctx: t.ctx, embeddings: null, model },
+        { clubId: club.id, userId: await userId(owner), wholeSeries: false, contextLine: '', history: [], message: 'where am i', fast: true, onDelta: (d) => spoken.push(d), onRoundEnd: () => { rounds++; } },
+      );
+      // Round 1 at fast speed, round 2 refused and said again once at the standard speed.
+      expect(requests.map((p) => p.speed)).toEqual(['fast', 'fast', undefined]);
+      expect(spoken).toEqual(['Let me check.', 'You are at the start.']);
+      expect(rounds).toBe(2);
+      expect(result.content).toEqual([{ type: 'text', text: 'Let me check.\nYou are at the start.' }]);
+      // The tool ran once: the retried request carries the same single tool result as the one that was refused.
+      const toolResults = (params: (typeof requests)[number]) => params.messages.flatMap((m) => (Array.isArray(m.content) ? m.content.filter((b) => b.type === 'tool_result') : []));
+      expect(toolResults(requests[1]!)).toHaveLength(1);
+      expect(toolResults(requests[2]!)).toEqual(toolResults(requests[1]!));
+      expect(requests[2]!.messages).toEqual(requests[1]!.messages);
+      // Round 1 at twice the price, round 2 (the refused request cost nothing: no tokens were reported) at the standard price.
+      const cost = t.ctx.db.get<{ cost_usd: number }>('SELECT cost_usd FROM cal_cost_log WHERE club_id = ?', [club.id]);
+      expect(cost?.cost_usd).toBeCloseTo(0.00024 + 0.00012, 8);
+    });
+
+    it('does not hide a rate limit that came after words of the same request were streamed', async () => {
+      const { owner, club } = await setupOwner(t);
+      const { model, requests } = scripted([{ limited: true, words: 'Hello' }]);
+      const spoken: string[] = [];
+      await expect(runChatTurn(
+        { ctx: t.ctx, embeddings: null, model },
+        { clubId: club.id, userId: await userId(owner), wholeSeries: false, contextLine: '', history: [], message: 'hi', fast: true, onDelta: (d) => spoken.push(d) },
+      )).rejects.toMatchObject({ status: 429 });
+      expect(requests).toHaveLength(1);
+      expect(spoken).toEqual(['Hello']);
+    });
+
+    it('does not hide a rate limit on a later round that came after words of that round were streamed', async () => {
+      const { owner, club } = await setupOwner(t);
+      const { model, requests } = scripted([{ message: toolRound('') }, { limited: true, words: 'Found it' }]);
+      await expect(runChatTurn(
+        { ctx: t.ctx, embeddings: null, model },
+        { clubId: club.id, userId: await userId(owner), wholeSeries: false, contextLine: '', history: [], message: 'hi', fast: true },
+      )).rejects.toMatchObject({ status: 429 });
+      expect(requests).toHaveLength(2);
+    });
+
+    it('says it again at most once: a second refusal at the standard speed ends the turn', async () => {
+      const { owner, club } = await setupOwner(t);
+      const { model, requests } = scripted([{ limited: true }]);
+      await expect(runChatTurn(
+        { ctx: t.ctx, embeddings: null, model },
+        { clubId: club.id, userId: await userId(owner), wholeSeries: false, contextLine: '', history: [], message: 'hi', fast: true },
+      )).rejects.toMatchObject({ status: 429 });
+      expect(requests.map((p) => p.speed)).toEqual(['fast', undefined]);
+    });
+
+    it('never retries a rate limit on a request that was not asking for fast mode', async () => {
+      const { owner, club } = await setupOwner(t);
+      const { model, requests } = scripted([{ limited: true }]);
+      await expect(runChatTurn(
+        { ctx: t.ctx, embeddings: null, model },
+        { clubId: club.id, userId: await userId(owner), wholeSeries: false, contextLine: '', history: [], message: 'hi' },
+      )).rejects.toMatchObject({ status: 429 });
+      expect(requests).toHaveLength(1);
+    });
   });
 
   it('stops after MAX_TOOL_TURNS even if the model keeps asking for tools', async () => {

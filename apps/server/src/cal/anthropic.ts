@@ -274,7 +274,11 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
   try {
     for (let turn = 0; turn < MAX_TOOL_TURNS; turn++) {
       req.signal?.throwIfAborted();
+      // Whether the request being made now has given the listener any text. A request is only said again at the standard speed
+      // while it has not (D355); text from an earlier round of this turn does not count, it was a request that finished.
+      let requestWroteText = false;
       const call = async () => {
+        requestWroteText = false;
         req.checkConsent?.();
         const budget = req.maxOutputTokens === undefined
           ? { max_tokens: 16000, ...adaptiveThinking(config) }
@@ -286,7 +290,7 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
           stream.on('text', (delta) => {
             if (req.signal?.aborted) return;
             outputChars += delta.length;
-            if (delta) visibleText = true;
+            if (delta) { visibleText = true; requestWroteText = true; }
             req.onDelta?.(delta);
           });
           // Stop here so the turn's finally records usage before the caller releases the reply.
@@ -311,8 +315,9 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
       try {
         try { response = await call(); }
         catch (error) {
-          // Fast mode has a rate limit of its own: before any word was given, say it again at the standard speed (D355).
-          if (!ranFast() || (error as { status?: number }).status !== 429 || visibleText || primaryStreamStarted || req.signal?.aborted) throw error;
+          // Fast mode has a rate limit of its own: when this request has given nothing yet, say it again, once, at the standard
+          // speed (D355). The retry re-sends the same messages, so no text or tool call of an earlier round is repeated.
+          if (!ranFast() || (error as { status?: number }).status !== 429 || requestWroteText || primaryStreamStarted || req.signal?.aborted) throw error;
           fast = false;
           response = await call();
         }
