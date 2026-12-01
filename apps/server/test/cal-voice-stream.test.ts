@@ -4,6 +4,7 @@ import { DeterministicFakeChatModel } from '../src/cal/fake-model';
 import { FakeSttProvider, FakeTtsProvider } from '../src/cal/voice/fake';
 import { NARRATOR_DEFAULTS, saveNarratorVoice } from '../src/cal/voice/narrator';
 import { runVoiceTurn, textForSpeech } from '../src/cal/voice/pipeline';
+import { CHARACTERS_HAND_OFF, NO_ROOM_HAND_OFF, TOKENS_HAND_OFF } from '../src/cal/voice/spoken-cap';
 import { StreamedSpeech } from '../src/cal/voice/streamed-speech';
 import { CAL_VOICE } from '../src/cal/voice/types';
 import { createBook } from '../src/repos/books';
@@ -29,7 +30,7 @@ const gate = () => {
  * A model that writes `steps` as they are given: a string is a delta, a promise is a wait. Its final message is the strings joined,
  * or `final` when given (a model whose stream and finished text differ), or it fails with `failure` once the steps are done.
  */
-function scriptModel(steps: readonly (string | Promise<void>)[], options: { final?: string; failure?: Error } = {}) {
+function scriptModel(steps: readonly (string | Promise<void>)[], options: { final?: string; failure?: Error; stopReason?: 'max_tokens' } = {}) {
   const model = vi.spyOn(DeterministicFakeChatModel.prototype, 'stream');
   const state = { finished: false, started: 0 };
   model.mockImplementation(() => {
@@ -50,7 +51,7 @@ function scriptModel(steps: readonly (string | Promise<void>)[], options: { fina
       state.finished = true;
       if (options.failure) throw options.failure;
       if (options.final !== undefined) text = options.final;
-      return { content: [{ type: 'text', text, citations: null }] as never, stop_reason: 'end_turn' as const, usage: { input_tokens: 10, output_tokens: 10 } as never };
+      return { content: [{ type: 'text', text, citations: null }] as never, stop_reason: options.stopReason ?? ('end_turn' as const), usage: { input_tokens: 10, output_tokens: 10 } as never };
     })();
     final.catch(() => undefined);
     return { on: (_event: 'text', listener: (delta: string) => void) => { listeners.push(listener); }, finalMessage: () => final };
@@ -437,6 +438,150 @@ describe('Cal voice turns spoken sentence by sentence (D354)', () => {
     const requests = stream.mock.calls.map(([params]) => params as { max_tokens: number; thinking?: unknown });
     expect(requests.map((r) => r.max_tokens)).toEqual([expected, expected]);
     expect(requests.every((r) => (r.thinking as { type?: string } | undefined)?.type === 'adaptive')).toBe(true);
+  });
+
+  describe('a spoken reply has an upper bound (D357)', () => {
+    const SENTENCES = [1, 2, 3, 4, 5, 6].map((n) => `Sentence number ${n} of this long reply is about ninety characters long, give or take a few more words.`);
+    const LONG = SENTENCES.join(' ');
+    const turnOf = async (config: Partial<typeof app.ctx.config>, streamSpeech: boolean, shown: string[] = []) => {
+      const ownerId = app.ctx.db.get<{ user_id: string }>("SELECT user_id FROM memberships WHERE club_id = ? AND role = 'owner'", [clubId])!.user_id;
+      const id = await thread();
+      const result = await runVoiceTurn({
+        ctx: app.ctx, config: { ...app.ctx.config, ...config }, stt: new FakeSttProvider(), tts: new FakeTtsProvider(), clubId, userId: ownerId, conversationId: id, wholeSeries: false,
+        audio: new Uint8Array([1, 2, 3]), mimeType: 'audio/webm', streamSpeech, signal: new AbortController().signal,
+        onTextDelta: (text) => shown.push(text),
+        onAudioChunk: () => undefined,
+      });
+      return { result, id };
+    };
+
+    it('stops speaking a streamed reply at the character cap, says so once, and keeps the whole reply in the chat', async () => {
+      scriptModel(SENTENCES.map((text) => `${text} `));
+      const speak = speakSpy();
+      const shown: string[] = [];
+      const { result, id } = await turnOf({ CAL_VOICE_MAX_SPOKEN_CHARS: 400 }, true, shown);
+      const spoken = spokenTexts(speak);
+      expect(spoken.at(-1)).toBe(CHARACTERS_HAND_OFF);
+      const body = spoken.slice(0, -1);
+      expect(body.length).toBeGreaterThan(0);
+      expect(body.join(' ').length).toBeLessThanOrEqual(400);
+      // What was read is the start of the reply, in whole pieces, and the hand-off is the only thing added.
+      expect(squash(LONG).startsWith(squash(body.join(' ')))).toBe(true);
+      expect(spoken.filter((text) => text === CHARACTERS_HAND_OFF)).toHaveLength(1);
+      expect(result).toMatchObject({ outcome: 'answered', spokenCut: 'characters' });
+      // The chat shows all of it, and so does the stored reply.
+      expect(shown.join('')).toBe(`${LONG} `);
+      expect(squash(await storedText(id))).toBe(squash(LONG));
+    });
+
+    it('does not touch a reply that fits, however many pieces it has', async () => {
+      scriptModel(SENTENCES.slice(0, 2).map((text) => `${text} `));
+      const speak = speakSpy();
+      const { result } = await turnOf({ CAL_VOICE_MAX_SPOKEN_CHARS: 400 }, true);
+      expect(spokenTexts(speak).join(' ')).toBe(SENTENCES.slice(0, 2).join(' '));
+      expect(result).toEqual({ outcome: 'answered', replyId: expect.any(String) });
+    });
+
+    it('cuts the whole-reply path at the last whole sentence that fits, with the hand-off in the same synthesis', async () => {
+      scriptModel([LONG]);
+      const speak = speakSpy();
+      const { result, id } = await turnOf({ CAL_VOICE_MAX_SPOKEN_CHARS: 400 }, false);
+      const spoken = spokenTexts(speak);
+      expect(spoken).toHaveLength(1);
+      expect(spoken[0]!.endsWith(` ${CHARACTERS_HAND_OFF}`)).toBe(true);
+      const body = spoken[0]!.slice(0, -CHARACTERS_HAND_OFF.length - 1);
+      expect(body.length).toBeLessThanOrEqual(400);
+      expect(body.endsWith('words.')).toBe(true);
+      expect(LONG.startsWith(body)).toBe(true);
+      expect(result).toMatchObject({ outcome: 'answered', spokenCut: 'characters' });
+      expect(squash(await storedText(id))).toBe(squash(LONG));
+      // The cost log counts what was synthesized: the cut text and the line.
+      const costs = app.ctx.db.all<{ input_units: number }>("SELECT input_units FROM cal_cost_log WHERE kind = 'voice_tts'");
+      expect(costs.map((c) => c.input_units)).toEqual([spoken[0]!.length]);
+    });
+
+    it('reads a reply that stopped for want of room up to its last whole sentence, then says so', async () => {
+      scriptModel(['Here is the first part of it. ', 'Here is the second part. ', 'And the third was cu'], { stopReason: 'max_tokens' });
+      const speak = speakSpy();
+      const { result, id } = await turnOf({}, true);
+      expect(spokenTexts(speak)).toEqual(['Here is the first part of it.', 'Here is the second part.', TOKENS_HAND_OFF]);
+      expect(result).toMatchObject({ outcome: 'answered', spokenCut: 'tokens' });
+      expect(squash(await storedText(id))).toBe(squash('Here is the first part of it. Here is the second part. And the third was cu'));
+    });
+
+    it('does the same on the whole-reply path', async () => {
+      scriptModel(['Here is the first part of it. Here is the second part. And the third was cu'], { stopReason: 'max_tokens' });
+      const speak = speakSpy();
+      const { result } = await turnOf({}, false);
+      expect(spokenTexts(speak)).toEqual([`Here is the first part of it. Here is the second part. ${TOKENS_HAND_OFF}`]);
+      expect(result).toMatchObject({ spokenCut: 'tokens' });
+    });
+
+    it('speaks a reply that had no room for a sentence as one honest line, streamed or not', async () => {
+      for (const stream of [true, false]) {
+        scriptModel(['It was a dark and stormy'], { stopReason: 'max_tokens' });
+        const speak = speakSpy();
+        const { result } = await turnOf({}, stream);
+        expect(spokenTexts(speak)).toEqual([NO_ROOM_HAND_OFF]);
+        expect(result).toMatchObject({ spokenCut: 'tokens' });
+        vi.restoreAllMocks();
+      }
+    });
+
+    it('says one hand-off line when both caps meet', async () => {
+      scriptModel(SENTENCES.map((text) => `${text} `), { stopReason: 'max_tokens' });
+      const speak = speakSpy();
+      const { result } = await turnOf({ CAL_VOICE_MAX_SPOKEN_CHARS: 400 }, true);
+      const lines = spokenTexts(speak).filter((text) => text === CHARACTERS_HAND_OFF || text === TOKENS_HAND_OFF);
+      expect(lines).toEqual([CHARACTERS_HAND_OFF]);
+      expect(result).toMatchObject({ spokenCut: 'characters' });
+    });
+
+    it('sends the cut with turnDone over the socket, and nothing about it for a reply that was read whole', async () => {
+      scriptModel(['Short and whole. ']);
+      const whole = await begin(await thread(), true);
+      await whole.until((types) => types.includes('turnDone'));
+      expect(whole.frames.find((f) => f.kind === 'json' && f.msg.type === 'turnDone')).toMatchObject({ raw: expect.not.stringContaining('spokenCut') });
+      vi.restoreAllMocks();
+      scriptModel(['Half of this one was cu'], { stopReason: 'max_tokens' });
+      const cut = await begin(await thread(), true);
+      await cut.until((types) => types.includes('turnDone'));
+      expect(cut.frames.find((f) => f.kind === 'json' && f.msg.type === 'turnDone')).toMatchObject({ msg: { outcome: 'answered', spokenCut: 'tokens' } });
+    });
+
+    it('checks consent and access before the hand-off line, as before any clip', async () => {
+      const verify = vi.fn();
+      const { speech, events } = (() => {
+        const events: string[] = [];
+        const speech = new StreamedSpeech({
+          tts: new FakeTtsProvider(), voice: CAL_VOICE, signal: new AbortController().signal, verify,
+          onStart: () => events.push('start'), onClipStart: (seq) => events.push(`clipStart ${seq}`), onChunk: () => undefined,
+          onClipEnd: (seq) => events.push(`clipEnd ${seq}`), onEnd: () => events.push('end'), onSynthesized: (text) => events.push(`said ${text}`),
+          maxChars: 40, cutLine: CHARACTERS_HAND_OFF,
+        });
+        return { speech, events };
+      })();
+      speech.offer(['Twenty five characters.', 'This piece would pass the cap.', 'And so would this one.']);
+      await speech.finish();
+      expect(events.filter((e) => e.startsWith('said '))).toEqual(['said Twenty five characters.', `said ${CHARACTERS_HAND_OFF}`]);
+      expect(verify).toHaveBeenCalledTimes(2);
+      expect(speech.cut).toBe(true);
+    });
+
+    it('lets consent being withdrawn stop the hand-off like any other clip', async () => {
+      let allowed = true;
+      const events: string[] = [];
+      const speech = new StreamedSpeech({
+        tts: new FakeTtsProvider(), voice: CAL_VOICE, signal: new AbortController().signal,
+        verify: () => { if (!allowed) throw new Error('consent withdrawn'); },
+        onStart: () => undefined, onClipStart: () => undefined, onChunk: () => undefined, onClipEnd: () => undefined, onEnd: () => undefined,
+        onSynthesized: (text) => { events.push(text); allowed = false; },
+        maxChars: 40, cutLine: CHARACTERS_HAND_OFF,
+      });
+      speech.offer(['Twenty five characters.', 'This piece would pass the cap.']);
+      await expect(speech.finish()).rejects.toThrow('consent withdrawn');
+      expect(events).toEqual(['Twenty five characters.']);
+    });
   });
 
   it('sends no fast mode through a configured gateway or base URL even when the model id matches, and counts that turn at the standard price (D355)', async () => {

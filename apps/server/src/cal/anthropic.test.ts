@@ -74,6 +74,27 @@ describe('runChatTurn', () => {
     expect(small).not.toHaveProperty('thinking');
   });
 
+  it('says when a reply stopped for want of room, and tells the round end why (D357)', async () => {
+    const { owner, club } = await setupOwner(t);
+    const run = async (stop: Anthropic.Message['stop_reason'], text: string) => {
+      const reasons: unknown[] = [];
+      const final: FinalMessage = { ...textOnly(text), stop_reason: stop };
+      const result = await runChatTurn(
+        { ctx: t.ctx, embeddings: null, model: new ScriptedModel([final]) },
+        { clubId: club.id, userId: await userId(owner), wholeSeries: false, contextLine: '', history: [], message: 'hi', onRoundEnd: (reason) => reasons.push(reason) },
+      );
+      return { result, reasons };
+    };
+    const cut = await run('max_tokens', 'It was a dark and stormy');
+    expect(cut.result.truncated).toBe(true);
+    expect(cut.reasons).toEqual(['max_tokens']);
+    // The text it did write is kept as it is: only what is spoken is cut short, never what is stored.
+    expect(cut.result.content).toEqual([{ type: 'text', text: 'It was a dark and stormy' }]);
+    const whole = await run('end_turn', 'Hello there.');
+    expect(whole.result.truncated).toBeFalsy();
+    expect(whole.reasons).toEqual(['end_turn']);
+  });
+
   it('counts a cancelled provider stream that emitted part of its answer', async () => {
     const { owner, club } = await setupOwner(t);
     const controller = new AbortController();
