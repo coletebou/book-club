@@ -8,7 +8,7 @@ import { ToastProvider } from './Toasts';
 
 class Recorder {
   static instances: Recorder[] = [];
-  readonly mimeType = 'audio/webm';
+  readonly mimeType: string = 'audio/webm';
   state = 'inactive';
   onerror: (() => void) | null = null;
   ondataavailable: ((event: { data: Blob }) => void) | null = null;
@@ -18,7 +18,13 @@ class Recorder {
   }
   start() { this.state = 'recording'; }
   stop() { this.state = 'inactive'; }
-  static isTypeSupported(type: string) { return type === 'audio/webm'; }
+  static isTypeSupported(type: string): boolean { return type === 'audio/webm'; }
+}
+
+/** A browser that names no type anywhere: not for the recorder, not for a chunk, and none it says it can record. */
+class Recorder2 extends Recorder {
+  override readonly mimeType = '';
+  static override isTypeSupported() { return false; }
 }
 
 function fakeMic(getUserMedia: () => Promise<unknown>) {
@@ -158,3 +164,21 @@ it.each([
   expect(await screen.findByText(sentence)).toBeTruthy();
 });
 
+
+it.each([
+  ['labels a clip with the recorder\'s own type', Recorder, 'audio/webm'],
+  ['labels a clip with a type when the browser reports none anywhere, so the server can look it up', class extends Recorder2 {}, 'audio/webm'],
+])('%s', async (_name, Ctor, sent) => {
+  fakeMic(async () => ({ getTracks: () => [{ stop: vi.fn() }] }));
+  vi.stubGlobal('MediaRecorder', Ctor);
+  const { dictate } = showComposer();
+  fireEvent.click(screen.getByRole('button', { name: 'Dictate' }));
+  await screen.findByRole('button', { name: 'Finish dictation' });
+  const recorder = Recorder.instances[0]!;
+  act(() => {
+    recorder.ondataavailable?.({ data: new Blob(['A recording']) });
+    recorder.onstop?.();
+  });
+  await vi.waitFor(() => expect(dictate).toHaveBeenCalledOnce());
+  expect(dictate.mock.calls[0]![1].type).toBe(sent);
+});

@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { LIMITS } from '@bookclub/shared';
-import { microphoneErrorMessage, pickVoiceMimeType, supportsVoiceRecording } from '../lib/media-capture';
+import { microphoneErrorMessage, supportsVoiceRecording } from '../lib/media-capture';
+import { openLevelTap, openVoiceRecorder } from '../lib/voice-recorder';
 import { listeningCaptureAllowed, subscribeCarPlay, useListeningCaptureAllowed } from '../player/native-bridge';
 import { usePauseAudiobookWhile } from '../player/pauseWhile';
 import { Icon } from './Icon';
@@ -131,21 +132,16 @@ export function VoiceRecorder({ onUse, onCancel, autoStart = false }: { onUse: (
       // The level meter is a nicety: a stream the AnalyserNode cannot be wired to (a fake device,
       // an odd browser) must not stop the recording itself from working.
       try {
-        const ctx = new AudioContext();
-        audioCtxRef.current = ctx;
-        const source = ctx.createMediaStreamSource(stream);
-        const analyser = ctx.createAnalyser();
-        analyser.fftSize = 512;
-        source.connect(analyser);
-        analyserRef.current = analyser;
+        const tap = openLevelTap(stream, 512);
+        audioCtxRef.current = tap.context;
+        analyserRef.current = tap.analyser;
       } catch {
-        void audioCtxRef.current?.close().catch(() => {});
         audioCtxRef.current = null;
         analyserRef.current = null;
       }
-      const mimeType = pickVoiceMimeType();
-      mimeTypeRef.current = mimeType ?? '';
-      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      const voice = openVoiceRecorder(stream, 'picked-first');
+      const recorder = voice.recorder;
+      mimeTypeRef.current = voice.pickedType ?? '';
       chunksRef.current = [];
       recorder.ondataavailable = (e) => {
         if (e.data.size > 0) chunksRef.current.push(e.data);
@@ -163,7 +159,7 @@ export function VoiceRecorder({ onUse, onCancel, autoStart = false }: { onUse: (
         if (ended) return;
         ended = true;
         const fault = faulted || !stopAskedRef.current;
-        const made = new Blob(chunksRef.current, { type: mimeTypeRef.current || recorder.mimeType || 'audio/webm' });
+        const made = new Blob(chunksRef.current, { type: voice.blobType() });
         teardown();
         if (fault && made.size === 0) {
           setError(VOICE_RECORDER_STOPPED_EMPTY);

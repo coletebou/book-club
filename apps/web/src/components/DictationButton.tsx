@@ -3,7 +3,8 @@ import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from 'rea
 import { ApiError, api } from '../lib/api';
 import { calApi } from '../lib/cal-api';
 import { calConsentKey, calStatusKey } from '../lib/cal-consent';
-import { microphoneErrorMessage, pickVoiceMimeType, suggestedFilename, supportsVoiceRecording } from '../lib/media-capture';
+import { microphoneErrorMessage, suggestedFilename, supportsVoiceRecording } from '../lib/media-capture';
+import { openVoiceRecorder } from '../lib/voice-recorder';
 import { listeningCaptureAllowed, subscribeCarPlay, useListeningCaptureAllowed } from '../player/native-bridge';
 import { usePauseAudiobookWhile } from '../player/pauseWhile';
 import { Icon } from './Icon';
@@ -147,15 +148,15 @@ export function DictationButton({ clubId, userId, disabled = false, onText, onAc
           cancelCapture();
           return;
         }
-        const mimeType = pickVoiceMimeType();
-        recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+        const voice = openVoiceRecorder(stream, 'recorder-then-chunk');
+        recorder = voice.recorder;
         recorder.ondataavailable = ({ data }) => {
           if (data.size) chunks.push(data);
         };
         recorder.onerror = () => fail('The recording stopped early. Try again.');
         recorder.onstop = () => {
           releaseMic();
-          void sendClip(new Blob(chunks, { type: recorder?.mimeType || chunks[0]?.type || mimeType }));
+          void sendClip(new Blob(chunks, { type: voice.blobType(chunks) }));
         };
         const stop = () => {
           if (recorder?.state === 'recording') recorder.stop();

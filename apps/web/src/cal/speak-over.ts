@@ -1,3 +1,5 @@
+import { openLevelTap } from '../lib/voice-recorder';
+
 /** How often the microphone and the reference are read. */
 const SAMPLE_MS = 50;
 /** What is read each time: the latest 4096 samples (85 ms at 48 kHz), so that every read overlaps the one before it and no sound falls between them. */
@@ -123,16 +125,8 @@ export function watchSpeakOver(
   playing: () => readonly (HTMLMediaElement | null | undefined)[],
   onSpeech: () => void,
 ): { stop(): void; noiseFloor(): number } {
-  const context = new AudioContext();
-  const analyser = context.createAnalyser();
-  analyser.fftSize = WINDOW_SAMPLES;
-  try {
-    context.createMediaStreamSource(stream).connect(analyser);
-  } catch (err) {
-    void context.close().catch(() => {});
-    throw err;
-  }
-  void context.resume().catch(() => {});
+  const mainTap = openLevelTap(stream, WINDOW_SAMPLES, { resume: true });
+  const { context, analyser } = mainTap;
 
   const samples = new Float32Array(analyser.fftSize);
   const detector = new SpeakOverDetector();
@@ -191,7 +185,7 @@ export function watchSpeakOver(
   return {
     stop() {
       clearInterval(timer);
-      void context.close().catch(() => {});
+      mainTap.close();
     },
     noiseFloor: () => detector.noiseFloor(),
   };
