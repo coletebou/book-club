@@ -27,6 +27,8 @@ export class VoiceProviderError extends Error {
   readonly status: number | undefined;
   readonly retryable: boolean;
   readonly timedOut: boolean;
+  /** The assistant message already saved when speaking it failed (set by the turn that saved it), so the listener's chat can show it. */
+  replyId: string | undefined;
 
   constructor(message: string, info: VoiceFailureInfo, options?: ErrorOptions) {
     super(message, options);
@@ -36,6 +38,7 @@ export class VoiceProviderError extends Error {
     this.status = info.status;
     this.retryable = info.retryable;
     this.timedOut = info.timedOut;
+    this.replyId = undefined;
   }
 }
 

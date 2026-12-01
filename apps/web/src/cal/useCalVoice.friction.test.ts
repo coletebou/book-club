@@ -267,3 +267,41 @@ describe('Cal voice socket closing (F2)', () => {
     expect(result.current.recording).toBe(false);
   });
 });
+
+describe('Cal voice speech failure after the answer was saved (F4)', () => {
+  async function failedSpeech(message: Record<string, unknown>) {
+    stubDevices(() => Promise.resolve(stream(track())));
+    const onTurnDone = vi.fn();
+    const { result } = renderHook(() => useCalVoice('club', 'conversation', undefined, { onTurnDone }));
+    await act(async () => { await result.current.start(); });
+    const ws = SlowSocket.last!;
+    act(() => ws.open());
+    act(() => { result.current.stop(); });
+    act(() => { ws.say({ type: 'transcript', text: 'a question' }); ws.say(message); });
+    return { result, onTurnDone };
+  }
+
+  it('brings the saved answer into the chat before saying where it is', async () => {
+    const order: string[] = [];
+    stubDevices(() => Promise.resolve(stream(track())));
+    const { result } = renderHook(() => useCalVoice('club', 'conversation', undefined, { onTurnDone: () => order.push('refresh') }));
+    await act(async () => { await result.current.start(); });
+    const ws = SlowSocket.last!;
+    act(() => ws.open());
+    act(() => { result.current.stop(); });
+    act(() => { ws.say({ type: 'transcript', text: 'a question' }); ws.say({ type: 'error', message: 'Read it there.', replyId: 'm_7' }); });
+    order.push(`message:${result.current.error}`);
+    expect(order).toEqual(['refresh', 'message:Read it there.']);
+  });
+
+  it('names the thread and the reply to refresh', async () => {
+    const { onTurnDone } = await failedSpeech({ type: 'error', message: 'Read it there.', replyId: 'm_7' });
+    expect(onTurnDone).toHaveBeenCalledWith('conversation', 'm_7');
+  });
+
+  it('refreshes nothing for an error that saved no answer', async () => {
+    const { onTurnDone, result } = await failedSpeech({ type: 'error', message: 'Cal had trouble with that.' });
+    expect(onTurnDone).not.toHaveBeenCalled();
+    expect(result.current.error).toBe('Cal had trouble with that.');
+  });
+});

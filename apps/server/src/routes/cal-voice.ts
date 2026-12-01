@@ -61,6 +61,9 @@ function parseControl(raw: string): ControlMessage | null {
  * or the conversation's book's narrator's (D223). A `{type:"bargeIn"}` message (the listener starts
  * talking over Cal) aborts whatever is still being generated or sent.
  *
+ * An `{type:"error"}` that comes after the answer was saved (speaking it failed) carries that answer's `replyId`, as `turnDone` does,
+ * so the client can bring the answer into the open chat before it says where the answer is.
+ *
  * A client whose `start` says `streamSpeech: true` is spoken to while Cal is still writing (D354):
  * after `speakingStart`, each sentence is a clip, `{type:"clipStart",seq}` (seq counts from 0), the
  * clip's binary audio chunks, `{type:"clipEnd",seq}`, each clip a complete file; `speakingEnd` follows
@@ -232,7 +235,7 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
         recorder.settle({ error: err });
         if (controller.signal.aborted) return;
         ctx.log.error({ err, conversationId, ...(err instanceof VoiceProviderError ? { stage: err.stage, provider: err.provider, failure: err.failure, status: err.status, timedOut: err.timedOut } : {}) }, 'cal voice turn failed');
-        send({ type: 'error', message: voiceFailureMessage(err) ?? 'Cal had trouble with that. Try again.' });
+        send({ type: 'error', message: voiceFailureMessage(err) ?? 'Cal had trouble with that. Try again.', ...(err instanceof VoiceProviderError && err.replyId ? { replyId: err.replyId } : {}) });
       }).finally(() => {
         releaseReply();
         if (abort === controller) abort = null;

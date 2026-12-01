@@ -832,7 +832,9 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
             serverLimited = msg.limitReached === true;
             reopen();
           } else if (msg.type === 'error') {
-            fail(msg.message ?? 'Cal had trouble with that.');
+            // An error after the answer was saved (speaking it failed) names it: the chat shows it before the line says where it is (F4).
+          if (typeof msg.replyId === 'string' && msg.replyId) optionsRef.current.onTurnDone?.(threadId, msg.replyId);
+          fail(msg.message ?? 'Cal had trouble with that.');
           }
         };
         socket.onerror = () => fail('Lost the connection to Cal.');

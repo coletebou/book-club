@@ -11,7 +11,7 @@ import { bookById, bookChapters } from '../../repos/books';
 import { progressFor } from '../../repos/progress';
 import { chapterNameAt, formatPercent } from '@bookclub/shared';
 import { elevenLabsCostPerChar } from './elevenlabs';
-import { logProviderFailure } from './errors';
+import { VoiceProviderError, logProviderFailure } from './errors';
 import { openAiCostPerChar } from './openai';
 import { narratorVoiceFor } from './narrator';
 import { SpeechSplitter } from './speech-splitter';
@@ -131,6 +131,8 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
   const speech = splitter ? streamedSpeech(input, bookId, verifyActive, config) : null;
   // What has been handed to the speaker, to compare with the finished reply.
   let said = '';
+  /** The id of the answer once it is saved: a speech failure after that names it, so the client can show the answer before it says where it is. */
+  let savedReplyId: string | undefined;
   const say = (pieces: readonly string[]) => {
     said += pieces.join(' ');
     speech?.offer(pieces);
@@ -165,6 +167,7 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
     );
     verifyActive();
     const reply = insertMessage(input.ctx.db, { conversationId: input.conversationId, role: 'assistant', content: result.content, wholeSeries: input.wholeSeries, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
+    savedReplyId = reply.id;
 
     let spokenCut: SpokenCut | undefined;
     let starved = false;
@@ -206,6 +209,9 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
       input.ctx.log.info({ conversationId: input.conversationId, spokenCut }, 'cal voice reply cut short for speech');
     }
     return { outcome: 'answered', replyId: reply.id, ...(spokenCut ? { spokenCut } : {}) };
+  } catch (err) {
+    if (savedReplyId && err instanceof VoiceProviderError) err.replyId = savedReplyId;
+    throw err;
   } finally {
     // A turn that failed or was called off stops its speech too; after a finished reply this does nothing.
     await speech?.cancel();

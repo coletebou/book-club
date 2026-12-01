@@ -14,6 +14,7 @@ interface Event {
   readonly text?: string;
   readonly mimeType?: string;
   readonly outcome?: string;
+  readonly replyId?: string;
 }
 
 const VOICE_DOWN = "Cal's voice service isn't answering right now. Try again in a moment, or type your question.";
@@ -88,6 +89,8 @@ describe('what the listener is told when the voice path fails (D358)', () => {
   }
 
   const roles = async () => (await owner.json<{ messages: { role: string }[] }>(owner.get(`/api/cal/conversations/${conversationId}`), 200)).messages.map((m) => m.role);
+  /** The id of the assistant message saved in the conversation (the last one), or undefined when there is none. */
+  const savedReplyId = async () => (await owner.json<{ messages: { id: string; role: string }[] }>(owner.get(`/api/cal/conversations/${conversationId}`), 200)).messages.filter((m) => m.role === 'assistant').at(-1)?.id;
   const costs = () => app.ctx.db.all<{ kind: string; provider: string; cost_usd: number }>('SELECT kind, provider, cost_usd FROM cal_cost_log ORDER BY rowid');
 
   afterEach(async () => {
@@ -187,10 +190,25 @@ describe('what the listener is told when the voice path fails (D358)', () => {
     it('says the answer is saved and the voice could not read it, and keeps the answer', async () => {
       await start(tts, () => status(503));
       const { events, audio } = await turn();
-      expect(events.at(-1)).toEqual({ type: 'error', message: NOT_SPOKEN });
+      // The error names the saved answer (U2 F4), so a client that shows the chat can bring it in before it says where it is.
+      const replyId = await savedReplyId();
+      expect(replyId).toBeTruthy();
+      expect(events.at(-1)).toEqual({ type: 'error', message: NOT_SPOKEN, replyId });
       expect(audio).toBe(0);
       expect(asked.filter(isElevenLabsTts)).toHaveLength(2);
       expect(await roles()).toEqual(['user', 'assistant']);
+    });
+
+    it('names the saved answer when a later sentence of a streamed reply cannot be spoken, too', async () => {
+      await start(tts, () => status(503));
+      const { events } = await turn(true);
+      expect(events.at(-1)).toEqual({ type: 'error', message: NOT_SPOKEN, replyId: await savedReplyId() });
+    });
+
+    it('names no answer when the failure came before one was saved', async () => {
+      await start({ CAL_STT_PROVIDER: 'elevenlabs', CAL_TTS_PROVIDER: 'fake' }, () => status(503));
+      const { events } = await turn();
+      expect(events.at(-1)).toEqual({ type: 'error', message: VOICE_DOWN });
     });
 
     it('speaks it with the second provider when the first is down, tells the client the format, and logs the second one\'s price', async () => {
