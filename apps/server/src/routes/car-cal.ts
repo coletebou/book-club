@@ -10,6 +10,7 @@ import { DeterministicFakeChatModel } from '../cal/fake-model';
 import { CAR_QUESTIONS, sourceForCarQuestion } from '../cal/spoken-questions';
 import { calBudgetSpent } from '../cal/store';
 import { ttsProviderFor } from '../cal/voice';
+import { recordedCarSpeech } from '../cal/voice/outcomes';
 import { speakCalReply, textForSpeech } from '../cal/voice/pipeline';
 import { voiceRateLimiterFor } from '../cal/voice/transcription';
 import { type AppContext } from '../context';
@@ -115,7 +116,9 @@ export function carCalRoutes(app: FastifyInstance, ctx: AppContext): void {
       controller.signal.throwIfAborted();
       if (siri) return { answer };
       if (!spoken) throw notFound('Spoken answers are unavailable.');
-      const { tts, mimeType } = spoken;
+      const { mimeType } = spoken;
+      // D360: how the spoken answer ended is counted.
+      const tts = recordedCarSpeech(ctx, book.club_id, spoken.tts);
       const chunks: Buffer[] = [];
       let bytes = 0;
       await speakCalReply({

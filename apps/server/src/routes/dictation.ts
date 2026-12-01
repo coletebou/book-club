@@ -7,6 +7,7 @@ import { requireCalConsent, requireClubCalConsent } from '../cal/consent';
 import { calBudgetSpent } from '../cal/store';
 import { sttProviderFor } from '../cal/voice';
 import { decodeDictationAudio } from '../cal/voice/dictation-audio';
+import { recordedDictation } from '../cal/voice/outcomes';
 import { transcribeAndLog, voiceRateLimiterFor } from '../cal/voice/transcription';
 import { type AppContext } from '../context';
 import { HttpError, badRequest, notFound, parse, tooMany } from '../lib/errors';
@@ -80,7 +81,7 @@ export function dictationRoutes(app: FastifyInstance, ctx: AppContext): void {
     requireBudget(ctx, clubId);
 
     try {
-      const text = await transcribeAndLog(ctx, { clubId, userId: user.id }, stt, decoded.audio, 'audio/wav', {
+      const text = await transcribeAndLog(ctx, { clubId, userId: user.id }, recordedDictation(ctx, clubId, stt), decoded.audio, 'audio/wav', {
         durationSeconds: decoded.durationSeconds,
         // A clip already sent to the provider may incur a charge after the client leaves.
         // Let the call settle under its deadline so a successful result is still logged.
