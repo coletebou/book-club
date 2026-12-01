@@ -81,7 +81,7 @@ Tables (SQLite, see `apps/server/src/db/migrations`):
 | `imports`, `uploads` | an upload session: the tus uploads that will become one edition |
 | `progress` | per user per book: last position, read ranges, finished time |
 | `comments` | text and/or reaction, book timeline position, native anchor, optional quote; a reply points at its note (D48) |
-| `comment_media` | a note or reply's voice recording, 1-4 photos, or short video (D140): original and derived (web-safe) blobs, a video's poster frame, duration, dimensions, a voice note's transcript; `comment_id` starts null until the note is posted (`attachMedia`), so an unclaimed upload is swept up an hour later (`services/note-media-cleanup.ts`) |
+| `comment_media` | a note or reply's voice recording, 1-4 photos, or short video (D140): original and derived (web-safe) blobs, a video's poster frame, duration, dimensions, a voice note's transcript, and why a voice recording could not be prepared and how many tries it has had (D359); `comment_id` starts null until the note is posted (`attachMedia`), so an unclaimed upload is swept up an hour later (`services/note-media-cleanup.ts`) |
 | `notifications` | a friend answered your note or got to it, batched per friend per chapter while unread (D49, D145) |
 | `reading_sessions` | your own history (D191): each sitting of reading or listening on one device in one edition, its times, time spent, where from and to, pages shown; only ever shown to its reader |
 | `meeting_points` | a book's next stop: a place on the timeline, perhaps a day, who set it (D53) |
