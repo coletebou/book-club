@@ -121,6 +121,11 @@ export interface ChatRequest {
   /** A small, single-answer budget for callers that do not need adaptive thinking. */
   readonly maxOutputTokens?: number;
   /**
+   * The most tokens one model request of this turn may write, thinking included (D357), for a spoken turn: unlike `maxOutputTokens`
+   * it keeps adaptive thinking at the configured effort (the model cannot be run without it). Absent: the model's own 16000.
+   */
+  readonly maxRoundTokens?: number;
+  /**
    * Run this turn's model calls in the provider's fast mode (D355), for a caller whose listener is waiting: a spoken turn's first
    * words wait on the model's thinking, which fast mode shortens. Counted at its own price. If fast mode is rate limited before
    * anything was written, the turn goes on at the standard speed.
@@ -135,15 +140,18 @@ export interface ChatRequest {
   /**
    * A round of the model's writing is over and the next begins only after a tool has run. Text
    * already given to `onDelta` is never withdrawn: a retry on the fallback model happens only
-   * before any text was given, and every round's text ends up in the answer (D354).
+   * before any text was given, and every round's text ends up in the answer (D354). `stopReason` is why the round stopped:
+   * `max_tokens` means it ran out of room, and what it wrote ends wherever it was (D357).
    */
-  readonly onRoundEnd?: () => void;
+  readonly onRoundEnd?: (stopReason: Anthropic.Message['stop_reason']) => void;
 }
 
 export interface ChatResult {
   readonly content: CalContentPart[];
   readonly inputTokens: number;
   readonly outputTokens: number;
+  /** The last round stopped because the model ran out of room (`max_tokens`): the text ends wherever it was (D357). */
+  readonly truncated?: boolean;
 }
 
 /** Tool-use turns Cal may take before an answer is forced, so a loop (or a confused model) cannot run away with the club's spend cap. */
@@ -259,6 +267,7 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
   let inputTokens = 0;
   let outputTokens = 0;
   let finalText = '';
+  let truncated = false;
   // Fast mode (D355): the Sol fallback never has it, and a rate limit on it ends it for the rest of the turn.
   let fast = req.fast === true;
   const ranFast = () => fast && !usedSol;
@@ -282,7 +291,7 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
         requestWroteText = false;
         req.checkConsent?.();
         const budget = req.maxOutputTokens === undefined
-          ? { max_tokens: 16000, ...adaptiveThinking(config) }
+          ? { max_tokens: req.maxRoundTokens ?? 16000, ...adaptiveThinking(config) }
           : { max_tokens: req.maxOutputTokens };
         const params = { model, ...budget, ...(ranFast() ? { speed: 'fast' as const } : {}), system, messages, tools };
         const stream = req.signal ? activeModel.stream(params, { signal: req.signal }) : activeModel.stream(params);
@@ -336,7 +345,8 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
       const textBlocks = response.content.filter((b): b is Anthropic.TextBlock => b.type === 'text');
       const turnText = textBlocks.map((b) => b.text).join('');
       finalText += (finalText && turnText ? '\n' : '') + turnText;
-      req.onRoundEnd?.();
+      truncated = response.stop_reason === 'max_tokens';
+      req.onRoundEnd?.(response.stop_reason);
 
       const toolUses = response.content.filter((b): b is Anthropic.ToolUseBlock => b.type === 'tool_use');
       if (response.stop_reason !== 'tool_use' || toolUses.length === 0) break;
@@ -381,7 +391,7 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
     }
   }
 
-  return { content: buildContent(finalText, toolContext.offeredChunkIds, deps.ctx, req), inputTokens, outputTokens };
+  return { content: buildContent(finalText, toolContext.offeredChunkIds, deps.ctx, req), inputTokens, outputTokens, ...(truncated ? { truncated } : {}) };
 }
 
 /** Standard Claude API rates per 1M tokens (checked 2026-11-30). Haiku 5.5 has a higher tier above 100K prompt tokens. */
