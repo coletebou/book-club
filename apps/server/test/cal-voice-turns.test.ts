@@ -35,8 +35,8 @@ function nextEvents(socket: WebSocket, final: (event: VoiceEvent) => boolean): P
   });
 }
 
-function sendTurn(socket: WebSocket, { handsFree = true, silent = false } = {}) {
-  socket.send(JSON.stringify({ type: 'start', mimeType: 'audio/mp4', handsFree }));
+function sendTurn(socket: WebSocket, { handsFree = true, silent = false, streamSpeech = false } = {}) {
+  socket.send(JSON.stringify({ type: 'start', mimeType: 'audio/mp4', handsFree, ...(streamSpeech ? { streamSpeech } : {}) }));
   if (!silent) socket.send(Buffer.from('test recording'));
   socket.send(JSON.stringify({ type: 'end' }));
 }
@@ -287,5 +287,55 @@ describe('Cal voice turns', () => {
     sendTurn(socket);
     expect(await closed).toBe(4003);
     expect(app.ctx.db.all("SELECT kind FROM cal_cost_log WHERE kind = 'voice_stt'")).toHaveLength(1);
+  });
+
+  describe('a turn whose client went away (U2 F12)', () => {
+    const roles = (id: string) => () => app.ctx.db.all<{ role: string }>('SELECT role FROM cal_messages WHERE conversation_id = ? ORDER BY rowid', [id]).map((m) => m.role);
+    const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 150));
+
+    it.each([false, true])('finishes and saves the answer, as a typed question\'s does, and speaks none of it (streamed speech: %s)', async (streamSpeech) => {
+      const speak = vi.spyOn(FakeTtsProvider.prototype, 'speak');
+      const { started, release } = pauseFakeCalReply();
+      const { socket, id } = await open(owner);
+      sendTurn(socket, { handsFree: false, streamSpeech });
+      await started;
+      socket.terminate();
+      await settle();
+      expect(roles(id)()).toEqual(['user']);
+      release();
+      await expect.poll(roles(id)).toEqual(['user', 'assistant']);
+      // Nobody is listening: no speech was asked for, and the saved answer is whole.
+      expect(speak).not.toHaveBeenCalled();
+      const detail = await owner.json<{ messages: { role: string; content: { type: string; text?: string }[] }[] }>(owner.get(`/api/cal/conversations/${id}`), 200);
+      expect(detail.messages.at(-1)!.content.find((part) => part.type === 'text')?.text).toBeTruthy();
+    });
+
+    it('does not finish it for a member removed in the meantime', async () => {
+      const member = await joinClub(app, club, 'Cleo');
+      const { started, release } = pauseFakeCalReply();
+      const { socket, id } = await open(member);
+      sendTurn(socket, { handsFree: false });
+      await started;
+      socket.terminate();
+      await settle();
+      const { user } = await member.json<{ user: { id: string } }>(member.get('/api/me'), 200);
+      expect((await owner.delete(`/api/clubs/${club.id}/members/${user.id}`)).statusCode).toBe(204);
+      release();
+      await settle();
+      expect(roles(id)()).toEqual(['user']);
+    });
+
+    it('still stops at a barge-in: only a client that went away lets the turn run on', async () => {
+      const { started, release } = pauseFakeCalReply();
+      const { socket, id } = await open(owner);
+      sendTurn(socket, { handsFree: false });
+      await started;
+      const stopped = nextEvents(socket, (e) => e.type === 'turnDone');
+      socket.send(JSON.stringify({ type: 'bargeIn' }));
+      expect((await stopped).at(-1)).toEqual({ type: 'turnDone', outcome: 'aborted' });
+      release();
+      await settle();
+      expect(roles(id)()).toEqual(['user']);
+    });
   });
 });

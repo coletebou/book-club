@@ -39,6 +39,11 @@ export interface VoiceTurnInput {
    */
   readonly streamSpeech?: boolean;
   readonly signal: AbortSignal;
+  /**
+   * The listener went away (the socket closed) while the turn was running: no more is spoken or sent, but the turn is not called off, so
+   * the answer is still written and saved, as a typed question's is when its connection is lost (D183). Aborting `signal` is what ends a turn.
+   */
+  readonly listenerGone?: AbortSignal;
   readonly verifyAccess?: () => void;
   readonly onTranscript?: (text: string) => void;
   readonly onTextDelta?: (text: string) => void;
@@ -208,7 +213,8 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
       }
       starved = spokenCut === 'tokens' && text === '';
       const line = spokenCut === 'characters' ? CHARACTERS_HAND_OFF : spokenCut === 'tokens' ? (text === '' ? NO_ROOM_HAND_OFF : TOKENS_HAND_OFF) : '';
-      await speakCalReply(input, bookId, withHandOff(text, line));
+      // Nobody is listening any more: the reply is saved above, and there is nothing to say it to.
+      if (!input.listenerGone?.aborted) await speakCalReply({ ...input, signal: speechSignal(input) }, bookId, withHandOff(text, line));
     }
     if (starved) {
       // Nothing of the reply could be read: the model spent its room (thinking included) before one whole sentence. Its own case, so an operator can see it and raise the cap or lower the effort.
@@ -252,7 +258,7 @@ function streamedSpeech(input: VoiceTurnInput, bookId: string | null, verify: ()
   return new StreamedSpeech({
     tts: input.tts,
     voice,
-    signal: input.signal,
+    signal: speechSignal(input),
     verify,
     onStart: () => input.onSpeakingStart?.(spoken(voice)),
     onClipStart: (seq) => input.onClipStart?.(seq),
@@ -264,6 +270,11 @@ function streamedSpeech(input: VoiceTurnInput, bookId: string | null, verify: ()
     cutLine: CHARACTERS_HAND_OFF,
     onProviderFailure: (error) => logProviderFailure(input.ctx.log, error),
   });
+}
+
+/** What ends the speech: the turn being called off, or the listener having gone (which ends the speech and nothing else). */
+function speechSignal(input: Pick<VoiceTurnInput, 'signal' | 'listenerGone'>): AbortSignal {
+  return input.listenerGone ? AbortSignal.any([input.signal, input.listenerGone]) : input.signal;
 }
 
 /** What a synthesis cost, logged once per request to the provider; a cache hit (D223) was already counted when it was first spoken. */
