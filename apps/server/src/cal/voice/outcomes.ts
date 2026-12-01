@@ -247,7 +247,7 @@ export interface VoiceTurnRecorder {
  */
 export function voiceTurnRecorder(ctx: Pick<AppContext, 'db' | 'log'>, turn: { readonly stt: SttProvider; readonly tts: TtsProvider; readonly signal: AbortSignal }): VoiceTurnRecorder {
   const recorder = voiceRecorder(ctx, { surface: 'turn', sttProvider: turn.stt.name, ttsProvider: turn.tts.name, endedBy: () => (turn.signal.aborted ? 'left' : undefined) });
-  return { stt: recorder.watchStt(turn.stt), tts: recorder.watchTts(turn.tts), settle: recorder.settle };
+  return { stt: recorder.watchStt(turn.stt), tts: recorder.watchTts(turn.tts), settle: (settled) => recorder.settle(settled) };
 }
 
 /* The report ----------------------------------------------------------------------------------- */

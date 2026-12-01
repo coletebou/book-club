@@ -132,7 +132,7 @@ describe('Cal’s spoken answers for CarPlay, counted', () => {
     const member = await rider();
     holdsUntilCalledOff(() => undefined);
     // The answer's 30 second deadline, made short.
-    const timers = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: () => void, ms?: number) => real(handler, ms === 30_000 ? 25 : ms)) as unknown as typeof setTimeout);
+    const timers = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: () => void, ms?: number) => real(handler, ms === 30_000 ? 25 : ms)));
     let res;
     try {
       res = await ask(member);
