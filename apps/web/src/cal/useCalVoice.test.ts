@@ -553,3 +553,252 @@ describe('Cal voice replies', () => {
     expect(result.current.busy).toBe(false);
   });
 });
+
+describe('Cal voice replies played clip by clip (D347)', () => {
+  /** The device stand-ins, and the Blobs the hook asks object URLs for (`blob:1`, `blob:2`, ...), in order. */
+  function stubClipDevices() {
+    vi.stubGlobal('WebSocket', FakeSocket);
+    vi.stubGlobal('Audio', FakeAudio);
+    vi.stubGlobal('MediaRecorder', Object.assign(class { state = 'recording'; start = vi.fn(); stop = vi.fn(); }, { isTypeSupported: () => true }));
+    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }) }, configurable: true });
+    const blobs: Blob[] = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => { blobs.push(blob as Blob); return `blob:${blobs.length}`; });
+    const revoked: string[] = [];
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url) => { revoked.push(url); });
+    return { blobs, revoked };
+  }
+
+  const say = (ws: FakeSocket, message: Record<string, unknown>) => ws.onmessage?.({ data: JSON.stringify(message) });
+  /** One whole clip: its markers around chunks of the given sizes. */
+  const clip = (ws: FakeSocket, seq: number, ...chunkSizes: number[]) => {
+    say(ws, { type: 'clipStart', seq });
+    for (const size of chunkSizes) ws.onmessage?.({ data: new Uint8Array(size).buffer });
+    say(ws, { type: 'clipEnd', seq });
+  };
+
+  it('asks the server to speak the reply clip by clip', async () => {
+    stubClipDevices();
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await result.current.start(); });
+    const ws = FakeSocket.last!;
+    act(() => ws.onopen?.());
+    expect(JSON.parse(ws.send.mock.calls[0]![0] as string)).toEqual({ type: 'start', mimeType: 'audio/mp4', handsFree: false, streamSpeech: true });
+  });
+
+  it('plays each clip in order as soon as it is whole, the first before the server has finished, and is done after the last one ends', async () => {
+    const { blobs, revoked } = stubClipDevices();
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await result.current.start(); });
+    const ws = FakeSocket.last!;
+    act(() => say(ws, { type: 'speakingStart', mimeType: 'audio/wav' }));
+    // Half a clip is not played.
+    act(() => {
+      say(ws, { type: 'clipStart', seq: 0 });
+      ws.onmessage?.({ data: new Uint8Array(1).buffer });
+    });
+    expect(blobs).toHaveLength(0);
+    expect(result.current.replying).toBe(false);
+    act(() => {
+      ws.onmessage?.({ data: new Uint8Array(2).buffer });
+      say(ws, { type: 'clipEnd', seq: 0 });
+    });
+    const player = FakeAudio.last!;
+    expect(blobs.map((b) => [b.size, b.type])).toEqual([[3, 'audio/wav']]);
+    expect(player.src).toBe('blob:1');
+    expect(player.play).toHaveBeenCalledTimes(1);
+    expect(result.current.speaking).toBe(true); // speakingEnd has not come, and the first clip already plays.
+    expect(result.current.replying).toBe(true);
+
+    // The next clips arrive while the first plays: they wait their turn.
+    act(() => {
+      clip(ws, 1, 5);
+      clip(ws, 2, 3, 4);
+      say(ws, { type: 'speakingEnd' });
+    });
+    expect(player.play).toHaveBeenCalledTimes(1);
+    expect(player.src).toBe('blob:1');
+    expect(result.current.speaking).toBe(false);
+    expect(result.current.replying).toBe(true);
+
+    act(() => player.onended?.());
+    expect(player.src).toBe('blob:2');
+    expect(player.play).toHaveBeenCalledTimes(2);
+    expect(revoked).toEqual(['blob:1']);
+    expect(result.current.replying).toBe(true);
+    act(() => player.onended?.());
+    expect(player.src).toBe('blob:3');
+    expect(blobs.map((b) => b.size)).toEqual([3, 5, 7]);
+    expect(result.current.replying).toBe(true);
+    // Done only when the last clip has played to its end.
+    act(() => player.onended?.());
+    expect(result.current.replying).toBe(false);
+    expect(revoked).toEqual(['blob:1', 'blob:2', 'blob:3']);
+    expect(player.play).toHaveBeenCalledTimes(3);
+  });
+
+  it('is not finished while the server is still sending, even when every clip so far has played', async () => {
+    stubClipDevices();
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await result.current.start(); });
+    const ws = FakeSocket.last!;
+    act(() => {
+      say(ws, { type: 'speakingStart' });
+      clip(ws, 0, 2);
+    });
+    const player = FakeAudio.last!;
+    act(() => player.onended?.());
+    expect(result.current.replying).toBe(true);
+    act(() => clip(ws, 1, 4));
+    expect(player.src).toBe('blob:2');
+    expect(player.play).toHaveBeenCalledTimes(2);
+    act(() => {
+      say(ws, { type: 'speakingEnd' });
+      player.onended?.();
+    });
+    expect(result.current.replying).toBe(false);
+  });
+
+  it('plays every clip at the narrator’s rate, pitch kept', async () => {
+    stubClipDevices();
+    const replyRate = vi.fn((v: { kind: string }) => (v.kind === 'narrator' ? 1.5 : 1));
+    const { result } = renderHook(() => useCalVoice('club', 'conversation', undefined, { replyRate }));
+    await act(async () => { await result.current.start(); });
+    const ws = FakeSocket.last!;
+    act(() => {
+      say(ws, { type: 'speakingStart', voice: { kind: 'narrator', narrator: 'Kris Reader', source: 'designed' } });
+      clip(ws, 0, 1);
+      clip(ws, 1, 1);
+    });
+    const player = FakeAudio.last! as FakeAudio & { playbackRate?: number; preservesPitch?: boolean };
+    expect([player.playbackRate, player.preservesPitch]).toEqual([1.5, true]);
+    player.playbackRate = 1;
+    act(() => player.onended?.());
+    expect(player.src).toBe('blob:2');
+    expect([player.playbackRate, player.preservesPitch]).toEqual([1.5, true]);
+  });
+
+  it('drops the queue on barge-in and ignores clips that arrive after it, then plays the next reply from its first clip', async () => {
+    stubClipDevices();
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await result.current.start(); });
+    const ws = FakeSocket.last!;
+    act(() => {
+      say(ws, { type: 'speakingStart' });
+      clip(ws, 0, 2);
+      clip(ws, 1, 2);
+    });
+    const player = FakeAudio.last!;
+    act(() => result.current.bargeIn());
+    expect(player.pause).toHaveBeenCalled();
+    expect(result.current.replying).toBe(false);
+    expect(result.current.speaking).toBe(false);
+    // The server's last messages for the cut reply, still in flight.
+    act(() => {
+      clip(ws, 2, 2);
+      say(ws, { type: 'speakingEnd' });
+    });
+    expect(FakeAudio.last).toBe(player);
+    expect(player.play).toHaveBeenCalledTimes(1);
+    expect(result.current.replying).toBe(false);
+
+    act(() => say(ws, { type: 'turnDone', outcome: 'aborted' }));
+    act(() => {
+      say(ws, { type: 'speakingStart' });
+      clip(ws, 0, 6);
+    });
+    // The clips that were waiting when the listener spoke were never given a URL: the next reply's first clip is the second Blob.
+    expect(FakeAudio.last!.src).toBe('blob:2');
+    expect(FakeAudio.last!.play).toHaveBeenCalledTimes(1);
+    expect(result.current.replying).toBe(true);
+  });
+
+  it('stops the clips when the page is left, and a clip that arrives later is not played', async () => {
+    stubClipDevices();
+    const { result, unmount } = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await result.current.start(); });
+    const ws = FakeSocket.last!;
+    act(() => {
+      say(ws, { type: 'speakingStart' });
+      clip(ws, 0, 2);
+      clip(ws, 1, 2);
+    });
+    const player = FakeAudio.last!;
+    unmount();
+    expect(player.pause).toHaveBeenCalled();
+    expect(player.onended).toBeNull();
+    expect(ws.onmessage).toBeNull();
+  });
+
+  it('follows the failure path once when a clip cannot play, and drops the clips after it', async () => {
+    stubClipDevices();
+    const { result } = renderHook(() => useCalVoice('club', 'conversation', undefined, { onTurnDone: vi.fn() }));
+    await act(async () => { await result.current.start(undefined, 'hands-free'); });
+    const ws = FakeSocket.last!;
+    act(() => {
+      say(ws, { type: 'speakingStart' });
+      clip(ws, 0, 2);
+      clip(ws, 1, 2);
+    });
+    const player = FakeAudio.last!;
+    act(() => player.onerror?.());
+    expect(result.current.replying).toBe(false);
+    act(() => {
+      clip(ws, 2, 2);
+      say(ws, { type: 'speakingEnd' });
+      say(ws, { type: 'turnDone', outcome: 'answered' });
+    });
+    expect(player.play).toHaveBeenCalledTimes(1);
+    expect(result.current.error).toBe('Cal’s answer could not play. You can read it in this chat.');
+    expect(ws.close).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a hands-free session from listening again until the last clip has played', async () => {
+    vi.useFakeTimers();
+    try {
+      stubClipDevices();
+      const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+      await act(async () => { await result.current.start(undefined, 'hands-free'); });
+      const ws = FakeSocket.last!;
+      const getUserMedia = navigator.mediaDevices.getUserMedia as ReturnType<typeof vi.fn>;
+      act(() => {
+        say(ws, { type: 'speakingStart' });
+        clip(ws, 0, 2);
+        clip(ws, 1, 2);
+        say(ws, { type: 'speakingEnd' });
+        // The server is done long before the audio is: the turn is over while the reply still plays.
+        say(ws, { type: 'turnDone', outcome: 'answered' });
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      const player = FakeAudio.last!;
+      expect(player.play).toHaveBeenCalledTimes(1);
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+      act(() => player.onended?.());
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(player.play).toHaveBeenCalledTimes(2);
+      expect(result.current.replying).toBe(true);
+      expect(ws.close).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('plays one file at speakingEnd when the server sends no clip markers, as an older one does', async () => {
+    const { blobs } = stubClipDevices();
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await result.current.start(); });
+    const ws = FakeSocket.last!;
+    act(() => {
+      say(ws, { type: 'speakingStart', mimeType: 'audio/mpeg' });
+      ws.onmessage?.({ data: new Uint8Array(3).buffer });
+      ws.onmessage?.({ data: new Uint8Array(4).buffer });
+    });
+    expect(blobs).toHaveLength(0);
+    expect(result.current.replying).toBe(false);
+    act(() => say(ws, { type: 'speakingEnd' }));
+    expect(blobs.map((b) => [b.size, b.type])).toEqual([[7, 'audio/mpeg']]);
+    expect(FakeAudio.last!.play).toHaveBeenCalledTimes(1);
+    expect(result.current.replying).toBe(true);
+    act(() => FakeAudio.last!.onended?.());
+    expect(result.current.replying).toBe(false);
+  });
+});

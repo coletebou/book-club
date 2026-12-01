@@ -124,6 +124,12 @@ export interface ChatRequest {
   readonly history: readonly { role: 'user' | 'assistant'; text: string }[];
   readonly message: string;
   readonly onDelta?: (text: string) => void;
+  /**
+   * A round of the model's writing is over and the next begins only after a tool has run. Text
+   * already given to `onDelta` is never withdrawn: a retry on the fallback model happens only
+   * before any text was given, and every round's text ends up in the answer (D347).
+   */
+  readonly onRoundEnd?: () => void;
 }
 
 export interface ChatResult {
@@ -285,6 +291,7 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
       const textBlocks = response.content.filter((b): b is Anthropic.TextBlock => b.type === 'text');
       const turnText = textBlocks.map((b) => b.text).join('');
       finalText += (finalText && turnText ? '\n' : '') + turnText;
+      req.onRoundEnd?.();
 
       const toolUses = response.content.filter((b): b is Anthropic.ToolUseBlock => b.type === 'tool_use');
       if (response.stop_reason !== 'tool_use' || toolUses.length === 0) break;
