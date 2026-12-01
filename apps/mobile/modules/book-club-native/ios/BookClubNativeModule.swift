@@ -101,6 +101,8 @@ public class BookClubNativeModule: Module {
       BookClubCarPlay.shared.isConnected
     }
 
+    Function("supportsCarPlayMenus") { () -> Bool in true }
+
     /** What plays now, for the watch app (D222): a NowPlayingRecord as JSON, or null for nothing. */
     Function("setWatchNowPlaying") { (json: String?) in
       BookClubWatch.shared.update(json)

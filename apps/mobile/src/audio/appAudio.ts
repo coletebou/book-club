@@ -3,7 +3,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { AppState, Platform } from 'react-native';
 import { BookClubNative } from '../../modules/book-club-native';
 import { CarPlayDriver, type ServerPlace } from '../carplay/CarPlayDriver';
-import { carControl, carControlsForCal } from '../carplay/carActions';
+import { carControl, carControlsForCal, cyclePlaybackSpeed } from '../carplay/carActions';
 import { CarCal, requestCarCal, requestCarCalAvailability } from '../carplay/CarCal';
 import { SiriBroker } from '../carplay/SiriBroker';
 import { KeptQueues } from '../carplay/keptQueues';
@@ -62,6 +62,7 @@ export const engine: NativeAudioEngine = new NativeAudioEngine((json) => page?.(
     watch.update(np);
     car?.setNowPlaying(np);
   },
+  onPlaybackRate: (rate) => car?.setPlaybackRate(rate),
   onPagePlayback: () => car?.cancelPending(),
   // Each audiobook opened on the phone, for the car to play later (D221).
   onQueue: (queue, metadata) => {
@@ -103,12 +104,14 @@ async function serverPlace(bookId: string): Promise<ServerPlace | null | undefin
 }
 
 const reactions = new ReactionOutbox({ serverUrl: SERVER_URL, file: reactionFile, fetch: (url, init) => fetch(url, init) });
+const iosVersion = Platform.OS === 'ios' ? Number.parseInt(String(Platform.Version), 10) : 0;
 const cal = new CarCal({
   engine,
   request: (here, question, signal, reflush) => requestCarCal(SERVER_URL, (url, init) => fetch(url, init), here, question, signal, reflush),
   playAudio: playSpokenFile,
+  siriAvailable: iosVersion >= 16 && typeof BookClubNative?.finishSiriIntent === 'function',
 });
-const sheets = Platform.OS === 'ios' && Number.parseInt(String(Platform.Version), 10) >= 17;
+const sheets = iosVersion >= 17;
 let signedOut: boolean | undefined;
 if (BookClubNative?.finishSiriIntent) {
   const native = BookClubNative;
@@ -136,7 +139,7 @@ function setCalAvailability(available: boolean): void {
   calAvailable = available;
   car?.setControls(carControlsForCal(available));
   if (!available) {
-    car?.dismissSheetFor('cal:recap');
+    car?.dismissMenuFor('cal:recap');
     cal.cancel();
   }
 }
@@ -238,11 +241,12 @@ export const extras = new NativeExtras(BookClubNative, activity, SERVER_URL, (cl
 
 // The Live Activity's Play/Pause, pressed on the Lock Screen or in the Dynamic Island.
 BookClubNative?.addListener('onTogglePlayback', () => engine.toggle());
-// The watch's buttons (D222): the lock screen's own, on the player itself.
+// The watch sends transport and speed commands to the same player (D222, D351).
 BookClubNative?.addListener('onWatchCommand', ({ command }) => {
   if (command === 'toggle') engine.toggle();
   else if (command === 'back') engine.skip(-LOCK_SCREEN_OPTIONS.seekBackwardIntervalSeconds);
   else if (command === 'forward') engine.skip(LOCK_SCREEN_OPTIONS.seekForwardIntervalSeconds);
+  else if (command === 'speed' && engine.hasAudiobookSource() && !cal.active()) cyclePlaybackSpeed(engine);
 });
 AppState.addEventListener('change', (state) => {
   if (state === 'background') engine.backgrounded();

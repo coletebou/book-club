@@ -48,6 +48,7 @@ function keptIsTheirs(kept: KeptPlace | null, queue: KeptQueue): kept is KeptPla
 export interface CarPlayNative {
   setCarPlayModel(json: string): void;
   widgetSnapshot(): string | null;
+  supportsCarPlayMenus?(): boolean;
 }
 
 export interface CarPlayEngine {
@@ -79,6 +80,16 @@ export interface CarPlayDriverDeps {
  */
 export const DEFAULT_CAR_CONTROLS: CarControls = { buttons: [], upNext: 'Chapters' };
 const MESSAGE_MS = 3_000;
+const MENU_MORE = 'menu-more';
+const CANCEL: CarAction = { id: 'cancel', title: 'Cancel' };
+
+interface ChoiceMenu {
+  readonly title: string;
+  readonly actions: readonly CarAction[];
+  readonly list: boolean;
+  readonly fallback?: string;
+  offset: number;
+}
 
 /** A step of the car's navigation without its `seq`, which the driver numbers. */
 type Step = CarNav extends infer N ? (N extends CarNav ? Omit<N, 'seq'> : never) : never;
@@ -90,7 +101,8 @@ export class CarPlayDriver {
   private modal: Step | null = null;
   private controls: CarControls | null = DEFAULT_CAR_CONTROLS;
   private messageTimer: ReturnType<typeof setTimeout> | null = null;
-  private sheetFallback: string | null = null;
+  private choiceMenu: ChoiceMenu | null = null;
+  private playbackRate = 1;
   private signedOut = false;
   private seq = 0;
   private sent = '';
@@ -119,7 +131,13 @@ export class CarPlayDriver {
   }
 
   model(): CarPlayModel {
-    return carPlayModel({ snapshot: this.snapshot(), queues: this.deps.queues.all(), nowPlaying: this.nowPlaying, chaptersOf: this.chaptersOf, nav: this.nav, controls: this.controls });
+    const controls = this.controls && {
+      ...this.controls,
+      buttons: this.controls.buttons.map((button) => 'system' in button
+        ? { ...button, text: `${Number(this.playbackRate.toFixed(2))}×` }
+        : button),
+    };
+    return carPlayModel({ snapshot: this.snapshot(), queues: this.deps.queues.all(), nowPlaying: this.nowPlaying, chaptersOf: this.chaptersOf, nav: this.nav, controls });
   }
 
   /** Hands native the model, when it changed. Called on every change of anything it shows. */
@@ -163,7 +181,7 @@ export class CarPlayDriver {
       if (this.messageTimer !== null) clearTimeout(this.messageTimer);
       this.messageTimer = null;
     }
-    if (nav.to !== 'sheet') this.sheetFallback = null;
+    if (nav.to !== 'menu' && nav.to !== 'sheet') this.choiceMenu = null;
     this.nav = { seq: ++this.seq, ...nav } as CarNav;
     if (transient) {
       const timer = setTimeout(() => {
@@ -180,6 +198,13 @@ export class CarPlayDriver {
     this.refresh();
   }
 
+  /** Selected narration speed arrives even when there is no player or status yet (D351). */
+  setPlaybackRate(rate: number): void {
+    if (rate === this.playbackRate) return;
+    this.playbackRate = rate;
+    this.refresh();
+  }
+
   /** A short confirmation or error over Now Playing. */
   message(text: string): void {
     this.go('message', text);
@@ -188,33 +213,50 @@ export class CarPlayDriver {
   async saveBookmark(place: BookmarkTarget): Promise<void> {
     if (!place.userId) { this.message('Sign-in required'); return; }
     const tap = this.tap;
+    const nav = this.nav;
     await this.deps.queues.ready;
     if (this.tap !== tap) return;
     if (!this.model().books.some((book) => book.coverBookId === place.bookId && book.playable)) {
-      this.message(NOT_READY);
+      if (this.nav === nav) this.message(NOT_READY);
       return;
     }
     const saved = await this.deps.queues.saveBookmark(place).catch(() => false);
-    if (this.tap === tap && this.deps.queues.get(place.bookId)?.userId === place.userId) {
+    if (this.tap === tap && this.nav === nav && this.deps.queues.get(place.bookId)?.userId === place.userId) {
       this.message(saved ? 'Bookmark saved' : 'Could not save bookmark');
     }
   }
 
-  /** An action sheet over the car's screens (D232): each choice's tap comes back to `onControl`. */
-  sheet(title: string | null, actions: readonly CarAction[], fallback?: string): void {
+  supportsMenus(sheets: boolean): boolean {
+    return sheets || this.deps.native.supportsCarPlayMenus?.() === true;
+  }
+
+  /** Build 12 pushes a list. Legacy action sheets have three visible slots including Cancel (D352). */
+  menu(title: string, actions: readonly CarAction[], fallback?: string): void {
     if (actions.length === 0) return;
-    this.sheetFallback = fallback ?? null;
-    this.step({ to: 'sheet', ...(title ? { message: title } : {}), actions });
+    this.choiceMenu = { title, actions, fallback, list: this.deps.native.supportsCarPlayMenus?.() === true, offset: 0 };
+    this.showMenuPage(this.choiceMenu);
+  }
+
+  private showMenuPage(menu: ChoiceMenu): void {
+    if (menu.list) {
+      this.step({ to: 'menu', message: menu.title, actions: menu.actions });
+      return;
+    }
+    const remaining = menu.actions.length - menu.offset;
+    const actions = remaining > 2
+      ? [menu.actions[menu.offset]!, { id: MENU_MORE, title: 'More' }, CANCEL]
+      : [...menu.actions.slice(menu.offset), CANCEL];
+    this.step({ to: 'sheet', message: menu.title, actions });
   }
 
   /** The voice screen (D232): shown, or moved to another of its states while it is up. */
   voice(voice: CarVoice): void {
-    this.step({ to: 'voice', voice });
+    this.step({ to: 'voice', voice: { ...voice, cancel: voice.cancel ?? 'Cancel' } });
   }
 
   /** Show a final Cal status without requiring an OK tap. */
   voiceMessage(title: string): void {
-    this.step({ to: 'voice', voice: { state: 'final', states: [{ id: 'final', title, symbol: 'exclamationmark.triangle' }] } }, true);
+    this.step({ to: 'voice', voice: { state: 'final', states: [{ id: 'final', title, symbol: 'exclamationmark.triangle' }], cancel: 'Done' } }, true);
   }
 
   /** Takes down the sheet, message or voice screen that is up, if one is. */
@@ -222,8 +264,8 @@ export class CarPlayDriver {
     this.step({ to: 'dismiss' });
   }
 
-  dismissSheetFor(actionId: string): void {
-    if (this.nav?.to === 'sheet' && this.nav.actions.some((action) => action.id === actionId)) this.dismiss();
+  dismissMenuFor(actionId: string): void {
+    if (this.choiceMenu?.actions.some((action) => action.id === actionId)) this.dismiss();
   }
 
   /** An unanswered tap belongs to the connection and account that made it. */
@@ -237,8 +279,7 @@ export class CarPlayDriver {
     if (id === 'disconnected') {
       // A tap still being answered (its place being asked of the server) must not start playing now.
       this.cancelPending();
-      this.sheetFallback = null;
-      if (this.messageTimer !== null) this.dismiss();
+      if (this.choiceMenu || this.messageTimer !== null) this.dismiss();
       this.deps.engine.carDisconnected();
       return;
     }
@@ -251,7 +292,16 @@ export class CarPlayDriver {
     if (!cmd) return;
     // Now Playing's buttons and the voice screen (D232) are whoever gave them to the model's to answer.
     if (cmd.kind === 'control') {
-      this.sheetFallback = null;
+      if (cmd.id === MENU_MORE) {
+        const menu = this.choiceMenu;
+        if (menu && !menu.list && menu.actions.length - menu.offset > 2) {
+          menu.offset++;
+          this.showMenuPage(menu);
+        }
+        return;
+      }
+      this.choiceMenu = null;
+      if (cmd.id === CANCEL.id) return;
       return this.deps.onControl?.(cmd.id, this);
     }
     if (cmd.kind === 'voice') {
@@ -268,10 +318,18 @@ export class CarPlayDriver {
       return this.deps.onVoice?.(cmd.event, this);
     }
     if (cmd.kind === 'sheet') {
-      const fallback = this.sheetFallback;
-      this.sheetFallback = null;
+      const menu = this.choiceMenu;
+      if (menu?.list) return;
+      const fallback = menu?.fallback;
+      this.choiceMenu = null;
       if (fallback) return this.deps.onControl?.(fallback, this);
       return this.deps.onSheet?.(cmd.event, this);
+    }
+    if (cmd.kind === 'menu') {
+      if (!this.choiceMenu?.list || this.nav?.seq !== cmd.seq) return;
+      this.choiceMenu = null;
+      if (cmd.event === 'unavailable') this.message('Menu unavailable');
+      return;
     }
     const tap = ++this.tap;
     await this.deps.queues.ready;
@@ -349,7 +407,7 @@ export class CarPlayDriver {
   }
 }
 
-function bookOf(cmd: Exclude<CarCommand, { kind: 'control' | 'voice' | 'sheet' }>, model: CarPlayModel): string | null {
+function bookOf(cmd: Exclude<CarCommand, { kind: 'control' | 'voice' | 'sheet' | 'menu' }>, model: CarPlayModel): string | null {
   if (cmd.kind === 'continue') return model.continue?.coverBookId ?? null;
   return cmd.bookId;
 }

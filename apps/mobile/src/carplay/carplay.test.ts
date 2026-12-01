@@ -94,7 +94,7 @@ describe('what CarPlay lists (D221)', () => {
       queues: [queue('b1', 5, ['Chapter 1', 'Chapter 2'])],
       nowPlaying: { bookId: 'b1', track: 1, playing: true },
       nav: { seq: 3, to: 'nowPlaying' },
-      controls: { buttons: [{ id: 'cal', symbol: 'sparkles' }, { id: 'speed', system: 'rate' }], upNext: 'Chapters' },
+      controls: { buttons: [{ id: 'cal', symbol: 'sparkles' }, { id: 'speed', system: 'rate', text: '1.75×' }], upNext: 'Chapters' },
     });
     expect(m).toEqual(vectors.model);
   });
@@ -390,7 +390,7 @@ describe('a tap in the car (D221)', () => {
       expect(nav()?.to).toBe('dismiss');
 
       driver.message('Another message');
-      driver.sheet('Sleep timer', [{ id: 'sleep:off', title: 'Turn off sleep timer' }]);
+      driver.menu('Sleep timer', [{ id: 'sleep:off', title: 'Turn off sleep timer' }]);
       vi.advanceTimersByTime(3_000);
       expect(nav()).toMatchObject({ to: 'sheet', message: 'Sleep timer' });
     } finally {
@@ -444,7 +444,7 @@ describe('a tap in the car (D221)', () => {
     await driver.command('voice:shown');
     expect(nav()?.to).toBe('dismiss');
     expect(native.setCarPlayModel).toHaveBeenCalledTimes(dismissCount + 1);
-    driver.sheet('Sleep timer', [{ id: 'sleep:off', title: 'Turn off sleep timer' }]);
+    driver.menu('Sleep timer', [{ id: 'sleep:off', title: 'Turn off sleep timer' }]);
     await driver.command('voice:shown');
     expect(nav()?.to).toBe('sheet');
   });
@@ -615,6 +615,26 @@ describe('a tap in the car (D221)', () => {
     expect(reopened.engine.playFromCar).not.toHaveBeenCalled();
   });
 
+  it('saves a held bookmark without replacing a newer menu with the confirmation', async () => {
+    const { driver, queues } = setup();
+    await queues.ready;
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const save = queues.saveBookmark.bind(queues);
+    const held = vi.spyOn(queues, 'saveBookmark').mockImplementation(async (place) => {
+      await pending;
+      return save(place);
+    });
+    const saving = driver.saveBookmark({ ...kept('book01', 0, 5_000, 50), trackUrl: queue('book01', 5).tracks[0]!.url });
+    await vi.waitFor(() => expect(held).toHaveBeenCalledOnce());
+    driver.menu('Sleep timer', [{ id: 'sleep:off', title: 'Turn off sleep timer' }]);
+    const menu = driver.model().nav;
+    release();
+    await saving;
+    expect(queues.get('book01')?.bookmark?.ms).toBe(5_000);
+    expect(driver.model().nav).toBe(menu);
+  });
+
   it('keeps the tapped file when its queue is reordered before saving', async () => {
     let release!: (json: string) => void;
     const first = new Promise<string>((resolve) => { release = resolve; });
@@ -719,12 +739,12 @@ describe('a tap in the car (D221)', () => {
     const vectors = JSON.parse(readFileSync(path.join(__dirname, 'carplay-vectors.json'), 'utf8')) as { navs: unknown[] };
     const { driver, models, queues } = setup();
     await queues.ready;
-    driver.sheet('React', [{ id: 'react:heart', title: 'Loved that' }, { id: 'react:none', title: 'Cancel', style: 'cancel' }]);
+    driver.menu('React', [{ id: 'react:heart', title: 'Loved that' }]);
     driver.voice({ states: [{ id: 'listening', title: 'Listening…', symbol: 'waveform' }, { id: 'thinking', title: 'Thinking…' }], state: 'listening', cancel: 'Done' });
     driver.dismiss();
     expect(models.map((m) => m.nav)).toEqual(vectors.navs);
     const sent = models.length;
-    driver.sheet('Nothing to choose', []); // a sheet with no choices is never shown
+    driver.menu('Nothing to choose', []); // a menu with no choices is never shown
     expect(models).toHaveLength(sent);
   });
 

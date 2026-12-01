@@ -212,6 +212,7 @@ export interface NativeAudioEngineOptions {
   readonly now?: () => number;
   /** Told of every change of what is playing (null: nothing loaded), for the Live Activity (D189). */
   readonly onNowPlaying?: (np: EngineNowPlaying | null) => void;
+  readonly onPlaybackRate?: (rate: number) => void;
   readonly onPagePlayback?: () => void;
   /** Tickets for streaming a track (D219): AVPlayer sends no session cookie; none, it streams with none. */
   readonly tickets?: MediaTickets;
@@ -261,6 +262,7 @@ export class NativeAudioEngine {
   private readonly progress: BackgroundProgress | null;
   private readonly now: () => number;
   private readonly onNowPlaying: ((np: EngineNowPlaying | null) => void) | null;
+  private readonly onPlaybackRate: ((rate: number) => void) | null;
   private readonly onPagePlayback: (() => void) | null;
   private lastStatus: AudioStatus | null = null;
   private lastPositionSampleAt = 0;
@@ -291,6 +293,7 @@ export class NativeAudioEngine {
     this.progress = options.progress ? new BackgroundProgress(options.progress) : null;
     this.now = options.now ?? (() => Date.now());
     this.onNowPlaying = options.onNowPlaying ?? null;
+    this.onPlaybackRate = options.onPlaybackRate ?? null;
     this.onPagePlayback = options.onPagePlayback ?? null;
     this.tickets = options.tickets ?? null;
     this.onQueue = options.onQueue ?? null;
@@ -477,7 +480,7 @@ export class NativeAudioEngine {
     this.setSleepTimer(null);
     this.sleepCommandId = undefined;
     this.metadata = null;
-    this.rate = 1;
+    this.selectPlaybackRate(1);
     this.progress?.discard();
     this.unload();
   }
@@ -506,7 +509,7 @@ export class NativeAudioEngine {
       this.sleepCommandId = this.pageSleep.commandId;
     }
     if (this.pageRate !== undefined) {
-      this.rate = this.pageRate;
+      this.selectPlaybackRate(this.pageRate);
       this.player?.setPlaybackRate(this.pageRate, PITCH_QUALITY);
     }
     this.car = false;
@@ -564,7 +567,7 @@ export class NativeAudioEngine {
   setRate(value: number, choice?: number | 'car'): void {
     const rate = nativeRate(value);
     if (rate === null) return;
-    this.rate = rate;
+    this.selectPlaybackRate(rate);
     if (!this.carSpeech || this.carSpeech.restoring) this.player?.setPlaybackRate(rate, PITCH_QUALITY);
     const speed = choice === 'car' ? rate : nativeRate(choice);
     const queue = this.queue;
@@ -575,6 +578,12 @@ export class NativeAudioEngine {
         type: 'selected-rate', bookId: queue.bookId, editionId: queue.editionId, userId: queue.userId, rate, speed,
       }));
     }
+  }
+
+  private selectPlaybackRate(rate: number): void {
+    if (this.rate === rate) return;
+    this.rate = rate;
+    this.onPlaybackRate?.(rate);
   }
 
   playbackRate(): number {

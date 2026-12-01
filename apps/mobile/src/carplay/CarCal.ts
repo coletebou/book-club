@@ -14,10 +14,10 @@ const STATES = [
   { id: 'answering', title: 'Cal is speaking', symbol: 'waveform' },
 ] as const;
 const QUESTIONS = [
+  { id: 'cal:anything', title: 'Ask anything' },
   { id: 'cal:recap', title: 'Recap the last ten minutes' },
   { id: 'cal:scene', title: 'Who is in this scene?' },
   { id: 'cal:club', title: 'What did the club say here?' },
-  { id: 'cancel', title: 'Cancel', style: 'cancel' },
 ] as const;
 
 const WAIT_CUE_MS = 2_000;
@@ -33,6 +33,7 @@ interface CarCalDeps {
   readonly engine: Pick<NativeAudioEngine, 'livePlace' | 'flushPlace' | 'withCarSpeech'>;
   readonly request: (here: LiveAudioPlace, question: CarCalQuestion, signal: AbortSignal, reflush: RetryPlace) => Promise<CarCalReply>;
   readonly playAudio: (audio: SpokenAudio, play: (uri: string) => Promise<void>, signal: AbortSignal) => Promise<void>;
+  readonly siriAvailable?: boolean;
 }
 
 export class CarCalError extends Error {}
@@ -49,8 +50,12 @@ export class CarCal {
 
   open(car: CarPlayDriver, sheets: boolean): void | Promise<void> {
     if (this.turn) { this.cancel(); return; }
-    if (!sheets) return this.ask(car, 'recap');
-    car.sheet('Ask Cal', QUESTIONS, 'cal:recap');
+    if (!car.supportsMenus(sheets)) return this.ask(car, 'recap');
+    car.menu('Ask Cal', this.deps.siriAvailable ? QUESTIONS : QUESTIONS.slice(1), 'cal:recap');
+  }
+
+  explainSiri(car: CarPlayDriver): void {
+    car.message('Say “Ask Cal in Book Club”');
   }
 
   cancel(): void {

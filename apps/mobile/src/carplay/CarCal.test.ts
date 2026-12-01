@@ -8,7 +8,7 @@ import { KeptQueues } from './keptQueues';
 const here = { bookId: 'book01', editionId: 'edition01', userId: 'reader-a', trackUrl: 'https://books.test/media/editions/edition01/tracks/1', locator: { kind: 'audio', track: 1, ms: 42_500 }, playing: true } as const;
 const reply: CarCalReply = { answer: 'A private answer about the book.', mimeType: 'audio/mpeg', audioBase64: 'AQID' };
 
-function setup() {
+function setup(list = true, siriAvailable = true) {
   const effects: string[] = [];
   const engine = {
     playFromCar: vi.fn().mockResolvedValue(true), carBookPlace: vi.fn(() => null), cancelCarStartForOtherBook: vi.fn(), carDisconnected: vi.fn(), keptPlace: vi.fn(async () => null),
@@ -22,12 +22,16 @@ function setup() {
   };
   const request = vi.fn<ConstructorParameters<typeof CarCal>[0]['request']>().mockResolvedValue(reply);
   const playAudio = vi.fn<ConstructorParameters<typeof CarCal>[0]['playAudio']>((audio, play) => play(audio.audioBase64 === 'AQID' ? 'answer' : 'waiting cue'));
-  const cal = new CarCal({ engine, request, playAudio });
+  const cal = new CarCal({ engine, request, playAudio, siriAvailable });
   const driven = new CarPlayDriver({
-    native: { setCarPlayModel: vi.fn(), widgetSnapshot: () => null }, engine,
+    native: { setCarPlayModel: vi.fn(), widgetSnapshot: () => null, ...(list && { supportsCarPlayMenus: () => true }) }, engine,
     queues: new KeptQueues({ read: async () => null, write: async () => {}, remove: async () => {} }),
     serverPlace: async () => null,
-    onControl: (id, car) => id === 'cal' ? cal.open(car, true) : cal.ask(car, 'recap'),
+    onControl: (id, car) => {
+      if (id === 'cal') return cal.open(car, true);
+      if (id === 'cal:anything') return cal.explainSiri(car);
+      return cal.ask(car, 'recap');
+    },
     onVoice: (event, car) => cal.voice(event, car),
   });
   return { effects, engine, cal, driven, request, playAudio };
@@ -42,8 +46,8 @@ describe('tap a car question and hear the answer', () => {
     engine.flushPlace.mockReturnValue(new Promise((resolve) => { flush = resolve; }));
     await driven.command('control:cal');
     const nav = driven.model().nav;
-    expect(nav?.to === 'sheet' && nav.actions.map((action) => action.title)).toEqual([
-      'Recap the last ten minutes', 'Who is in this scene?', 'What did the club say here?', 'Cancel',
+    expect(nav?.to === 'menu' && nav.actions.map((action) => action.title)).toEqual([
+      'Ask anything', 'Recap the last ten minutes', 'Who is in this scene?', 'What did the club say here?',
     ]);
     const answer = driven.command('control:cal:recap');
     await driven.command('voice:shown');
@@ -59,6 +63,40 @@ describe('tap a car question and hear the answer', () => {
     expect(JSON.stringify(driven.model())).not.toMatch(/phone/i);
   });
 
+  it('points Ask anything at Siri while leaving the player and Cal request alone', async () => {
+    const { driven, engine, request } = setup();
+    await driven.command('control:cal');
+    await driven.command('control:cal:anything');
+    expect(driven.model().nav).toMatchObject({ to: 'message', message: 'Say “Ask Cal in Book Club”' });
+    expect(engine.withCarSpeech).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('keeps Ask anything and the three presets reachable on a legacy three-action sheet', async () => {
+    const { driven, request } = setup(false);
+    await driven.command('control:cal');
+    for (const choices of [
+      ['cal:anything', 'menu-more', 'cancel'],
+      ['cal:recap', 'menu-more', 'cancel'],
+      ['cal:scene', 'cal:club', 'cancel'],
+    ]) {
+      const nav = driven.model().nav;
+      expect(nav?.to === 'sheet' && nav.actions.map(({ id }) => id)).toEqual(choices);
+      expect(nav?.to === 'sheet' && nav.actions.at(-1)).toEqual({ id: 'cancel', title: 'Cancel' });
+      if (choices.includes('menu-more')) await driven.command('control:menu-more');
+    }
+    await driven.command('control:cancel');
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('only offers the Siri instruction in builds with the Siri bridge', async () => {
+    const { driven } = setup(false, false);
+    await driven.command('control:cal');
+    expect(driven.model().nav).toMatchObject({ to: 'sheet', actions: [
+      { id: 'cal:recap' }, { id: 'menu-more' }, { id: 'cancel' },
+    ] });
+  });
+
   it('returns to the book without asking when progress cannot be confirmed', async () => {
     vi.useFakeTimers();
     const { driven, engine, request, effects } = setup();
@@ -66,7 +104,7 @@ describe('tap a car question and hear the answer', () => {
     await driven.command('control:cal:recap');
     expect(request).not.toHaveBeenCalled();
     expect(effects).toEqual(['pause', 'resume']);
-    expect(driven.model().nav).toMatchObject({ to: 'voice', voice: { state: 'final', states: [
+    expect(driven.model().nav).toMatchObject({ to: 'voice', voice: { state: 'final', cancel: 'Done', states: [
       { id: 'final', title: 'Listening place has not synced' },
     ] } });
     await vi.advanceTimersByTimeAsync(2_999);
