@@ -1,4 +1,4 @@
-import { type TtsProvider, type TtsVoice } from './types';
+import { type ProviderIdentity, type TtsProvider, type TtsVoice } from './types';
 
 /**
  * The speaker of a reply that is spoken while it is still being written (D354): pieces of text go
@@ -23,8 +23,8 @@ export interface StreamedSpeechOptions {
   readonly onChunk: (chunk: Uint8Array) => void;
   readonly onClipEnd: (seq: number) => void;
   readonly onEnd: () => void;
-  /** One synthesis was requested of the provider (whatever became of its delivery): for the cost log. */
-  readonly onSynthesized: (text: string, fromCache: boolean) => void;
+  /** One synthesis was requested of the provider (whatever became of its delivery): for the cost log. `servedBy` is set when a second provider spoke it (D358). */
+  readonly onSynthesized: (text: string, fromCache: boolean, servedBy?: ProviderIdentity) => void;
 }
 
 export class StreamedSpeech {
@@ -104,13 +104,14 @@ export class StreamedSpeech {
     }
     this.options.onClipStart(seq);
     let fromCache = false;
+    let servedBy: ProviderIdentity | undefined;
     try {
-      for await (const chunk of this.options.tts.speak(text, { signal: this.signal, voice: this.options.voice, onCacheHit: () => { fromCache = true; } })) {
+      for await (const chunk of this.options.tts.speak(text, { signal: this.signal, voice: this.options.voice, onCacheHit: () => { fromCache = true; }, onProvider: (provider) => { servedBy = provider; } })) {
         if (this.signal.aborted) break;
         this.options.onChunk(chunk);
       }
     } finally {
-      this.options.onSynthesized(text, fromCache);
+      this.options.onSynthesized(text, fromCache, servedBy);
     }
     if (!this.signal.aborted) this.options.onClipEnd(seq);
   }

@@ -23,7 +23,7 @@ export async function transcribeAndLog(
   mimeType: string,
   options?: SttOptions,
 ): Promise<string> {
-  const recordCost = (costUsd: number) => logCost(ctx.db, { ...who, kind: 'voice_stt', provider: stt.name, model: stt.model, inputUnits: audio.byteLength, outputUnits: 0, costUsd });
+  const recordCost = (costUsd: number, served: { name: string; model: string } = stt) => logCost(ctx.db, { ...who, kind: 'voice_stt', provider: served.name, model: served.model, inputUnits: audio.byteLength, outputUnits: 0, costUsd });
   const result = await stt.transcribe(audio, mimeType, options).catch((error: unknown) => {
     // The provider can charge for a submitted clip even when a reply never reaches us.
     if (options?.durationSeconds !== undefined && stt.estimatedCostUsdPerMinute !== undefined) {
@@ -31,6 +31,7 @@ export async function transcribeAndLog(
     }
     throw error;
   });
-  recordCost(result.costUsd);
+  // A second provider that answered when the first could not is the one that charged (D358).
+  recordCost(result.costUsd, result.servedBy);
   return result.text;
 }

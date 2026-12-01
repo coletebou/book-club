@@ -283,6 +283,17 @@ const ConfigSchema = z.object({
   /** Voice: speech-to-text and text-to-speech providers (D160, architecture (b): STT -> Claude -> TTS). */
   CAL_STT_PROVIDER: z.enum(['elevenlabs', 'openai', 'fake']).default('elevenlabs'),
   CAL_TTS_PROVIDER: z.enum(['elevenlabs', 'openai', 'fake']).default('elevenlabs'),
+  /**
+   * A second speech provider for when the first is down (D358). `none` (the default) keeps every recording and
+   * every spoken sentence with the one provider members were told about: naming one sends them to it too, so the
+   * privacy policy and the consent members give name it, and it needs its own key.
+   */
+  CAL_STT_FALLBACK_PROVIDER: z.enum(['none', 'elevenlabs', 'openai']).default('none'),
+  CAL_TTS_FALLBACK_PROVIDER: z.enum(['none', 'elevenlabs', 'openai']).default('none'),
+  /** How long a speech-to-text provider has to answer one recording, in seconds (D358). */
+  CAL_STT_TIMEOUT_SECONDS: z.coerce.number().positive().max(300).default(20),
+  /** How long a text-to-speech provider has to send the first audio of a sentence, and then each piece after it, in seconds (D358). */
+  CAL_TTS_TIMEOUT_SECONDS: z.coerce.number().positive().max(300).default(10),
   ELEVENLABS_API_KEY: z.preprocess(unsetIfEmpty, z.string().optional()),
   /** "George" — warm, captivating storyteller: a fit for Cal's librarian persona (D167, measured). */
   ELEVENLABS_VOICE_ID: z.string().default('JBFqnCBsd6RMkjVDRZzb'),

@@ -16,7 +16,7 @@ import { narratorVoiceFor } from './narrator';
 import { SpeechSplitter } from './speech-splitter';
 import { StreamedSpeech } from './streamed-speech';
 import { transcribeAndLog } from './transcription';
-import { CAL_VOICE, type SttProvider, type TtsProvider, type TtsVoice } from './types';
+import { CAL_VOICE, type ProviderIdentity, type SttProvider, type TtsProvider, type TtsVoice } from './types';
 
 export interface VoiceTurnInput {
   readonly ctx: AppContext;
@@ -208,14 +208,16 @@ function streamedSpeech(input: VoiceTurnInput, bookId: string | null, verify: ()
     onChunk: input.onAudioChunk,
     onClipEnd: (seq) => input.onClipEnd?.(seq),
     onEnd: () => input.onSpeakingEnd?.(),
-    onSynthesized: (text, fromCache) => logSpeechCost(input, voice, text, fromCache),
+    onSynthesized: (text, fromCache, servedBy) => logSpeechCost(input, voice, text, fromCache, servedBy),
   });
 }
 
 /** What a synthesis cost, logged once per request to the provider; a cache hit (D223) was already counted when it was first spoken. */
-function logSpeechCost(input: Pick<VoiceTurnInput, 'ctx' | 'tts' | 'clubId' | 'userId'>, voice: TtsVoice, text: string, fromCache: boolean): void {
-  const costUsd = fromCache ? 0 : text.length * costPerChar(input.tts.name);
-  logCost(input.ctx.db, { clubId: input.clubId, userId: input.userId, kind: 'voice_tts', provider: input.tts.name, model: voice.kind === 'narrator' ? voice.settings.modelId : input.tts.model, inputUnits: text.length, outputUnits: 0, costUsd });
+function logSpeechCost(input: Pick<VoiceTurnInput, 'ctx' | 'tts' | 'clubId' | 'userId'>, voice: TtsVoice, text: string, fromCache: boolean, servedBy?: ProviderIdentity): void {
+  // A second provider that spoke when the first could not (D358) is the one that charged, at its own price.
+  const speaker = servedBy ?? input.tts;
+  const costUsd = fromCache ? 0 : text.length * costPerChar(speaker.name);
+  logCost(input.ctx.db, { clubId: input.clubId, userId: input.userId, kind: 'voice_tts', provider: speaker.name, model: voice.kind === 'narrator' ? voice.settings.modelId : speaker.model, inputUnits: text.length, outputUnits: 0, costUsd });
 }
 
 /** Spoken replies share narrator selection, caching and cost accounting across transports. */
@@ -229,14 +231,15 @@ export async function speakCalReply(
   const voice = replyVoiceFor(input.ctx, input.tts, bookId);
   input.onSpeakingStart?.(spoken(voice));
   let cached = false;
+  let servedBy: ProviderIdentity | undefined;
   try {
-    for await (const chunk of input.tts.speak(speech, { signal: input.signal, voice, onCacheHit: () => (cached = true) })) {
+    for await (const chunk of input.tts.speak(speech, { signal: input.signal, voice, onCacheHit: () => (cached = true), onProvider: (provider) => (servedBy = provider) })) {
       if (input.signal.aborted) break;
       input.onAudioChunk(chunk);
     }
   } finally {
     // Count a synthesis requested from the provider even if delivery was cancelled.
-    logSpeechCost(input, voice, speech, cached);
+    logSpeechCost(input, voice, speech, cached, servedBy);
     input.onSpeakingEnd?.();
   }
 }
