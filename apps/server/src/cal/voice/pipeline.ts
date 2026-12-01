@@ -11,13 +11,14 @@ import { bookById, bookChapters } from '../../repos/books';
 import { progressFor } from '../../repos/progress';
 import { chapterNameAt, formatPercent } from '@bookclub/shared';
 import { elevenLabsCostPerChar } from './elevenlabs';
+import { logProviderFailure } from './errors';
 import { openAiCostPerChar } from './openai';
 import { narratorVoiceFor } from './narrator';
 import { SpeechSplitter } from './speech-splitter';
 import { CHARACTERS_HAND_OFF, NO_ROOM_HAND_OFF, TOKENS_HAND_OFF, type SpokenCut, capSpoken, spokenTokenCap, wholeSentences, withHandOff } from './spoken-cap';
 import { StreamedSpeech } from './streamed-speech';
 import { transcribeAndLog } from './transcription';
-import { CAL_VOICE, type SttProvider, type TtsProvider, type TtsVoice } from './types';
+import { CAL_VOICE, type ProviderIdentity, type SttProvider, type TtsProvider, type TtsVoice } from './types';
 
 export interface VoiceTurnInput {
   readonly ctx: AppContext;
@@ -108,7 +109,8 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
     requireClubCalConsent(input.ctx, input.clubId, input.userId, config);
   };
   verifyActive();
-  const transcript = await transcribeAndLog(input.ctx, { clubId: input.clubId, userId: input.userId }, input.stt, input.audio, input.mimeType);
+  // A retry, or the second provider, starts a whole deadline after the check above: ask again before each (D358).
+  const transcript = await transcribeAndLog(input.ctx, { clubId: input.clubId, userId: input.userId }, input.stt, input.audio, input.mimeType, { beforeAttempt: verifyActive });
   // Account for a completed transcription even when the listener interrupted the turn.
   verifyActive();
   // Continuous mode reserves the single spoken word "stop" as a command (D273).
@@ -241,21 +243,24 @@ function streamedSpeech(input: VoiceTurnInput, bookId: string | null, verify: ()
     onChunk: input.onAudioChunk,
     onClipEnd: (seq) => input.onClipEnd?.(seq),
     onEnd: () => input.onSpeakingEnd?.(),
-    onSynthesized: (text, fromCache) => logSpeechCost(input, voice, text, fromCache),
+    onSynthesized: (text, fromCache, servedBy) => logSpeechCost(input, voice, text, fromCache, servedBy),
     maxChars: config.CAL_VOICE_MAX_SPOKEN_CHARS,
     cutLine: CHARACTERS_HAND_OFF,
+    onProviderFailure: (error) => logProviderFailure(input.ctx.log, error),
   });
 }
 
 /** What a synthesis cost, logged once per request to the provider; a cache hit (D223) was already counted when it was first spoken. */
-function logSpeechCost(input: Pick<VoiceTurnInput, 'ctx' | 'tts' | 'clubId' | 'userId'>, voice: TtsVoice, text: string, fromCache: boolean): void {
-  const costUsd = fromCache ? 0 : text.length * costPerChar(input.tts.name);
-  logCost(input.ctx.db, { clubId: input.clubId, userId: input.userId, kind: 'voice_tts', provider: input.tts.name, model: voice.kind === 'narrator' ? voice.settings.modelId : input.tts.model, inputUnits: text.length, outputUnits: 0, costUsd });
+function logSpeechCost(input: Pick<VoiceTurnInput, 'ctx' | 'tts' | 'clubId' | 'userId'>, voice: TtsVoice, text: string, fromCache: boolean, servedBy?: ProviderIdentity): void {
+  // A second provider that spoke when the first could not (D358) is the one that charged, at its own price.
+  const speaker = servedBy ?? input.tts;
+  const costUsd = fromCache ? 0 : text.length * costPerChar(speaker.name);
+  logCost(input.ctx.db, { clubId: input.clubId, userId: input.userId, kind: 'voice_tts', provider: speaker.name, model: voice.kind === 'narrator' ? voice.settings.modelId : speaker.model, inputUnits: text.length, outputUnits: 0, costUsd });
 }
 
 /** Spoken replies share narrator selection, caching and cost accounting across transports. */
 export async function speakCalReply(
-  input: Pick<VoiceTurnInput, 'ctx' | 'tts' | 'clubId' | 'userId' | 'signal' | 'onSpeakingStart' | 'onAudioChunk' | 'onSpeakingEnd'>,
+  input: Pick<VoiceTurnInput, 'ctx' | 'tts' | 'clubId' | 'userId' | 'signal' | 'verifyAccess' | 'onSpeakingStart' | 'onAudioChunk' | 'onSpeakingEnd'>,
   bookId: string | null,
   speech: string,
 ): Promise<void> {
@@ -264,14 +269,28 @@ export async function speakCalReply(
   const voice = replyVoiceFor(input.ctx, input.tts, bookId);
   input.onSpeakingStart?.(spoken(voice));
   let cached = false;
+  let servedBy: ProviderIdentity | undefined;
   try {
-    for await (const chunk of input.tts.speak(speech, { signal: input.signal, voice, onCacheHit: () => (cached = true) })) {
+    const speak = input.tts.speak(speech, {
+      signal: input.signal,
+      voice,
+      onCacheHit: () => (cached = true),
+      onProvider: (provider) => (servedBy = provider),
+      // A retry, or the second provider, is a new request to a recipient: ask again whether the turn may send it (D358).
+      beforeAttempt: () => {
+        input.signal.throwIfAborted();
+        input.verifyAccess?.();
+        requireClubCalConsent(input.ctx, input.clubId, input.userId);
+      },
+      onFailure: (error) => logProviderFailure(input.ctx.log, error),
+    });
+    for await (const chunk of speak) {
       if (input.signal.aborted) break;
       input.onAudioChunk(chunk);
     }
   } finally {
     // Count a synthesis requested from the provider even if delivery was cancelled.
-    logSpeechCost(input, voice, speech, cached);
+    logSpeechCost(input, voice, speech, cached, servedBy);
     input.onSpeakingEnd?.();
   }
 }

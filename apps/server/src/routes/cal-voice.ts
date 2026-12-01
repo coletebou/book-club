@@ -5,8 +5,10 @@ import { calBackendConfig } from '../cal/backend';
 import { calConsentFor } from '../cal/consent';
 import { CAL_REPLY_PENDING, calRepliesFor } from '../cal/reply-lifetime';
 import { calBudgetSpent, conversationById, settingsFor } from '../cal/store';
+import { voiceFailureMessage, VoiceProviderError } from '../cal/voice/errors';
 import { runVoiceTurn } from '../cal/voice/pipeline';
 import { voiceRateLimiterFor } from '../cal/voice/transcription';
+import { recordVoiceOutcome, voiceTurnRecorder } from '../cal/voice/outcomes';
 import { sttProviderFor, ttsProviderFor } from '../cal/voice';
 import { type AppContext } from '../context';
 import { type Config } from '../config';
@@ -154,6 +156,7 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
       }
       const audio = clip.audio.take();
       if (audio.byteLength === 0) {
+        recordVoiceOutcome(ctx, { surface: 'turn', outcome: 'silent' });
         send({ type: 'turnDone', outcome: 'silent' });
         return;
       }
@@ -191,11 +194,13 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
       const sendTurn = (data: unknown) => {
         if (!controller.signal.aborted) send(data, config);
       };
+      // D360: how this turn ends is counted, whichever way it does.
+      const recorder = voiceTurnRecorder(ctx, { stt, tts, signal: controller.signal });
       void runVoiceTurn({
         ctx,
         config,
-        stt,
-        tts,
+        stt: recorder.stt,
+        tts: recorder.tts,
         clubId,
         userId,
         conversationId,
@@ -221,11 +226,13 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
         onClipEnd: (seq) => sendTurn({ type: 'clipEnd', seq }),
         onSpeakingEnd: () => endSpeech(controller),
       }).then((result) => {
+        recorder.settle({ result });
         sendTurn({ type: 'turnDone', ...result, ...(bounded && handsFreeTurns >= CAL_HANDS_FREE_MAX_TURNS ? { limitReached: true } : {}) });
       }).catch((err: unknown) => {
+        recorder.settle({ error: err });
         if (controller.signal.aborted) return;
-        ctx.log.error({ err, conversationId }, 'cal voice turn failed');
-        send({ type: 'error', message: 'Cal had trouble with that. Try again.' });
+        ctx.log.error({ err, conversationId, ...(err instanceof VoiceProviderError ? { stage: err.stage, provider: err.provider, failure: err.failure, status: err.status, timedOut: err.timedOut } : {}) }, 'cal voice turn failed');
+        send({ type: 'error', message: voiceFailureMessage(err) ?? 'Cal had trouble with that. Try again.' });
       }).finally(() => {
         releaseReply();
         if (abort === controller) abort = null;
