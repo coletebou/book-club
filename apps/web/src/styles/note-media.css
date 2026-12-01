@@ -172,3 +172,6 @@ video[data-testid='note-video-player'] {
   max-width: 420px;
   border-radius: var(--radius-s);
 }
+.quick-voice-memo.is-recording {
+  color: var(--danger);
+}

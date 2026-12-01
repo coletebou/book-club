@@ -11,7 +11,7 @@ import { COVER_DRAWING, coverThumbnail, generatedCoverWebp, pickCoverWidth, pick
 import { audioMimeForName, editionFile } from '../repos/books';
 import { blobById } from '../repos/blobs';
 import { type CommentMediaRow, commentMediaById } from '../repos/comment-media';
-import { commentBlocked, commentById } from '../repos/comments';
+import { commentBlocked, commentById, commentVisibleTo } from '../repos/comments';
 import { mayReviewReportedMedia } from '../repos/moderation';
 import { readingOf } from '../repos/progress';
 import { gateFor } from '../services/gating';
@@ -52,7 +52,7 @@ function requireOpenMedia(ctx: AppContext, mediaId: string, userId: string, repo
     return media;
   }
   const comment = commentById(ctx.db, media.comment_id);
-  if (!comment) throw notFound();
+  if (!comment || !commentVisibleTo(comment, userId)) throw notFound();
   const { book } = requireBook(ctx.db, comment.book_id, userId);
   const gate = gateFor(ctx.db, book);
   const allowed = reportId

@@ -1,5 +1,6 @@
 import { Fragment, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { type Chapter, type CommentView, type Meeting, type Reaction, REACTION_LABELS, type Span } from '@bookclub/shared';
+import { type Chapter, type CommentView, type Meeting, type Reaction, REACTION_LABELS, type Span, formatDuration } from '@bookclub/shared';
+import { Icon } from './Icon';
 import { MADE_IN, whyClosed } from '../lib/further';
 import { meetingHeadline } from './MeetingSummary';
 import { type BarMember, memberMarkerData, placeText, trackPercent } from './CompactClubBar';
@@ -279,8 +280,12 @@ function names(list: readonly string[]): string {
 }
 
 function commentLabel(c: CommentView, readRanges: readonly Span[] | undefined): string {
-  if (!c.hidden) return `${c.authorName}: ${c.reaction ?? ''} ${c.text ?? ''}`.trim();
-  const what = `${c.authorName} ${c.reaction ? `reacted ${c.reaction}` : 'left a note'}`;
+  if (!c.hidden) {
+    const voice = c.media?.find(({ kind }) => kind === 'voice');
+    if (voice) return `${c.authorName}: ${c.visibility === 'private' ? 'private ' : ''}voice note${voice.durationMs === null ? '' : `, ${formatDuration(voice.durationMs)}`}`;
+    return `${c.authorName}: ${c.reaction ?? ''} ${c.text ?? ''}`.trim();
+  }
+  const what = `${c.authorName} ${c.reaction ? `reacted ${c.reaction}` : c.media?.some(({ kind }) => kind === 'voice') ? 'left a voice note' : 'left a note'}`;
   const why = whyClosed(c, readRanges);
   // Here, but written from further on (D69): it opens when you get to where its writer was.
   if (why === 'held') return `${what} from ${c.horizon}`;
@@ -393,7 +398,7 @@ export function ClubBar({ bookId, members, selfId, chapters = [], comments = [],
                 aria-label={commentLabel(only, readRanges)}
                 onClick={() => onComments?.([only])}
               >
-                {only.reaction ?? <span className="club-bar-comment-dot" />}
+                {only.reaction ?? (only.media?.some(({ kind }) => kind === 'voice') ? <Icon name="mic" size={13} /> : <span className="club-bar-comment-dot" />)}
               </button>
             );
           }

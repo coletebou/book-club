@@ -8487,3 +8487,29 @@ and tool limits.
 gateway credential to direct Anthropic crosses its configured scope. Letting members choose
 arbitrary URLs or embedding providers could send private data to another service or break
 existing search indexes.
+
+## D347. A quick voice memo starts private and can be shared once
+
+Tap the microphone in the reader or player to capture at the place shown when recording starts.
+Tap again to save, or let recording stop at two minutes. A connected car cancels capture, including
+an in-flight permission request. The web client uploads through D140 and creates the note with
+`visibility: 'private'`. Text notes use the same contract. Existing composers and clients that omit
+the field keep club visibility. `GET /api/session` advertises `privateNotes: true` so clients can
+check support before writing a private note.
+
+Private notes, their markers and their media are visible only to the author, even when a club
+owner could otherwise review reported content. The live note list uses POST so already installed
+service workers cannot cache the author's private notes. Offline book packs contain club notes.
+Club summaries, moderation and notifications exclude
+private notes, and Cal never uses them as sources. The author can search their own private notes.
+Storage limits include the actual bytes, while member-facing club totals count shared media.
+Upload refusals give the attempted size without disclosing remaining storage. Deleting an account
+erases its private notes and attached media. Shared notes stay with the club as “Former member”.
+
+Only the author can share a note. Sharing is one-way and a retry is safe. It preserves the note's
+spoiler horizon and queues D143 transcription for a voice memo if configured. The memo sheet shows
+the transcript when ready. Keeping the audio out of transcription until sharing avoids sending a
+private recording through the recogniser as a side effect of pressing Stop.
+
+**Rejected.** Treating private notes as hidden spoiler markers reveals their existence. Sharing
+by default makes a personal recording visible as soon as the member stops the microphone.

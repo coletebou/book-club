@@ -12,6 +12,7 @@ import { useAudio, useAudioNowPlaying, useAudioState, useAudioTransportPlaying }
 import { AskListeningCal, ListeningNote, ListeningReactions } from './ListeningActions';
 import { ListeningChapterList, UpcomingChapter } from './ListeningChapterList';
 import { listeningCaptureAllowed, useListeningCaptureAllowed } from './native-bridge';
+import { AudioVoiceMemo } from '../components/QuickVoiceMemo';
 import { atBookStart, chapterStep, chapterStops } from './now-playing';
 import { PassingReactions } from './PassingReactions';
 import { ReadAlongPanel } from './ReadAlong';
@@ -64,7 +65,7 @@ function Scrubber({ book, testId, className }: { book: BookDetail; testId: strin
  * across its top; Stop, the page numbers (`info`) and Now in this book; the page arrows (`prev`,
  * `next`) at the ends of its controls. Ask Cal fits beside Now in this book (D236).
  */
-export function ReaderDock({ book, prev, next, info, onPlay, onStop, onOpenPlayer }: { book: BookDetail; prev: ReactNode; next: ReactNode; info: ReactNode; onPlay: () => void; onStop: () => void; onOpenPlayer: () => void }) {
+export function ReaderDock({ book, prev, next, info, onPlay, onStop, onOpenPlayer, onVoiceMemo }: { book: BookDetail; prev: ReactNode; next: ReactNode; info: ReactNode; onPlay: () => void; onStop: () => void; onOpenPlayer: () => void; onVoiceMemo: (id: string) => void }) {
   const audio = useAudio();
   const { canSeek, canPlayPause, roomNeedsPlayTap } = useAudioNowPlaying();
   const playing = useAudioTransportPlaying();
@@ -93,6 +94,7 @@ export function ReaderDock({ book, prev, next, info, onPlay, onStop, onOpenPlaye
         </button>
         <div className="dock-info">{info}</div>
         <AskListeningCal book={book} compact />
+        <AudioVoiceMemo bookId={book.id} onSaved={onVoiceMemo} testId="quick-voice-memo-dock" />
         <button type="button" className="icon-btn dock-expand" aria-label="Open Now in this book" aria-expanded={open} onClick={() => setOpen(true)} data-testid="dock-expand">
           <Icon name="expand" size={20} />
         </button>

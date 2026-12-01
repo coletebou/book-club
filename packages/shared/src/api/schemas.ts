@@ -88,6 +88,7 @@ export const SessionInfoSchema = z.object({
   openSignup: z.boolean().optional(),
   /** Presentation only. Admin API routes always check the current session on the server. */
   instanceAdmin: z.boolean().optional(),
+  privateNotes: z.boolean().optional(),
 });
 export type SessionInfo = z.infer<typeof SessionInfoSchema>;
 
@@ -769,11 +770,15 @@ export type NoteMediaView = z.infer<typeof NoteMediaViewSchema>;
 export const HiddenNoteMediaSchema = z.object({ kind: NoteMediaKindSchema });
 export type HiddenNoteMedia = z.infer<typeof HiddenNoteMediaSchema>;
 
+export const NoteVisibilitySchema = z.enum(['private', 'club']);
+export type NoteVisibility = z.infer<typeof NoteVisibilitySchema>;
+
 export const CreateCommentBodySchema = z
   .object({
     editionId: IdSchema,
     locator: LocatorSchema,
     endLocator: LocatorSchema.optional(),
+    visibility: NoteVisibilitySchema.optional(),
     quote: z.string().max(LIMITS.quote).optional(),
     text: z.string().trim().max(LIMITS.commentText).optional(),
     reaction: ReactionSchema.optional(),
@@ -812,6 +817,7 @@ const CommentBaseSchema = z.object({
    * their writer had read to is (D69).
    */
   parentId: IdSchema.nullable().optional(),
+  visibility: NoteVisibilitySchema.optional(),
   /** A deleted note kept, without its words, for the replies under it. */
   deleted: z.boolean().optional(),
 });

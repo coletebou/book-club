@@ -159,10 +159,15 @@ describe('Cal’s spoken answers for CarPlay', () => {
     }
     const member = await reader();
     await savedProgress(member);
+    const notes = `/api/books/${bookId}/comments`;
+    for (const [author, text] of [[owner, 'secret amber necklace'], [member, 'secret lilac compass']] as const) {
+      await author.json(author.post(notes, { editionId, locator: at(0.12), text, visibility: 'private', aboutHere: true }), 201);
+    }
     const res = await ask(member, question('club'));
     expect(res.statusCode, res.body).toBe(200);
     expect(CarCalReplySchema.parse(res.json()).answer).toContain('scarf was blue');
     expect(res.body).not.toContain('copper key');
+    expect(res.body).not.toMatch(/amber necklace|lilac compass/);
   });
 
   it('uses the original audio timings even while the existing search index is stale', async () => {
