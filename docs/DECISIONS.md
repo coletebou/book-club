@@ -7407,6 +7407,17 @@ the single spoken word "stop" has ended the conversation. A stop command is not 
 does not enter the thread. In push-to-talk mode that word retains its ordinary meaning.
 Only a hands-free capture loads the local silence detector.
 
+The detector ends a turn after 1000 ms without voice, and a shorter wait was measured and kept out
+(`speech-end.test.ts`: the real detector over 20 synthetic spoken questions with pauses of 300 to 900 ms,
+no person's recording). Dropping the wait to 600 ms took the questions ended before their last word from 51
+of 100 runs to 84, and it ends every question with a pause of 700 ms or more, since quiet that long is
+all the detector can see. No energy cue told a finished question from a pause inside one (a louder tail
+before a pause than before the end in 57% of pairs, where 50% is no cue). Getting under 600 ms without
+cutting questions needs the server to start a turn at the short wait and drop it if speech resumes, which
+is a design change of its own. The same runs showed the detector under-reading speech: it counts only 150 ms
+of unbroken loud samples as voice, and 51 of 100 runs ended before the last word at 1000 ms even though no
+pause was over 900 ms. Synthetic voices are the likely cause of how bad that is; no real voice was measured.
+
 A hands-free session stops after eight submitted recordings or ten minutes. The browser asks
 for another tap, and the server caps provider calls once the connection enters hands-free mode.
 The first 300 ms measure the room's noise. A reply gets 500 ms to settle before capture resumes.
