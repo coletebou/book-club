@@ -249,7 +249,9 @@ export async function runChatTurn(deps: ChatDeps, req: ChatRequest): Promise<Cha
     { type: 'text', text: req.contextLine },
   ];
   const messages: Anthropic.MessageParam[] = [
-    ...req.history.map((h): Anthropic.MessageParam => ({ role: h.role, content: h.text })),
+    // A reply that ran out of room before it wrote any text is stored with none, and the provider refuses an empty message that is not the
+    // last (D357). It is left out of what the model is shown; the question before it stays, and two user messages in a row are accepted.
+    ...req.history.filter((h) => h.text.trim() !== '').map((h): Anthropic.MessageParam => ({ role: h.role, content: h.text })),
     { role: 'user', content: req.message },
   ];
   const toolContext: ToolContext = {
