@@ -55,6 +55,25 @@ describe('runChatTurn', () => {
     expect(costs[0]?.cost_usd).toBeCloseTo(0.00012, 8);
   });
 
+  it('caps a request’s output, thinking included, when the caller asks, and keeps adaptive thinking at the configured effort (D357)', async () => {
+    const { owner, club } = await setupOwner(t);
+    const ask = async (extra: { maxRoundTokens?: number; maxOutputTokens?: number }) => {
+      const model = new ScriptedModel([textOnly('Hello there.')]);
+      await runChatTurn(
+        { ctx: t.ctx, embeddings: null, model },
+        { clubId: club.id, userId: await userId(owner), wholeSeries: false, contextLine: '', history: [], message: 'hi', ...extra },
+      );
+      return model.params[0]!;
+    };
+    expect(await ask({ maxRoundTokens: 2048 })).toMatchObject({ max_tokens: 2048, thinking: { type: 'adaptive' }, output_config: { effort: 'low' } });
+    // Text chat sets none: the model's own default stays.
+    expect(await ask({})).toMatchObject({ max_tokens: 16_000, thinking: { type: 'adaptive' } });
+    // The small single-answer budget (CarPlay, D168's route) is a different thing and still drops thinking.
+    const small = await ask({ maxOutputTokens: 512 });
+    expect(small).toMatchObject({ max_tokens: 512 });
+    expect(small).not.toHaveProperty('thinking');
+  });
+
   it('counts a cancelled provider stream that emitted part of its answer', async () => {
     const { owner, club } = await setupOwner(t);
     const controller = new AbortController();

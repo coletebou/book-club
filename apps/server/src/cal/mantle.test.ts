@@ -23,6 +23,13 @@ describe('explicit Mantle client configuration', () => {
     expect(loadConfig({ ...BASE, CAL_VOICE_SPEED: 'fast' }).CAL_VOICE_SPEED).toBe('fast');
   });
 
+  it('caps the output of one model request of a spoken turn, thinking included, at a default that leaves room for it (D357)', () => {
+    expect(loadConfig(BASE).CAL_VOICE_MAX_OUTPUT_TOKENS).toBe(2048);
+    expect(loadConfig({ ...BASE, CAL_VOICE_MAX_OUTPUT_TOKENS: '4096' }).CAL_VOICE_MAX_OUTPUT_TOKENS).toBe(4096);
+    // Too small to hold any thinking and an answer, more than the model's own default, or not a whole number: refused, not clamped.
+    for (const bad of ['0', '511', '16001', '2048.5', 'nonsense']) expect(() => loadConfig({ ...BASE, CAL_VOICE_MAX_OUTPUT_TOKENS: bad })).toThrow();
+  });
+
   it('rejects ambient custom headers before either auth mode can send a polluted request', () => {
     vi.stubEnv('ANTHROPIC_CUSTOM_HEADERS', 'aUtHoRiZaTiOn: Bearer wrong\nX-Api-Key: wrong\nX-Gateway-Tenant: wrong');
     for (const mode of ['api-key', 'bearer']) {

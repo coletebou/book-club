@@ -422,6 +422,23 @@ describe('Cal voice turns spoken sentence by sentence (D354)', () => {
     expect(stream.mock.calls.map(([params]) => (params as { speed?: string }).speed)).toEqual([expected]);
   });
 
+  it.each([
+    [{}, 2048],
+    [{ CAL_VOICE_MAX_OUTPUT_TOKENS: 1024 }, 1024],
+  ] as const)('caps each model request of a spoken turn at the configured output, with thinking kept (D357) (%j)', async (override, expected) => {
+    scriptRounds([{ say: 'Let me check the shelf.', tool: true }, { say: 'It is on the second shelf.' }]);
+    const stream = vi.spyOn(DeterministicFakeChatModel.prototype, 'stream');
+    const ownerId = app.ctx.db.get<{ user_id: string }>("SELECT user_id FROM memberships WHERE club_id = ? AND role = 'owner'", [clubId])!.user_id;
+    await runVoiceTurn({
+      ctx: app.ctx, config: { ...app.ctx.config, ...override }, stt: new FakeSttProvider(), tts: new FakeTtsProvider(), clubId, userId: ownerId, conversationId: await thread(), wholeSeries: false,
+      audio: new Uint8Array([1, 2, 3]), mimeType: 'audio/webm', streamSpeech: true, signal: new AbortController().signal,
+      onAudioChunk: () => undefined,
+    });
+    const requests = stream.mock.calls.map(([params]) => params as { max_tokens: number; thinking?: unknown });
+    expect(requests.map((r) => r.max_tokens)).toEqual([expected, expected]);
+    expect(requests.every((r) => (r.thinking as { type?: string } | undefined)?.type === 'adaptive')).toBe(true);
+  });
+
   it('sends no fast mode through a configured gateway or base URL even when the model id matches, and counts that turn at the standard price (D355)', async () => {
     const ownerId = app.ctx.db.get<{ user_id: string }>("SELECT user_id FROM memberships WHERE club_id = ? AND role = 'owner'", [clubId])!.user_id;
     const run = async (config: Partial<typeof app.ctx.config>) => {
