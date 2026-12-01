@@ -16,6 +16,8 @@ const WAIT_CUE_MS = 2_000;
 /** A cue still playing when the reply's first clip does is faded out over this long, in steps, rather than cut dead (D355). */
 const CUE_FADE_MS = 150;
 const CUE_FADE_STEP_MS = 25;
+/** A room louder than this is not taken for the quiet the listener's own recording measures itself against (D361). */
+const SPEAK_OVER_MAX_ROOM_LEVEL = 0.03;
 const HANDS_FREE_LIMIT = 'Hands-free listening ended. Tap Talk hands-free to start again.';
 
 /**
@@ -128,6 +130,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   const interrupting = useRef(false);
   const finishRecording = useRef<(() => void) | null>(null);
   const stopMeter = useRef<(() => void) | null>(null);
+  /** Listening for the listener over Cal's reply (D361), from the end of the question until the reply is over or interrupted. */
+  const speakOver = useRef<{ stop(): void; noiseFloor(): number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -222,7 +226,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     clipsRef.current = freshClips();
   }, [cancelCue, stopFadingCue]);
 
-  const releaseMic = useCallback(() => {
+  /** Let go of the recorder and the meter that watches it, and keep the microphone open (D361). */
+  const releaseRecorder = useCallback(() => {
     stopMeter.current?.();
     stopMeter.current = null;
     finishRecording.current = null;
@@ -234,9 +239,19 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
       recorder.onerror = null;
       if (recorder.state !== 'inactive') recorder.stop();
     }
+  }, []);
+
+  const stopListeningOver = useCallback(() => {
+    speakOver.current?.stop();
+    speakOver.current = null;
+  }, []);
+
+  const releaseMic = useCallback(() => {
+    stopListeningOver();
+    releaseRecorder();
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
-  }, []);
+  }, [releaseRecorder, stopListeningOver]);
 
   const disposeSession = useCallback(() => {
     generation.current += 1;
@@ -368,6 +383,19 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     void el.play().catch(failed);
   }, [finishClips, cancelCue]);
 
+  /** Stop the reply (or the wait for it) and tell the server to drop the generation. Said aloud over Cal (D361), or by the on-screen control. */
+  const bargeIn = useCallback(() => {
+    interrupting.current = true;
+    stopListeningOver();
+    disposeReply();
+    setReplying(false);
+    setWaiting(false);
+    setSpeakingBoth(false);
+    setBusy(modeRef.current === 'hands-free');
+    const ws = wsRef.current;
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'bargeIn' }));
+  }, [setSpeakingBoth, disposeReply, stopListeningOver]);
+
   const start = useCallback(async (inConversation?: string, mode: CalVoiceMode = 'push-to-talk') => {
     if (!listeningCaptureAllowed() || document.hidden) return;
     const threadId = inConversation ?? conversationId;
@@ -404,6 +432,9 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     };
     const openMicrophone = async () => {
       if (!current() || !withinTime()) return null;
+      // The microphone held through Cal's reply (D361) is the next question's too, while it is still there.
+      const kept = streamRef.current;
+      if (kept && kept.getTracks().some((track) => track.readyState !== 'ended')) return kept;
       const audio = continuous ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true } : true;
       const stream = await navigator.mediaDevices.getUserMedia({ audio });
       if (!current() || !withinTime()) {
@@ -416,6 +447,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
 
     try {
       const watchSpeechEnd = continuous ? (await import('./speech-end')).watchSpeechEnd : undefined;
+      const watchSpeakOver = continuous ? (await import('./speak-over')).watchSpeakOver : undefined;
       const stream = await openMicrophone();
       if (!stream || !current()) return;
       const params = new URLSearchParams({ clubId, conversationId: threadId });
@@ -448,11 +480,36 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           void el.play().catch(() => { if (cueRef.current === cue) cancelCue(); });
         }, WAIT_CUE_MS);
       };
-      const record = (input: MediaStream) => {
+      /**
+       * D361: from the end of the question until the reply is over, the microphone that is still open (with the echo cancellation
+       * it was asked for) is read for the listener's voice over Cal's sound; when it comes, the reply stops, the server drops the
+       * generation, and a new recording begins on the same stream, from the room level already known so that the voice already
+       * speaking is not taken for the room. A browser that will not give the page what Cal plays still stops it, by a wider margin.
+       */
+      const listenOver = (input: MediaStream, watch: NonNullable<typeof watchSpeakOver>) => {
+        try {
+          const watcher = watch(input, () => [playerRef.current, cueRef.current?.el, fadingCue.current?.el], () => {
+            if (speakOver.current !== watcher) return;
+            const roomLevel = Math.min(watcher.noiseFloor(), SPEAK_OVER_MAX_ROOM_LEVEL);
+            if (!current() || ws.readyState !== WebSocket.OPEN || interrupting.current) {
+              stopListeningOver();
+              return;
+            }
+            setTranscript(null);
+            bargeIn();
+            record(input, roomLevel);
+          });
+          speakOver.current = watcher;
+        } catch {
+          // No listening over the reply here: it is stopped by the control, and the microphone is let go of as before.
+        }
+      };
+      const record = (input: MediaStream, roomLevel?: number) => {
         if (!current() || !withinTime()) {
           if (generation.current === turnGeneration && !listeningCaptureAllowed()) resetSession();
           return;
         }
+        stopListeningOver();
         try {
           const mimeType = pickVoiceMimeType();
           const recorder = new MediaRecorder(input, mimeType ? { mimeType } : undefined);
@@ -476,9 +533,14 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           };
           recorder.onerror = () => fail('Recording stopped. Try speaking to Cal again.');
           recorder.onstop = () => {
-            releaseMic();
+            // Listening over the reply (D361) needs the microphone to stay open; nothing else does.
+            if (continuous && watchSpeakOver) releaseRecorder();
+            else releaseMic();
             setRecording(false);
-            if (!live()) return;
+            if (!live()) {
+              releaseMic();
+              return;
+            }
             if (!finished) {
               fail('The microphone stopped. Try speaking to Cal again.');
               return;
@@ -492,6 +554,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
                 for (const chunk of audio) sendAudio(chunk);
               }
               ws.send(JSON.stringify({ type: 'end' }));
+              // The question has gone: from here the listener's voice over the wait and the reply stops them (D361).
+              if (continuous && watchSpeakOver) listenOver(input, watchSpeakOver);
             })().catch(() => fail('Could not save your place before asking Cal. Try again.'));
           };
           const finish = () => {
@@ -511,7 +575,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           if (watchSpeechEnd) stopMeter.current = watchSpeechEnd(input, (heard) => {
             if (heard) finish();
             else fail('Cal did not hear a question.');
-          });
+          }, roomLevel);
         } catch {
           fail('Could not start the microphone.');
         }
@@ -527,9 +591,11 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           fail('Cal’s answer could not play. You can read it in this chat.');
           return;
         }
-        if (streamRef.current) return;
+        // A recording is already running, as when the listener spoke over the reply (D361).
+        if (recorderRef.current) return;
         turnDone = false;
         reopening = true;
+        stopListeningOver();
         setTranscript(null);
         settleTimer.current = setTimeout(() => {
           if (!current() || ws.readyState !== WebSocket.OPEN) return;
@@ -654,7 +720,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     } catch {
       fail('Could not use the microphone.');
     }
-  }, [clubId, conversationId, setSpeakingBoth, playQueued, pumpClips, resetSession, releaseMic, clearTimers, cancelCue]);
+  }, [clubId, conversationId, setSpeakingBoth, playQueued, pumpClips, resetSession, releaseMic, releaseRecorder, stopListeningOver, bargeIn, clearTimers, cancelCue]);
 
   const stop = useCallback(() => {
     if (!listeningCaptureAllowed()) {
@@ -663,17 +729,6 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     }
     finishRecording.current?.();
   }, [resetSession]);
-
-  const bargeIn = useCallback(() => {
-    interrupting.current = true;
-    disposeReply();
-    setReplying(false);
-    setWaiting(false);
-    setSpeakingBoth(false);
-    setBusy(modeRef.current === 'hands-free');
-    const ws = wsRef.current;
-    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'bargeIn' }));
-  }, [setSpeakingBoth, disposeReply]);
 
   // D169: Cal talking pauses the audiobook, and a solo player stays paused after. It is a local hold, not a shared Pause: in a
   // listening party, sync waits until his reply has finished, then rejoins the party's clock (otherwise sync would restart the

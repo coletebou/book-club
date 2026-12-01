@@ -204,7 +204,8 @@ describe('Cal voice replies', () => {
       level = 0.035;
       await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
       expect(beforeTurn).toHaveBeenCalledOnce();
-      expect(stopTrack).toHaveBeenCalledOnce();
+      // D361: the microphone is held through the reply, to hear the listener speak over it; the recorder alone is finished.
+      expect(stopTrack).not.toHaveBeenCalled();
       expect(ws.send).not.toHaveBeenCalled();
       const connectCar = () => {
         window.BookClubNative = { postMessage: vi.fn(), carPlayConnected: true };
@@ -236,10 +237,10 @@ describe('Cal voice replies', () => {
           ws.onmessage?.({ data: JSON.stringify({ type: 'turnDone', outcome: 'aborted' }) });
         });
         await act(async () => { await vi.advanceTimersByTimeAsync(500); });
-        expect(getUserMedia).toHaveBeenCalledTimes(2);
+        expect(getUserMedia).toHaveBeenCalledOnce(); // the held microphone is the next question's too (D361)
         expect(recorders).toHaveLength(2);
         act(connectCar);
-        expect(stopTrack).toHaveBeenCalledTimes(2);
+        expect(stopTrack).toHaveBeenCalledOnce();
         expect(ws.close).toHaveBeenCalledOnce();
         return;
       }
@@ -270,7 +271,8 @@ describe('Cal voice replies', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(499); });
       expect(getUserMedia).toHaveBeenCalledOnce();
       await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-      expect(getUserMedia).toHaveBeenCalledTimes(2);
+      expect(getUserMedia).toHaveBeenCalledOnce(); // not asked for again: the held one records the next question (D361)
+      expect(recorders).toHaveLength(2);
       expect(FakeSocket.last).toBe(ws);
       expect(result.current.recording).toBe(true);
 
@@ -278,7 +280,7 @@ describe('Cal voice replies', () => {
       expect(ws.close).toHaveBeenCalledOnce();
       expect(result.current.handsFree).toBe(false);
       expect(result.current.recording).toBe(false);
-      expect(stopTrack).toHaveBeenCalledTimes(2);
+      expect(stopTrack).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
     }
