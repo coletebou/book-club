@@ -458,12 +458,15 @@ embedding/vector-search and voice-provider latency numbers: docs/DECISIONS.md D1
 ### How voice turns ended, and how often they fail
 
 `cal_cost_log` holds what each speech call cost and only the calls that succeeded, and the server log is
-replaced by each deploy, so neither can give an error rate. Every Cal voice turn (and every dictation and
-spoken car answer) also leaves one row in `cal_voice_outcomes` (D360): when, the club, the outcome
-(`answered`, `silent`, `stopped`, `interrupted`, `failed`), for a failure its stage (`stt`, `tts`, `other`) and
-class (`timeout`, `unreachable`, `refused`, `rate_limited`, `upstream_5xx`, `rejected`, `unclear`, `too_long`,
-`unknown`), the speech providers, what cut a spoken reply short and how long the turn took. It holds no member,
-no conversation and nothing that was said, and it is removed after 90 days (and with its club).
+replaced by each deploy, so neither can give an error rate. Every Cal voice turn, dictation and spoken car answer
+also leaves one row in `cal_voice_outcomes` (D360): when (to the hour), the outcome (`answered`, `silent`, `stopped`,
+`interrupted`, `failed`), for a failure its stage (`stt`, `tts`, `other`) and class (`timeout`, `unreachable`, `refused`,
+`rate_limited`, `upstream_5xx`, `rejected`, `unclear`, `too_long`, `unknown`), the speech providers, what cut a spoken
+reply short and how long it took. It holds no member, no club, no conversation and nothing that was said, and it is
+removed after 90 days (pruned by the next write after the hour is up). The car answer and dictation are counted wherever
+the request ends, including a model failure, the monthly budget and a recording that would not decode; the voice socket
+is counted from the start of a turn, so what it refuses before one (the rate limit, the monthly budget, a reply already
+pending), the Siri text answer and a request refused before sign-in, consent or access are not.
 
 The instance admin reads the last 7 and 30 days on the Cal backend page (Settings, "Cal backend", "Voice
 turns"). The same from the database (`sqlite3 "$DATA_DIR/bookclub.db"`), for any window:
@@ -479,7 +482,7 @@ SELECT outcome, COUNT(*) AS turns,
 SELECT surface, error_stage, error_class,
        CASE error_stage WHEN 'stt' THEN stt_provider WHEN 'tts' THEN tts_provider END AS provider, COUNT(*) AS n
   FROM cal_voice_outcomes WHERE outcome = 'failed' AND at >= (strftime('%s','now') - 30*86400) * 1000
- GROUP BY 1, 2, 3, 4 ORDER BY n DESC;
+ GROUP BY 1, 2, 3, 4 ORDER BY n DESC, 1, 2, 3, 4;
 ```
 
 ## Agents in chat: an agent of another service, @-mentioned

@@ -239,8 +239,9 @@ it('shows how voice turns ended over the last 7 and 30 days, with each failure b
   ]);
   const month = within(screen.getByTestId('voice-outcomes-30'));
   expect(month.getByText('200 turns · 2.5% failed')).toBeTruthy();
-  expect(month.getByText('Key or quota refused')).toBeTruthy();
-  expect(screen.getByText(/no member, conversation or words are kept.*removed after 90 days/)).toBeTruthy();
+  expect(month.getByText('Refused (key, quota or budget)')).toBeTruthy();
+  expect(screen.getByText(/no member, club, conversation or words are kept.*to the hour.*removed after 90 days/)).toBeTruthy();
+  expect(screen.getByText(/counted from the start of a turn: what it refuses before one/)).toBeTruthy();
 });
 
 it('says so when no voice turn was recorded, and keeps the settings when the counts cannot be read', async () => {

@@ -190,7 +190,7 @@ const OUTCOME_LABELS: Record<CalVoiceOutcome, string> = { answered: 'Answered', 
 const SURFACE_LABELS: Record<CalVoiceSurface, string> = { turn: 'Voice turn', dictation: 'Dictation', car: 'Spoken answer' };
 const STAGE_LABELS: Record<CalVoiceErrorStage, string> = { stt: 'Speech to text', tts: 'Text to speech', other: 'Model or other' };
 const CLASS_LABELS: Record<CalVoiceErrorClass, string> = {
-  timeout: 'Timed out', unreachable: 'Unreachable', refused: 'Key or quota refused', rate_limited: 'Rate limited', upstream_5xx: 'Provider error (5xx)',
+  timeout: 'Timed out', unreachable: 'Unreachable', refused: 'Refused (key, quota or budget)', rate_limited: 'Rate limited', upstream_5xx: 'Provider error (5xx)',
   rejected: 'Request rejected (4xx)', unclear: 'Recording not understood', too_long: 'Recording too long', unknown: 'Unknown',
 };
 
@@ -234,7 +234,8 @@ function CalVoiceOutcomes({ viewerId }: { viewerId: string | undefined }) {
       <h2>Voice turns</h2>
       {report.isPending ? <p role="status">Loading voice outcomes…</p> : report.isError || !report.data ? <p className="muted">Voice outcomes could not be loaded.</p> : <>
         {report.data.windows.map((data) => <VoiceWindow key={data.days} data={data} />)}
-        <p className="muted small">Counts only: no member, conversation or words are kept. Rows are removed after {report.data.retentionDays} days.</p>
+        <p className="muted small">Counts only: no member, club, conversation or words are kept, and the time only to the hour. Rows are removed after {report.data.retentionDays} days.</p>
+        <p className="muted small">Dictation and spoken answers are counted wherever the request ends. The voice socket is counted from the start of a turn: what it refuses before one (a rate limit, the monthly budget, a reply still pending) is not.</p>
       </>}
     </section>
   );
