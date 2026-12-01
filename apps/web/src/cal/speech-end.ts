@@ -6,8 +6,12 @@ const END_SILENCE_MS = 1000;
 const IDLE_MS = 12_000;
 const MAX_TURN_MS = 25_000;
 
-/** D273: decide the turn locally. Silences and room audio between turns stay on the device. */
-export function watchSpeechEnd(stream: MediaStream, finish: (heard: boolean) => void): () => void {
+/**
+ * D273: decide the turn locally. Silences and room audio between turns stay on the device. `roomLevel`, when the caller
+ * has been listening already (D361: the listener spoke over Cal), is the room's level and stands in for the first
+ * 300 ms of calibration, which a voice already speaking would otherwise be taken for.
+ */
+export function watchSpeechEnd(stream: MediaStream, finish: (heard: boolean) => void, roomLevel?: number): () => void {
   const context = new AudioContext();
   const analyser = context.createAnalyser();
   analyser.fftSize = 512;
@@ -23,7 +27,7 @@ export function watchSpeechEnd(stream: MediaStream, finish: (heard: boolean) => 
   const began = performance.now();
   let voiceBegan: number | null = null;
   let lastVoice: number | null = null;
-  let noiseFloor = Infinity;
+  let noiseFloor = roomLevel ?? Infinity;
 
   const timer = setInterval(() => {
     const now = performance.now();
@@ -31,7 +35,7 @@ export function watchSpeechEnd(stream: MediaStream, finish: (heard: boolean) => 
     let energy = 0;
     for (const sample of samples) energy += sample * sample;
     const rms = Math.sqrt(energy / samples.length);
-    if (now - began <= CALIBRATION_MS || noiseFloor === Infinity) {
+    if (roomLevel === undefined && (now - began <= CALIBRATION_MS || noiseFloor === Infinity)) {
       noiseFloor = Math.min(noiseFloor, rms);
       return;
     }
