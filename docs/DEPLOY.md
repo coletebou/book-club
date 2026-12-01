@@ -302,8 +302,8 @@ BOOKCLUB_OPENAI_API_KEY=sk-...                # for CAL_EMBEDDING_PROVIDER=opena
 # BOOKCLUB_CAL_TTS_PROVIDER=elevenlabs        # elevenlabs | openai | fake (default elevenlabs; D167)
 # BOOKCLUB_CAL_STT_FALLBACK_PROVIDER=none     # none | elevenlabs | openai: a second provider for when the first is down (D358). It needs its own key, and it also receives members' recordings, so the privacy policy names it and members are asked for consent again
 # BOOKCLUB_CAL_TTS_FALLBACK_PROVIDER=none     # none | elevenlabs | openai: the same for Cal's spoken answers; never used for a narrator's voice
-# BOOKCLUB_CAL_STT_TIMEOUT_SECONDS=20         # how long speech to text has to answer one recording (D358)
-# BOOKCLUB_CAL_TTS_TIMEOUT_SECONDS=10         # how long text to speech has to send the first audio of a sentence, and then each piece after it (D358)
+# BOOKCLUB_CAL_STT_TIMEOUT_SECONDS=20         # how long speech to text has to answer one recording, a retry included, per provider: at most this long with one provider and twice with a second (D358). At least 1
+# BOOKCLUB_CAL_TTS_TIMEOUT_SECONDS=10         # how long text to speech has to send the first audio of a sentence (one clock from the request, a retry included), per provider, and then each piece after it (D358). At least 1
 BOOKCLUB_ELEVENLABS_API_KEY=...               # for CAL_STT_PROVIDER/CAL_TTS_PROVIDER=elevenlabs (the default)
 # BOOKCLUB_ELEVENLABS_VOICE_ID=JBFqnCBsd6RMkjVDRZzb  # default "George"; any ElevenLabs voice id from your account's /v1/voices
 # BOOKCLUB_CAL_NARRATOR_VOICES=true         # answer an audiobook's listeners in its narrator's voice, where it has one (D223)
