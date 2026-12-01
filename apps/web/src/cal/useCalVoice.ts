@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CAL_HANDS_FREE_MAX_MS, CAL_HANDS_FREE_MAX_TURNS } from '@bookclub/shared';
-import { microphoneErrorMessage, pickVoiceMimeType, stopCaptureOnCarPlay, stopCaptureWhenHidden, supportsVoiceRecording } from '../lib/media-capture';
+import { microphoneErrorMessage, pickVoiceMimeType, stopCaptureOnCarPlay, supportsVoiceRecording } from '../lib/media-capture';
 import { isIos } from '../lib/ios';
 import { isNativeApp, listeningCaptureAllowed, useListeningCaptureAllowed } from '../player/native-bridge';
 import { usePauseAudiobookWhile } from '../player/pauseWhile';
@@ -34,6 +34,7 @@ const CAL_CONNECT_TIMEOUT_MS = 8_000;
 const MICROPHONE_BLOCKED = "Cal can't hear you because microphone access is blocked. Allow the microphone for this site in your browser settings, or type your question.";
 /** How long after the question is understood, with no reply begun, the panel says Cal is still thinking (F10): a sign, not a sound. */
 const STILL_THINKING_MS = 6_000;
+const LEFT_THE_APP = 'Cal stopped listening because you left the app.';
 const CONNECTION_DROPPED = 'Cal’s connection dropped. Try again.';
 const CHAT_GONE = 'This chat is gone. Start a new chat.';
 const VOICE_NOT_SET_UP = 'Voice isn’t set up on this server right now. Type your question.';
@@ -200,6 +201,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   const keptSocket = useRef<KeptSocket | null>(null);
   /** The server has the words of a question in this session (U2 F14): from then on Cal's answer is why the audiobook is paused. */
   const questionAsked = useRef(false);
+  /** The recording is over and its turn has not ended (the question is on its way, or Cal is answering): a hidden page lets that finish (F13). */
+  const turnInFlight = useRef(false);
   /** The wait cue (D355): armed when the question ends, played if no reply has begun by then, cut when it does. */
   const cueRef = useRef<WaitCue | null>(null);
   /** A cue being faded out while the reply's first clip plays. */
@@ -366,6 +369,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
 
   const endSession = useCallback((keep?: { readonly stream: boolean; readonly socket: boolean }) => {
     disposeSession(keep);
+    turnInFlight.current = false;
     setRecording(false);
     setBusy(false);
     setConnecting(false);
@@ -416,7 +420,28 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   // D243: a car connection can interrupt permission, recording or a reply already in flight.
   useEffect(() => stopCaptureOnCarPlay(resetSession), [resetSession]);
 
-  useEffect(() => stopCaptureWhenHidden(resetSession), [resetSession]);
+  // A hidden page stops what listens, not what Cal is saying (F13): once the question is on its way, only the microphone is let go and the
+  // reply arrives and plays in the background (a hands-free conversation then ends after it, rather than listen from a page nobody
+  // sees). Before that, and on pagehide (the page going away), everything goes, as before.
+  useEffect(() => {
+    const hidden = () => {
+      if (!document.hidden) return;
+      const clips = clipsRef.current;
+      const replyPlaying = replyUrlRef.current !== null || (clips.active && !clips.finished);
+      if (!turnInFlight.current && !replyPlaying) {
+        resetSession();
+        return;
+      }
+      stopListeningOver();
+      releaseMic();
+    };
+    document.addEventListener('visibilitychange', hidden);
+    window.addEventListener('pagehide', resetSession);
+    return () => {
+      document.removeEventListener('visibilitychange', hidden);
+      window.removeEventListener('pagehide', resetSession);
+    };
+  }, [resetSession, releaseMic, stopListeningOver]);
 
   const playQueued = useCallback((onFinished: (played: boolean) => void) => {
     if (audioQueue.current.length === 0) return;
@@ -545,10 +570,14 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     setBusy(true);
     setConnecting(true);
     questionAsked.current = false;
+    turnInFlight.current = false;
 
-    const current = () => !disposed.current && generation.current === turnGeneration && listeningCaptureAllowed() && !document.hidden;
+    /** This turn is still the session's and may carry on: not left, not replaced, not over for a CarPlay connection. */
+    const alive = () => !disposed.current && generation.current === turnGeneration && listeningCaptureAllowed();
+    /** And the page can be heard from: capture never starts, or goes on, in a hidden page (D243). Playing a reply and hearing the server do not need it (F13). */
+    const current = () => alive() && !document.hidden;
     const fail = (message: string) => {
-      if (!current()) return;
+      if (!alive()) return;
       resetSession();
       setError(message);
     };
@@ -614,7 +643,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
         const cue: WaitCue = { timer: undefined, el: null, url: null };
         cueRef.current = cue;
         cue.timer = setTimeout(() => {
-          if (cueRef.current !== cue || !current() || interrupting.current || ws.readyState !== WebSocket.OPEN || (clipsRef.current.active && !clipsRef.current.finished)) return;
+          if (cueRef.current !== cue || !alive() || interrupting.current || ws.readyState !== WebSocket.OPEN || (clipsRef.current.active && !clipsRef.current.finished)) return;
           const el = new Audio();
           cue.el = el;
           cue.url = URL.createObjectURL(oneMomentBlob());
@@ -666,7 +695,9 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           const startMessage = JSON.stringify({ type: 'start', mimeType: type, handsFree: continuous, streamSpeech: true });
           const audio: Blob[] = [];
           let finished = false;
+          // Capture goes on only in a visible page, but a question already spoken is sent even if the page was hidden as it ended (F13).
           const live = () => current() && socketAlive();
+          const liveToSend = () => alive() && socketAlive();
           const sendAudio = (clip: Blob) => {
             for (let offset = 0; offset < clip.size; offset += CAL_VOICE_FRAME_BYTES) {
               post(clip.slice(offset, offset + CAL_VOICE_FRAME_BYTES));
@@ -674,7 +705,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           };
           if (!continuous) post(startMessage);
           recorder.ondataavailable = ({ data }) => {
-            if (!data.size || !live()) return;
+            if (!data.size || !liveToSend()) return;
             if (continuous) audio.push(data);
             else sendAudio(data);
           };
@@ -687,7 +718,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
               holdIdle();
             } else releaseMic();
             setRecording(false);
-            if (!live()) {
+            if (!liveToSend()) {
               releaseMic();
               return;
             }
@@ -697,7 +728,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
             }
             void (async () => {
               await optionsRef.current.beforeTurn?.();
-              if (!live() || !withinTime()) return;
+              if (!liveToSend() || !withinTime()) return;
               if (continuous) {
                 turns += 1;
                 post(startMessage);
@@ -715,12 +746,14 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
             stopMeter.current?.();
             stopMeter.current = null;
             // The question is over and the reply has not begun: the hold goes on without a gap (D355).
+            turnInFlight.current = true;
             setWaiting(true);
             setRecording(false);
             recorder.stop();
           };
           finishRecording.current = finish;
           recorder.start(continuous ? undefined : 250);
+          turnInFlight.current = false;
           setRecording(true);
           setConnecting(false);
           if (watchSpeechEnd) stopMeter.current = watchSpeechEnd(input, (heard) => {
@@ -738,13 +771,18 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
       };
       const reopen = () => {
         const clips = clipsRef.current;
-        const settled = turnDone && replyUrlRef.current === null && !(clips.active && !clips.finished) && current() && ws.readyState === WebSocket.OPEN;
+        const settled = turnDone && replyUrlRef.current === null && !(clips.active && !clips.finished) && alive() && ws.readyState === WebSocket.OPEN;
         if (!continuous) {
           // D362: the turn and its reply are over; the session waits for the next press, then lets go.
           if (settled && keepBetweenPresses) holdIdle();
           return;
         }
         if (!settled || reopening) return;
+        // The reply finished in a page nobody sees: the conversation does not go on listening from it (F13).
+        if (document.hidden) {
+          fail(LEFT_THE_APP);
+          return;
+        }
         if (serverLimited || turns >= CAL_HANDS_FREE_MAX_TURNS) {
           fail(HANDS_FREE_LIMIT);
           return;
@@ -781,7 +819,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           for (const data of outbox.splice(0)) ws.send(data);
         };
         socket.onmessage = (event) => {
-          if (!current()) return;
+          if (!alive()) return;
           if (typeof event.data !== 'string') {
             if (interrupting.current) return;
             const bytes = new Uint8Array(event.data as ArrayBuffer);
@@ -847,6 +885,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
             cancelCue();
             setWaiting(false);
             endThinking();
+            turnInFlight.current = false;
             if (msg.outcome === 'answered' && (continuous || !interrupting.current)) {
               if (typeof msg.replyId === 'string' && msg.replyId) {
                 if (msg.spokenCut === 'characters' && typeof msg.spokenEnd === 'number') optionsRef.current.onTurnDone?.(threadId, msg.replyId, { spokenEnd: msg.spokenEnd });
@@ -874,7 +913,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
         };
         socket.onerror = () => fail('Lost the connection to Cal.');
         socket.onclose = ({ code, reason }) => {
-          if (!current()) return;
+          if (!alive()) return;
           if (code === 4001 || code === 4003 || code === 4010) {
             fail(code === 4010 ? HANDS_FREE_LIMIT : code === 4001 ? 'Sign in again to talk to Cal.' : 'Voice access ended. Check your club membership or Cal AI access.');
             return;

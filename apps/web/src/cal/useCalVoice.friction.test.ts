@@ -33,8 +33,9 @@ class SlowSocket {
 }
 
 class FakeAudio {
-  /** How many players the hook has made, to tell whether anything was played. */
+  /** How many players the hook has made, to tell whether anything was played, and the latest one. */
   static made = 0;
+  static last: FakeAudio | null = null;
   src = '';
   volume = 1;
   onended: (() => void) | null = null;
@@ -42,7 +43,7 @@ class FakeAudio {
   play = vi.fn().mockResolvedValue(undefined);
   pause = vi.fn();
   removeAttribute = vi.fn();
-  constructor() { FakeAudio.made += 1; }
+  constructor() { FakeAudio.made += 1; FakeAudio.last = this; }
 }
 
 const recorders: Recorder[] = [];
@@ -75,7 +76,7 @@ const track = () => ({ stop: vi.fn() });
 const stream = (...tracks: ReturnType<typeof track>[]) => ({ getTracks: () => tracks }) as unknown as MediaStream;
 const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
 
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); Reflect.deleteProperty(navigator, 'mediaDevices'); player.controller = null; });
+afterEach(() => { vi.useRealTimers(); Reflect.deleteProperty(document, 'hidden'); vi.unstubAllGlobals(); vi.restoreAllMocks(); Reflect.deleteProperty(navigator, 'mediaDevices'); player.controller = null; });
 
 describe('Cal voice connecting (F1)', () => {
   it('opens the socket while the microphone is being asked for, and says it is connecting until the recording begins', async () => {
@@ -483,5 +484,130 @@ describe('Cal voice still thinking (F10)', () => {
     const second = await heardQuestion();
     act(() => { vi.advanceTimersByTime(3_000); second.result.current.bargeIn(); vi.advanceTimersByTime(10_000); });
     expect(second.result.current.stillThinking).toBe(false);
+  });
+});
+
+describe('Cal voice when the page is hidden mid-reply (F13)', () => {
+  const hide = () => act(() => {
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const show = () => act(() => {
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  /** One whole clip of Cal's reply, and the end of the speech. */
+  const reply = (ws: SlowSocket, finish = true) => act(() => {
+    ws.say({ type: 'speakingStart' });
+    ws.say({ type: 'clipStart', seq: 0 });
+    ws.onmessage?.({ data: new Uint8Array(4).buffer });
+    ws.say({ type: 'clipEnd', seq: 0 });
+    if (finish) ws.say({ type: 'speakingEnd' });
+  });
+
+  /** A push-to-talk question that the server has the words of, with the reply still to come. */
+  async function waitingForReply() {
+    const mic = track();
+    stubDevices(() => Promise.resolve(stream(mic)));
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await result.current.start(); });
+    const ws = SlowSocket.last!;
+    act(() => ws.open());
+    act(() => { result.current.stop(); });
+    act(() => ws.say({ type: 'transcript', text: 'a long question' }));
+    return { result, ws, mic };
+  }
+
+  it('lets the reply that is on its way arrive and play, with the microphone let go', async () => {
+    const { result, ws, mic } = await waitingForReply();
+    hide();
+    expect(mic.stop).toHaveBeenCalled();
+    expect(ws.close).not.toHaveBeenCalled();
+    expect(result.current.busy).toBe(true);
+    reply(ws, false);
+    expect(result.current.replying).toBe(true);
+    expect(FakeAudio.last!.play).toHaveBeenCalled();
+    expect(FakeAudio.last!.pause).not.toHaveBeenCalled();
+    act(() => { ws.say({ type: 'speakingEnd' }); ws.say({ type: 'turnDone', outcome: 'answered', replyId: 'm_1' }); });
+    act(() => FakeAudio.last!.onended?.());
+    expect(result.current.replying).toBe(false);
+    expect(result.current.error).toBeNull();
+    expect(result.current.busy).toBe(false);
+  });
+
+  it('lets a reply that is already playing play on', async () => {
+    const { result, ws } = await waitingForReply();
+    reply(ws, false);
+    const player = FakeAudio.last!;
+    hide();
+    expect(player.pause).not.toHaveBeenCalled();
+    act(() => { ws.say({ type: 'speakingEnd' }); player.onended?.(); });
+    expect(result.current.replying).toBe(false);
+    expect(ws.close).not.toHaveBeenCalled();
+  });
+
+  it('is unchanged when the page comes back before the reply ends', async () => {
+    const { result, ws } = await waitingForReply();
+    hide();
+    show();
+    reply(ws);
+    expect(result.current.replying).toBe(true);
+    expect(result.current.error).toBeNull();
+  });
+
+  it('still lets everything go when the page is hidden while recording, and when it is left for good', async () => {
+    const recording = track();
+    stubDevices(() => Promise.resolve(stream(recording)));
+    const first = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await first.result.current.start(); });
+    expect(first.result.current.recording).toBe(true);
+    hide();
+    expect(first.result.current.recording).toBe(false);
+    expect(first.result.current.busy).toBe(false);
+    expect(recording.stop).toHaveBeenCalled();
+    expect(SlowSocket.last!.close).toHaveBeenCalled();
+    first.unmount();
+    show();
+
+    const { result, ws } = await waitingForReply();
+    act(() => { window.dispatchEvent(new Event('pagehide')); });
+    expect(result.current.busy).toBe(false);
+    expect(ws.close).toHaveBeenCalled();
+  });
+
+  it('ends a hands-free conversation after a reply that finished in the background, and says why, without asking for the microphone', async () => {
+    vi.useFakeTimers();
+    const mic = { stop: vi.fn(), readyState: 'live', muted: false };
+    const getUserMedia = vi.fn().mockResolvedValue({ getTracks: () => [mic] });
+    stubDevices(getUserMedia);
+    let level = 0;
+    vi.stubGlobal('AudioContext', class {
+      createMediaStreamSource = () => ({ connect() {} });
+      createAnalyser = () => ({ fftSize: 0, getFloatTimeDomainData: (samples: Float32Array) => samples.fill(level) });
+      resume = vi.fn().mockResolvedValue(undefined);
+      close = vi.fn().mockResolvedValue(undefined);
+    });
+    const { result } = renderHook(() => useCalVoice('club', 'conversation', undefined, { onTurnDone: vi.fn() }));
+    await act(async () => { await result.current.start(undefined, 'hands-free'); });
+    const ws = SlowSocket.last!;
+    act(() => ws.open());
+    act(() => { vi.advanceTimersByTime(400); });
+    level = 0.1;
+    act(() => { vi.advanceTimersByTime(300); });
+    level = 0;
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_200); });
+    act(() => ws.say({ type: 'transcript', text: 'hello' }));
+    hide();
+    expect(mic.stop).toHaveBeenCalled();
+    expect(ws.close).not.toHaveBeenCalled();
+    reply(ws);
+    act(() => { ws.say({ type: 'turnDone', outcome: 'answered', replyId: 'm_2' }); });
+    expect(result.current.replying).toBe(true);
+    act(() => FakeAudio.last!.onended?.());
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(result.current.error).toBe('Cal stopped listening because you left the app.');
+    expect(result.current.handsFree).toBe(false);
+    expect(ws.close).toHaveBeenCalled();
   });
 });

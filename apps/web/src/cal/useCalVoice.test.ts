@@ -157,7 +157,7 @@ describe('Cal voice replies', () => {
     expect(FakeSocket.last!.onmessage).toBeNull();
   });
 
-  it.each(['spoken stop', 'server limit', 'hidden tab', 'car during reply', 'car during save', 'late answer after interruption'])('detects speech over the room floor and handles %s', async (ending) => {
+  it.each(['spoken stop', 'server limit', 'car during reply', 'car during save', 'late answer after interruption'])('detects speech over the room floor and handles %s', async (ending) => {
     vi.useFakeTimers();
     try {
       vi.stubGlobal('WebSocket', FakeSocket);
@@ -249,14 +249,10 @@ describe('Cal voice replies', () => {
         return;
       }
       expect(onTurnDone).toHaveBeenCalledWith('conversation');
-      if (ending === 'hidden tab' || ending === 'car during reply') {
+      // A hidden page no longer ends a reply that is playing (F13): useCalVoice.friction.test.ts has it.
+      if (ending === 'car during reply') {
         const player = FakeAudio.last!;
-        const hidden = ending === 'hidden tab' ? vi.spyOn(document, 'hidden', 'get').mockReturnValue(true) : null;
-        act(() => {
-          if (ending === 'car during reply') connectCar();
-          else document.dispatchEvent(new Event('visibilitychange'));
-        });
-        hidden?.mockRestore();
+        act(() => connectCar());
         await act(async () => { await vi.advanceTimersByTimeAsync(500); });
         expect(ws.close).toHaveBeenCalledOnce();
         expect(player.pause).toHaveBeenCalledOnce();
