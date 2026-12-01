@@ -11,11 +11,11 @@ import { bookById, bookChapters } from '../../repos/books';
 import { progressFor } from '../../repos/progress';
 import { chapterNameAt, formatPercent } from '@bookclub/shared';
 import { elevenLabsCostPerChar } from './elevenlabs';
-import { logProviderFailure } from './errors';
+import { VoiceProviderError, logProviderFailure } from './errors';
 import { openAiCostPerChar } from './openai';
 import { narratorVoiceFor } from './narrator';
 import { SpeechSplitter } from './speech-splitter';
-import { CHARACTERS_HAND_OFF, NO_ROOM_HAND_OFF, TOKENS_HAND_OFF, type SpokenCut, capSpoken, spokenTokenCap, wholeSentences, withHandOff } from './spoken-cap';
+import { CHARACTERS_HAND_OFF, NO_ROOM_HAND_OFF, TOKENS_HAND_OFF, type SpokenCut, capSpoken, spokenEndOffset, spokenTokenCap, wholeSentences, withHandOff } from './spoken-cap';
 import { StreamedSpeech } from './streamed-speech';
 import { transcribeAndLog } from './transcription';
 import { CAL_VOICE, type ProviderIdentity, type SttProvider, type TtsProvider, type TtsVoice } from './types';
@@ -39,6 +39,11 @@ export interface VoiceTurnInput {
    */
   readonly streamSpeech?: boolean;
   readonly signal: AbortSignal;
+  /**
+   * The listener went away (the socket closed) while the turn was running: no more is spoken or sent, but the turn is not called off, so
+   * the answer is still written and saved, as a typed question's is when its connection is lost (D183). Aborting `signal` is what ends a turn.
+   */
+  readonly listenerGone?: AbortSignal;
   readonly verifyAccess?: () => void;
   readonly onTranscript?: (text: string) => void;
   readonly onTextDelta?: (text: string) => void;
@@ -97,8 +102,12 @@ function spoken(voice: TtsVoice): SpokenVoice {
 
 type VoiceTurnResult =
   | { readonly outcome: 'silent' | 'stopped' }
-  /** `spokenCut`: what cut the spoken reply short (D357); absent when all of it was read. The stored and shown reply is whole either way. */
-  | { readonly outcome: 'answered'; readonly replyId: string; readonly spokenCut?: SpokenCut };
+  /**
+   * `spokenCut`: what cut the spoken reply short (D357); absent when all of it was read. The stored and shown reply is whole either way.
+   * `spokenEnd`: for a cut at the character cap, the offset in the reply's first text part just after what was read, so the chat can mark where
+   * the voice stopped; absent when it cannot be told.
+   */
+  | { readonly outcome: 'answered'; readonly replyId: string; readonly spokenCut?: SpokenCut; readonly spokenEnd?: number };
 
 export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResult> {
   const config = input.config ?? calBackendConfig(input.ctx);
@@ -131,6 +140,8 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
   const speech = splitter ? streamedSpeech(input, bookId, verifyActive, config) : null;
   // What has been handed to the speaker, to compare with the finished reply.
   let said = '';
+  /** The id of the answer once it is saved: a speech failure after that names it, so the client can show the answer before it says where it is. */
+  let savedReplyId: string | undefined;
   const say = (pieces: readonly string[]) => {
     said += pieces.join(' ');
     speech?.offer(pieces);
@@ -165,8 +176,11 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
     );
     verifyActive();
     const reply = insertMessage(input.ctx.db, { conversationId: input.conversationId, role: 'assistant', content: result.content, wholeSeries: input.wholeSeries, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
+    savedReplyId = reply.id;
 
     let spokenCut: SpokenCut | undefined;
+    /** What was read aloud of the start of the reply, when the character cap cut it. */
+    let readAloud = '';
     let starved = false;
     if (splitter && speech) {
       say(splitter.flush());
@@ -183,6 +197,7 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
         speech.append(starved ? NO_ROOM_HAND_OFF : TOKENS_HAND_OFF);
       }
       spokenCut = speech.cut ? 'characters' : result.truncated ? 'tokens' : undefined;
+      if (speech.cut) readAloud = speech.spokenText;
       await speech.finish();
     } else {
       let text = textForSpeech(result.content);
@@ -194,10 +209,12 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
       if (capped.cut) {
         text = capped.text;
         spokenCut = 'characters';
+        readAloud = capped.text;
       }
       starved = spokenCut === 'tokens' && text === '';
       const line = spokenCut === 'characters' ? CHARACTERS_HAND_OFF : spokenCut === 'tokens' ? (text === '' ? NO_ROOM_HAND_OFF : TOKENS_HAND_OFF) : '';
-      await speakCalReply(input, bookId, withHandOff(text, line));
+      // Nobody is listening any more: the reply is saved above, and there is nothing to say it to.
+      if (!input.listenerGone?.aborted) await speakCalReply({ ...input, signal: speechSignal(input) }, bookId, withHandOff(text, line));
     }
     if (starved) {
       // Nothing of the reply could be read: the model spent its room (thinking included) before one whole sentence. Its own case, so an operator can see it and raise the cap or lower the effort.
@@ -205,7 +222,12 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
     } else if (spokenCut) {
       input.ctx.log.info({ conversationId: input.conversationId, spokenCut }, 'cal voice reply cut short for speech');
     }
-    return { outcome: 'answered', replyId: reply.id, ...(spokenCut ? { spokenCut } : {}) };
+    const shownText = result.content.find((part): part is Extract<CalContentPart, { type: 'text' }> => part.type === 'text')?.text ?? '';
+    const spokenEnd = spokenCut === 'characters' ? spokenEndOffset(shownText, readAloud) : undefined;
+    return { outcome: 'answered', replyId: reply.id, ...(spokenCut ? { spokenCut } : {}), ...(spokenEnd !== undefined ? { spokenEnd } : {}) };
+  } catch (err) {
+    if (savedReplyId && err instanceof VoiceProviderError) err.replyId = savedReplyId;
+    throw err;
   } finally {
     // A turn that failed or was called off stops its speech too; after a finished reply this does nothing.
     await speech?.cancel();
@@ -236,7 +258,7 @@ function streamedSpeech(input: VoiceTurnInput, bookId: string | null, verify: ()
   return new StreamedSpeech({
     tts: input.tts,
     voice,
-    signal: input.signal,
+    signal: speechSignal(input),
     verify,
     onStart: () => input.onSpeakingStart?.(spoken(voice)),
     onClipStart: (seq) => input.onClipStart?.(seq),
@@ -248,6 +270,11 @@ function streamedSpeech(input: VoiceTurnInput, bookId: string | null, verify: ()
     cutLine: CHARACTERS_HAND_OFF,
     onProviderFailure: (error) => logProviderFailure(input.ctx.log, error),
   });
+}
+
+/** What ends the speech: the turn being called off, or the listener having gone (which ends the speech and nothing else). */
+function speechSignal(input: Pick<VoiceTurnInput, 'signal' | 'listenerGone'>): AbortSignal {
+  return input.listenerGone ? AbortSignal.any([input.signal, input.listenerGone]) : input.signal;
 }
 
 /** What a synthesis cost, logged once per request to the provider; a cache hit (D223) was already counted when it was first spoken. */

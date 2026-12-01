@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CAL_HANDS_FREE_MAX_MS, CAL_HANDS_FREE_MAX_TURNS } from '@bookclub/shared';
-import { pickVoiceMimeType, stopCaptureOnCarPlay, stopCaptureWhenHidden, supportsVoiceRecording } from '../lib/media-capture';
+import { microphoneErrorMessage, pickVoiceMimeType, stopCaptureOnCarPlay, supportsVoiceRecording } from '../lib/media-capture';
 import { isIos } from '../lib/ios';
 import { isNativeApp, listeningCaptureAllowed, useListeningCaptureAllowed } from '../player/native-bridge';
 import { usePauseAudiobookWhile } from '../player/pauseWhile';
 import { oneMomentBlob } from './oneMoment';
+import type { watchSpeakOver as WatchSpeakOver } from './speak-over';
+import type { watchSpeechEnd as WatchSpeechEnd } from './speech-end';
 
 // The server's WebSocket payload limit applies to each message, even within one voice turn.
 const CAL_VOICE_FRAME_BYTES = 64 * 1024;
@@ -28,6 +30,27 @@ const CAL_PUSH_TO_TALK_IDLE_MS = 30_000;
 /** A kept socket whose turn has not ended this long after the window closed the microphone is given up: the server has hung (D362). */
 const CAL_PUSH_TO_TALK_STUCK_MS = 300_000;
 const HANDS_FREE_LIMIT = 'Hands-free listening ended. Tap Talk hands-free to start again.';
+/** How long a new voice socket may take to open before the page says so and lets the microphone go (U2 F1, D363). Not counted while a microphone prompt is open and the socket is. */
+const CAL_CONNECT_TIMEOUT_MS = 8_000;
+/** What the browser's refusal of the microphone is told as (F3): where to change it, and the way round it. */
+const MICROPHONE_BLOCKED = "Cal can't hear you because microphone access is blocked. Allow the microphone for this site in your browser settings, or type your question.";
+/** How long after the question is understood, with no reply begun, the panel says Cal is still thinking (F10): a sign, not a sound. */
+const STILL_THINKING_MS = 6_000;
+/** How long the line that says where a saved answer is waits for the chat to bring that answer in (F4). */
+const SAVED_REFRESH_WAIT_MS = 3_000;
+const LEFT_THE_APP = 'Cal stopped listening because you left the app.';
+const CONNECTION_DROPPED = 'Cal’s connection dropped. Try again.';
+const CHAT_GONE = 'This chat is gone. Start a new chat.';
+const VOICE_NOT_SET_UP = 'Voice isn’t set up on this server right now. Type your question.';
+const CONNECT_FAILED = 'Could not reach Cal. Check your connection and try again.';
+/** The sentence for a microphone request or recorder that threw: a refusal says how to allow it, a missing or busy one says so, anything else keeps `fallback`. */
+function microphoneFailure(error: unknown, fallback: string): string {
+  const name = typeof error === 'object' && error !== null ? (error as { name?: unknown }).name : undefined;
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') return MICROPHONE_BLOCKED;
+  return microphoneErrorMessage(error, fallback);
+}
+/** `WebSocket.CONNECTING`: the constant itself is not on every stand-in. */
+const SOCKET_CONNECTING = 0;
 
 /**
  * Whose voice Cal's reply is spoken in (D223), as the server's `speakingStart` says: his own, or
@@ -91,7 +114,11 @@ const freshClips = (): ClipReply => ({ active: false, open: null, ready: new Map
 export interface CalVoiceOptions {
   /** Save any pending book progress before the server uses it to fence the answer. */
   readonly beforeTurn?: () => Promise<void>;
-  readonly onTurnDone?: (conversationId: string, replyId?: string) => void;
+  /**
+   * `info.spokenEnd`: the offset in the reply's text where the voice stopped, when the reply was cut for speech (D357). A promise
+   * says when the chat has the saved answer; after a speech failure the line that points to it waits for that (F4).
+   */
+  readonly onTurnDone?: (conversationId: string, replyId?: string, info?: { readonly spokenEnd: number }) => unknown;
 
   /**
    * The rate a reply in this voice plays at: a narrator's voice at the listener's own speed for
@@ -118,6 +145,12 @@ export interface CalVoiceState {
    * to one thread, so the panel keeps the thread fixed until it is over.
    */
   readonly busy: boolean;
+  /** A turn was asked for and nothing is recorded yet: the microphone or the connection is still being set up (F1). */
+  readonly connecting: boolean;
+  /** The question is in and the reply has not begun (D355): Cal is thinking (F6). */
+  readonly waiting: boolean;
+  /** The reply has taken more than a few seconds to begin: shown until its first audio or text, with no further sound (F10). */
+  readonly stillThinking: boolean;
   /** Start a turn; `inConversation` names the thread when it was only just created (D183), before a re-render has passed it in. */
   start(inConversation?: string, mode?: CalVoiceMode): Promise<void>;
   stop(): void;
@@ -133,6 +166,10 @@ export interface CalVoiceState {
 export function useCalVoice(clubId: string, conversationId: string | null, onSpeakingChange?: (speaking: boolean) => void, options: CalVoiceOptions = {}): CalVoiceState {
   const [recording, setRecording] = useState(false);
   const [busy, setBusy] = useState(false);
+  /** A turn was asked for and nothing is being recorded yet: the microphone is being asked for, or the socket is being opened (F1). */
+  const [connecting, setConnecting] = useState(false);
+  /** The reply has taken longer than STILL_THINKING_MS to begin: it stays on until the first audio or text, the end of the turn, or an error (F10). */
+  const [stillThinking, setStillThinking] = useState(false);
   const [handsFree, setHandsFree] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [replying, setReplying] = useState(false);
@@ -165,7 +202,14 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   /** Push-to-talk: lets go of the microphone and the socket kept for the next press (D362). */
   const idleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const stuckTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** A new socket that has not opened yet: when it does not within CAL_CONNECT_TIMEOUT_MS the turn is given up (F1). */
+  const connectTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const thinkingTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const keptSocket = useRef<KeptSocket | null>(null);
+  /** The server has the words of a question in this session (U2 F14): from then on Cal's answer is why the audiobook is paused. */
+  const questionAsked = useRef(false);
+  /** The recording is over and its turn has not ended (the question is on its way, or Cal is answering): a hidden page lets that finish (F13). */
+  const turnInFlight = useRef(false);
   /** The wait cue (D355): armed when the question ends, played if no reply has begun by then, cut when it does. */
   const cueRef = useRef<WaitCue | null>(null);
   /** A cue being faded out while the reply's first clip plays. */
@@ -232,6 +276,17 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     idleTimer.current = undefined;
     clearTimeout(stuckTimer.current);
     stuckTimer.current = undefined;
+    clearTimeout(connectTimer.current);
+    connectTimer.current = undefined;
+    clearTimeout(thinkingTimer.current);
+    thinkingTimer.current = undefined;
+  }, []);
+
+  /** The wait for the reply is over, or gone: no count towards "still thinking" runs, and none is showing. */
+  const endThinking = useCallback(() => {
+    clearTimeout(thinkingTimer.current);
+    thinkingTimer.current = undefined;
+    setStillThinking(false);
   }, []);
 
   const disposeReply = useCallback(() => {
@@ -321,8 +376,11 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
 
   const endSession = useCallback((keep?: { readonly stream: boolean; readonly socket: boolean }) => {
     disposeSession(keep);
+    turnInFlight.current = false;
     setRecording(false);
     setBusy(false);
+    setConnecting(false);
+    setStillThinking(false);
     setHandsFree(false);
     setSpeakingBoth(false);
     setReplying(false);
@@ -369,7 +427,28 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   // D243: a car connection can interrupt permission, recording or a reply already in flight.
   useEffect(() => stopCaptureOnCarPlay(resetSession), [resetSession]);
 
-  useEffect(() => stopCaptureWhenHidden(resetSession), [resetSession]);
+  // A hidden page stops what listens, not what Cal is saying (F13): once the question is on its way, only the microphone is let go and the
+  // reply arrives and plays in the background (a hands-free conversation then ends after it, rather than listen from a page nobody
+  // sees). Before that, and on pagehide (the page going away), everything goes, as before.
+  useEffect(() => {
+    const hidden = () => {
+      if (!document.hidden) return;
+      const clips = clipsRef.current;
+      const replyPlaying = replyUrlRef.current !== null || (clips.active && !clips.finished);
+      if (!turnInFlight.current && !replyPlaying) {
+        resetSession();
+        return;
+      }
+      stopListeningOver();
+      releaseMic();
+    };
+    document.addEventListener('visibilitychange', hidden);
+    window.addEventListener('pagehide', resetSession);
+    return () => {
+      document.removeEventListener('visibilitychange', hidden);
+      window.removeEventListener('pagehide', resetSession);
+    };
+  }, [resetSession, releaseMic, stopListeningOver]);
 
   const playQueued = useCallback((onFinished: (played: boolean) => void) => {
     if (audioQueue.current.length === 0) return;
@@ -463,11 +542,12 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     disposeReply();
     setReplying(false);
     setWaiting(false);
+    endThinking();
     setSpeakingBoth(false);
     setBusy(modeRef.current === 'hands-free');
     const ws = wsRef.current;
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'bargeIn' }));
-  }, [setSpeakingBoth, disposeReply, stopListeningOver]);
+  }, [setSpeakingBoth, disposeReply, stopListeningOver, endThinking]);
 
   const start = useCallback(async (inConversation?: string, mode: CalVoiceMode = 'push-to-talk') => {
     if (!listeningCaptureAllowed() || document.hidden) return;
@@ -495,10 +575,16 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     replyVoiceRef.current = null;
     replyMimeType.current = 'audio/mpeg';
     setBusy(true);
+    setConnecting(true);
+    questionAsked.current = false;
+    turnInFlight.current = false;
 
-    const current = () => !disposed.current && generation.current === turnGeneration && listeningCaptureAllowed() && !document.hidden;
+    /** This turn is still the session's and may carry on: not left, not replaced, not over for a CarPlay connection. */
+    const alive = () => !disposed.current && generation.current === turnGeneration && listeningCaptureAllowed();
+    /** And the page can be heard from: capture never starts, or goes on, in a hidden page (D243). Playing a reply and hearing the server do not need it (F13). */
+    const current = () => alive() && !document.hidden;
     const fail = (message: string) => {
-      if (!current()) return;
+      if (!alive()) return;
       resetSession();
       setError(message);
     };
@@ -530,7 +616,6 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     };
 
     try {
-      const watchSpeechEnd = continuous ? (await import('./speech-end')).watchSpeechEnd : undefined;
       // Keeping the microphone open through the reply, and listening over it, is off where it is not known to be safe (D361): an
       // open input can change an iPhone's audio session (volume, route, Bluetooth headphones) and the shell's native audio.
       // There the microphone is let go of after the question and asked for again after the reply, and speaking over Cal does nothing.
@@ -538,27 +623,21 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
       const holdMicrophone = continuous && mayKeepMicrophone;
       // Push-to-talk keeps it between presses under the same rule (D362), for the idle window.
       const keepBetweenPresses = !continuous && mayKeepMicrophone;
-      const watchSpeakOver = holdMicrophone ? await import('./speak-over').then((module) => module.watchSpeakOver, () => undefined) : undefined;
-      const stream = await openMicrophone();
-      if (!stream || !current()) return;
-      // The socket was open when the press began; the wait for the microphone (a permission prompt, a re-request) is long enough for
-      // it to close, and its old handlers, ignored since this press began, would never say so: check again here, and open a new one.
-      const kept = reuseSocket !== null && reuseSocket.readyState === WebSocket.OPEN ? reuseSocket : null;
-      if (reuseSocket && !kept) {
-        reuseSocket.onopen = reuseSocket.onmessage = reuseSocket.onerror = reuseSocket.onclose = null;
-        reuseSocket.close();
-        if (wsRef.current === reuseSocket) wsRef.current = null;
-        if (keptSocket.current?.ws === reuseSocket) keptSocket.current = null;
-      }
+      let watchSpeechEnd: typeof WatchSpeechEnd | undefined;
+      let firstListenIdleMs: number | undefined;
       const params = new URLSearchParams({ clubId, conversationId: threadId });
-      const ws = kept ?? new WebSocket(`${location.origin.replace(/^http/, 'ws')}/ws/cal/voice?${params}`);
-      wsRef.current = ws;
-      if (keepBetweenPresses) keptSocket.current = { ws, clubId, threadId, ready: false };
-      ws.binaryType = 'arraybuffer';
+      let ws: WebSocket;
       let turnDone = false;
       let replyFailed = false;
       let serverLimited = false;
       let reopening = false;
+      /** Said while the socket is still opening (F1): the recording starts with the microphone, and goes out in order once it is open. */
+      const outbox: (string | Blob)[] = [];
+      const post = (data: string | Blob) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(data);
+        else if (ws.readyState === SOCKET_CONNECTING) outbox.push(data);
+      };
+      const socketAlive = () => ws.readyState === WebSocket.OPEN || ws.readyState === SOCKET_CONNECTING;
 
       /**
        * D355: the server has the words and the first of Cal's is not ready. WAIT_CUE_MS after that, with nothing begun, a short
@@ -571,7 +650,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
         const cue: WaitCue = { timer: undefined, el: null, url: null };
         cueRef.current = cue;
         cue.timer = setTimeout(() => {
-          if (cueRef.current !== cue || !current() || interrupting.current || ws.readyState !== WebSocket.OPEN || (clipsRef.current.active && !clipsRef.current.finished)) return;
+          if (cueRef.current !== cue || !alive() || interrupting.current || ws.readyState !== WebSocket.OPEN || (clipsRef.current.active && !clipsRef.current.finished)) return;
           const el = new Audio();
           cue.el = el;
           cue.url = URL.createObjectURL(oneMomentBlob());
@@ -608,7 +687,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
         }
       };
       /** `afterInterruption`: the listener's voice began this recording over Cal's reply, and it is not a question the member asked for. */
-      const record = (input: MediaStream, roomLevel?: number, afterInterruption = false) => {
+      const record = (input: MediaStream, roomLevel?: number, afterInterruption = false, firstListen = false) => {
         if (!current() || !withinTime()) {
           if (generation.current === turnGeneration && !listeningCaptureAllowed()) resetSession();
           return;
@@ -623,15 +702,17 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           const startMessage = JSON.stringify({ type: 'start', mimeType: type, handsFree: continuous, streamSpeech: true });
           const audio: Blob[] = [];
           let finished = false;
-          const live = () => current() && ws.readyState === WebSocket.OPEN;
+          // Capture goes on only in a visible page, but a question already spoken is sent even if the page was hidden as it ended (F13).
+          const live = () => current() && socketAlive();
+          const liveToSend = () => alive() && socketAlive();
           const sendAudio = (clip: Blob) => {
             for (let offset = 0; offset < clip.size; offset += CAL_VOICE_FRAME_BYTES) {
-              ws.send(clip.slice(offset, offset + CAL_VOICE_FRAME_BYTES));
+              post(clip.slice(offset, offset + CAL_VOICE_FRAME_BYTES));
             }
           };
-          if (!continuous) ws.send(startMessage);
+          if (!continuous) post(startMessage);
           recorder.ondataavailable = ({ data }) => {
-            if (!data.size || !live()) return;
+            if (!data.size || !liveToSend()) return;
             if (continuous) audio.push(data);
             else sendAudio(data);
           };
@@ -644,7 +725,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
               holdIdle();
             } else releaseMic();
             setRecording(false);
-            if (!live()) {
+            if (!liveToSend()) {
               releaseMic();
               return;
             }
@@ -654,13 +735,13 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
             }
             void (async () => {
               await optionsRef.current.beforeTurn?.();
-              if (!live() || !withinTime()) return;
+              if (!liveToSend() || !withinTime()) return;
               if (continuous) {
                 turns += 1;
-                ws.send(startMessage);
+                post(startMessage);
                 for (const chunk of audio) sendAudio(chunk);
               }
-              ws.send(JSON.stringify({ type: 'end' }));
+              post(JSON.stringify({ type: 'end' }));
               // The question has gone: from here the listener's voice over the wait and the reply stops them (D361).
               if (continuous && watchSpeakOver) listenOver(input, watchSpeakOver);
             })().catch(() => fail('Could not save your place before asking Cal. Try again.'));
@@ -672,13 +753,16 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
             stopMeter.current?.();
             stopMeter.current = null;
             // The question is over and the reply has not begun: the hold goes on without a gap (D355).
+            turnInFlight.current = true;
             setWaiting(true);
             setRecording(false);
             recorder.stop();
           };
           finishRecording.current = finish;
           recorder.start(continuous ? undefined : 250);
+          turnInFlight.current = false;
           setRecording(true);
+          setConnecting(false);
           if (watchSpeechEnd) stopMeter.current = watchSpeechEnd(input, (heard) => {
             if (heard) finish();
             else if (afterInterruption && live()) {
@@ -687,20 +771,25 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
               releaseRecorder();
               record(input);
             } else fail('Cal did not hear a question.');
-          }, roomLevel);
-        } catch {
-          fail('Could not start the microphone.');
+          }, roomLevel, firstListen ? firstListenIdleMs : undefined);
+        } catch (err) {
+          fail(microphoneFailure(err, 'Could not start the microphone.'));
         }
       };
       const reopen = () => {
         const clips = clipsRef.current;
-        const settled = turnDone && replyUrlRef.current === null && !(clips.active && !clips.finished) && current() && ws.readyState === WebSocket.OPEN;
+        const settled = turnDone && replyUrlRef.current === null && !(clips.active && !clips.finished) && alive() && ws.readyState === WebSocket.OPEN;
         if (!continuous) {
           // D362: the turn and its reply are over; the session waits for the next press, then lets go.
           if (settled && keepBetweenPresses) holdIdle();
           return;
         }
         if (!settled || reopening) return;
+        // The reply finished in a page nobody sees: the conversation does not go on listening from it (F13).
+        if (document.hidden) {
+          fail(LEFT_THE_APP);
+          return;
+        }
         if (serverLimited || turns >= CAL_HANDS_FREE_MAX_TURNS) {
           fail(HANDS_FREE_LIMIT);
           return;
@@ -719,7 +808,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           if (!current() || ws.readyState !== WebSocket.OPEN) return;
           void openMicrophone().then((input) => {
             if (input) record(input);
-          }).catch(() => fail('Could not reopen the microphone.')).finally(() => { reopening = false; });
+          }).catch((err: unknown) => fail(microphoneFailure(err, 'Could not reopen the microphone.'))).finally(() => { reopening = false; });
         }, REPLY_SETTLE_MS);
       };
 
@@ -728,121 +817,200 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
         reopen();
       };
 
-      ws.onopen = () => record(stream);
-      ws.onmessage = (event) => {
-        if (!current()) return;
-        if (typeof event.data !== 'string') {
-          if (interrupting.current) return;
-          const bytes = new Uint8Array(event.data as ArrayBuffer);
-          // Between clipStart and clipEnd the audio is that clip's; otherwise it is the one file of an older server's reply.
-          const open = clipsRef.current.open;
-          if (open) open.chunks.push(bytes);
-          else audioQueue.current.push(bytes);
-          return;
-        }
-        const msg = JSON.parse(event.data) as { type: string; seq?: number; text?: string; message?: string; voice?: ReplyVoice; mimeType?: string; outcome?: string; replyId?: string; limitReached?: boolean };
-        if (msg.type === 'transcript') {
-          setTranscript(msg.text ?? null);
-          if (!(msg.text ?? '').trim()) {
-            setWaiting(false);
-            if (!continuous) setBusy(false);
-          } else if (!interrupting.current) {
-            // The model's wait begins here, and so does the cue's count (D355).
-            armCue();
-          }
-        } else if (msg.type === 'speakingStart' && !interrupting.current) {
-          // The reply is on its way: no cue starts now, and one already playing goes on until the first clip is whole and plays (D355).
-          if (!cueRef.current?.el) cancelCue();
-          const voice: ReplyVoice = msg.voice?.kind === 'narrator' ? msg.voice : { kind: 'cal' };
-          clipsRef.current = freshClips();
-          replyVoiceRef.current = voice;
-          replyMimeType.current = msg.mimeType ?? 'audio/mpeg';
-          setReplyVoice(voice);
-          setWaiting(false);
-          setSpeakingBoth(true);
-        } else if (msg.type === 'clipStart' && !interrupting.current && typeof msg.seq === 'number') {
-          if (!cueRef.current?.el) cancelCue();
-          const reply = clipsRef.current;
-          reply.active = true;
-          reply.onFinished = onReplyFinished;
-          reply.open = { seq: msg.seq, chunks: [] };
-        } else if (msg.type === 'clipEnd' && !interrupting.current) {
-          const reply = clipsRef.current;
-          const open = reply.open;
-          if (!open || open.seq !== msg.seq) return;
-          reply.open = null;
-          if (reply.finished) return;
-          reply.ready.set(open.seq, new Blob(open.chunks as BlobPart[], { type: replyMimeType.current }));
-          pumpClips(reply);
-        } else if (msg.type === 'speakingEnd') {
-          setSpeakingBoth(false);
-          if (interrupting.current) return;
-          const reply = clipsRef.current;
-          if (reply.active) {
-            reply.ended = true;
-            pumpClips(reply);
-          } else {
-            playQueued(onReplyFinished);
-          }
-        } else if (msg.type === 'turnDone') {
-          cancelCue();
-          setWaiting(false);
-          if (msg.outcome === 'answered' && (continuous || !interrupting.current)) {
-            if (typeof msg.replyId === 'string' && msg.replyId) optionsRef.current.onTurnDone?.(threadId, msg.replyId);
-            else if (continuous) optionsRef.current.onTurnDone?.(threadId);
-          }
-          // A reply can finish in flight just before the server acknowledges an interruption.
-          if (interrupting.current && msg.outcome !== 'aborted') return;
-          interrupting.current = false;
-          if (msg.outcome === 'stopped') {
-            resetSession();
-            setTranscript(null);
+      /** The socket's handlers. They go on a new socket at once, so that what it says while the microphone is still being asked for is not lost; a kept one gets them after the microphone (below). */
+      const attach = (socket: WebSocket) => {
+        socket.onopen = () => {
+          clearTimeout(connectTimer.current);
+          connectTimer.current = undefined;
+          // A question already spoken is sent from a page that was hidden meanwhile (F13); only the capture needs a page that is seen.
+          if (!alive()) return;
+          for (const data of outbox.splice(0)) ws.send(data);
+        };
+        socket.onmessage = (event) => {
+          if (!alive()) return;
+          if (typeof event.data !== 'string') {
+            if (interrupting.current) return;
+            const bytes = new Uint8Array(event.data as ArrayBuffer);
+            // Between clipStart and clipEnd the audio is that clip's; otherwise it is the one file of an older server's reply.
+            const open = clipsRef.current.open;
+            if (open) open.chunks.push(bytes);
+            else audioQueue.current.push(bytes);
             return;
           }
-          if (!continuous) setBusy(false);
-          if (keptSocket.current?.ws === ws) keptSocket.current.ready = true;
-          turnDone = true;
-          serverLimited = msg.limitReached === true;
-          reopen();
-        } else if (msg.type === 'error') {
-          fail(msg.message ?? 'Cal had trouble with that.');
-        }
+          const msg = JSON.parse(event.data) as { type: string; seq?: number; text?: string; message?: string; voice?: ReplyVoice; mimeType?: string; outcome?: string; replyId?: string; limitReached?: boolean; spokenCut?: string; spokenEnd?: number };
+          if (msg.type === 'transcript') {
+            setTranscript(msg.text ?? null);
+            if (!(msg.text ?? '').trim()) {
+              setWaiting(false);
+              endThinking();
+              if (!continuous) setBusy(false);
+            } else if (!interrupting.current) {
+              questionAsked.current = true;
+              // The model's wait begins here, and so does the cue's count (D355), and the count to "still thinking" (F10).
+              armCue();
+              endThinking();
+              thinkingTimer.current = setTimeout(() => setStillThinking(true), STILL_THINKING_MS);
+            }
+          } else if (msg.type === 'speakingStart' && !interrupting.current) {
+            // The reply is on its way: no cue starts now, and one already playing goes on until the first clip is whole and plays (D355).
+            endThinking();
+            if (!cueRef.current?.el) cancelCue();
+            const voice: ReplyVoice = msg.voice?.kind === 'narrator' ? msg.voice : { kind: 'cal' };
+            clipsRef.current = freshClips();
+            replyVoiceRef.current = voice;
+            replyMimeType.current = msg.mimeType ?? 'audio/mpeg';
+            setReplyVoice(voice);
+            setWaiting(false);
+            setSpeakingBoth(true);
+          } else if (msg.type === 'clipStart' && !interrupting.current && typeof msg.seq === 'number') {
+            if (!cueRef.current?.el) cancelCue();
+            const reply = clipsRef.current;
+            reply.active = true;
+            reply.onFinished = onReplyFinished;
+            reply.open = { seq: msg.seq, chunks: [] };
+          } else if (msg.type === 'clipEnd' && !interrupting.current) {
+            const reply = clipsRef.current;
+            const open = reply.open;
+            if (!open || open.seq !== msg.seq) return;
+            reply.open = null;
+            if (reply.finished) return;
+            reply.ready.set(open.seq, new Blob(open.chunks as BlobPart[], { type: replyMimeType.current }));
+            pumpClips(reply);
+          } else if (msg.type === 'speakingEnd') {
+            setSpeakingBoth(false);
+            if (interrupting.current) return;
+            const reply = clipsRef.current;
+            if (reply.active) {
+              reply.ended = true;
+              pumpClips(reply);
+            } else {
+              playQueued(onReplyFinished);
+            }
+          } else if (msg.type === 'textDelta') {
+            // The first words of the answer, written: it is no longer a wait with nothing to show for it (F10).
+            endThinking();
+          } else if (msg.type === 'turnDone') {
+            cancelCue();
+            setWaiting(false);
+            endThinking();
+            turnInFlight.current = false;
+            if (msg.outcome === 'answered' && (continuous || !interrupting.current)) {
+              if (typeof msg.replyId === 'string' && msg.replyId) {
+                if (msg.spokenCut === 'characters' && typeof msg.spokenEnd === 'number') optionsRef.current.onTurnDone?.(threadId, msg.replyId, { spokenEnd: msg.spokenEnd });
+                else optionsRef.current.onTurnDone?.(threadId, msg.replyId);
+              } else if (continuous) optionsRef.current.onTurnDone?.(threadId);
+            }
+            // A reply can finish in flight just before the server acknowledges an interruption.
+            if (interrupting.current && msg.outcome !== 'aborted') return;
+            interrupting.current = false;
+            if (msg.outcome === 'stopped') {
+              resetSession();
+              setTranscript(null);
+              return;
+            }
+            if (!continuous) setBusy(false);
+            if (keptSocket.current?.ws === ws) keptSocket.current.ready = true;
+            turnDone = true;
+            serverLimited = msg.limitReached === true;
+            reopen();
+          } else if (msg.type === 'error') {
+            // An error after the answer was saved (speaking it failed) names it: the chat brings it in, and the line that says where it is
+            // waits for that (at most SAVED_REFRESH_WAIT_MS), so it never shows before the answer does (F4).
+            const message = msg.message ?? 'Cal had trouble with that.';
+            const refreshing = typeof msg.replyId === 'string' && msg.replyId ? optionsRef.current.onTurnDone?.(threadId, msg.replyId) : undefined;
+            if (typeof (refreshing as PromiseLike<unknown> | undefined)?.then === 'function') {
+              const shown = () => fail(message);
+              void Promise.race([refreshing as PromiseLike<unknown>, new Promise((resolve) => setTimeout(resolve, SAVED_REFRESH_WAIT_MS))]).then(shown, shown);
+            } else fail(message);
+          }
+        };
+        socket.onerror = () => fail('Lost the connection to Cal.');
+        socket.onclose = ({ code, reason }) => {
+          if (!alive()) return;
+          if (code === 4001 || code === 4003 || code === 4010) {
+            fail(code === 4010 ? HANDS_FREE_LIMIT : code === 4001 ? 'Sign in again to talk to Cal.' : 'Voice access ended. Check your club membership or Cal AI access.');
+            return;
+          }
+          // A permission result from a pending follow-up must not open a recorder on a closed socket.
+          generation.current += 1;
+          clearTimers();
+          cancelCue();
+          setWaiting(false);
+          wsRef.current = null;
+          keptSocket.current = null;
+          releaseMic();
+          audioQueue.current = [];
+          // The clips already whole play out; one still arriving is lost, and nothing more will come.
+          const reply = clipsRef.current;
+          if (reply.active) {
+            reply.open = null;
+            reply.ended = true;
+            pumpClips(reply);
+          }
+          setSpeakingBoth(false);
+          setBusy(false);
+          setRecording(false);
+          setHandsFree(false);
+          setConnecting(false);
+          setStillThinking(false);
+          // A turn still under way when the socket went has no answer to wait for, and a server that refused the conversation or
+          // the voice says so: the panel does not reset in silence (F2). A socket that had finished its turn closes quietly.
+          if (code === 4004) setError(/conversation/i.test(reason ?? '') ? CHAT_GONE : VOICE_NOT_SET_UP);
+          else if (!turnDone) setError(CONNECTION_DROPPED);
+          // The audio already queued for a completed answer can keep playing after a normal close.
+        };
       };
-      ws.onerror = () => fail('Lost the connection to Cal.');
-      ws.onclose = ({ code }) => {
-        if (!current()) return;
-        if (code === 4001 || code === 4003 || code === 4010) {
-          fail(code === 4010 ? HANDS_FREE_LIMIT : code === 4001 ? 'Sign in again to talk to Cal.' : 'Voice access ended. Check your club membership or Cal AI access.');
-          return;
-        }
-        // A permission result from a pending follow-up must not open a recorder on a closed socket.
-        generation.current += 1;
-        clearTimers();
-        cancelCue();
-        setWaiting(false);
-        wsRef.current = null;
-        keptSocket.current = null;
-        releaseMic();
-        audioQueue.current = [];
-        // The clips already whole play out; one still arriving is lost, and nothing more will come.
-        const reply = clipsRef.current;
-        if (reply.active) {
-          reply.open = null;
-          reply.ended = true;
-          pumpClips(reply);
-        }
-        setSpeakingBoth(false);
-        setBusy(false);
-        setRecording(false);
-        setHandsFree(false);
-        // The audio already queued for a completed answer can keep playing after a normal close.
+
+      const openSocket = () => {
+        const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/ws/cal/voice?${params}`);
+        // From here the socket has CAL_CONNECT_TIMEOUT_MS to open, whatever the microphone is doing (F1).
+        connectTimer.current = setTimeout(() => {
+          connectTimer.current = undefined;
+          // `onopen` clears this; the state is read too, so that an open socket is never given up on.
+          if (socket.readyState !== WebSocket.OPEN) fail(CONNECT_FAILED);
+        }, CAL_CONNECT_TIMEOUT_MS);
+        socket.binaryType = 'arraybuffer';
+        return socket;
       };
-      // A kept socket is open already: the press begins at once, with nothing to wait for (D362).
-      if (kept) record(stream);
-    } catch {
-      fail('Could not use the microphone.');
+      // A new socket is opened first and the microphone asked for beside it, so that neither waits for the other (F1); a push-to-talk
+      // press that has an open one already (D362) uses it.
+      if (reuseSocket) ws = reuseSocket;
+      else {
+        ws = openSocket();
+        wsRef.current = ws;
+        if (keepBetweenPresses) keptSocket.current = { ws, clubId, threadId, ready: false };
+        attach(ws);
+      }
+
+      if (continuous) {
+        const speechEnd = await import('./speech-end');
+        watchSpeechEnd = speechEnd.watchSpeechEnd;
+        firstListenIdleMs = speechEnd.FIRST_LISTEN_IDLE_MS;
+      }
+      const watchSpeakOver: typeof WatchSpeakOver | undefined = holdMicrophone ? await import('./speak-over').then((module) => module.watchSpeakOver, () => undefined) : undefined;
+      const stream = await openMicrophone();
+      if (!stream || !current()) return;
+      if (reuseSocket) {
+        // The socket was open when the press began; the wait for the microphone (a permission prompt, a re-request) is long enough for
+        // it to close, and its old handlers, ignored since this press began, would never say so: check again here, and open a new one.
+        if (reuseSocket.readyState !== WebSocket.OPEN) {
+          reuseSocket.onopen = reuseSocket.onmessage = reuseSocket.onerror = reuseSocket.onclose = null;
+          reuseSocket.close();
+          if (keptSocket.current?.ws === reuseSocket) keptSocket.current = null;
+          ws = openSocket();
+          wsRef.current = ws;
+          if (keepBetweenPresses) keptSocket.current = { ws, clubId, threadId, ready: false };
+        } else {
+          wsRef.current = ws;
+          if (keepBetweenPresses) keptSocket.current = { ws, clubId, threadId, ready: false };
+        }
+        attach(ws);
+      }
+      record(stream, undefined, false, continuous);
+    } catch (err) {
+      fail(microphoneFailure(err, 'Could not use the microphone.'));
     }
-  }, [clubId, conversationId, setSpeakingBoth, playQueued, pumpClips, resetSession, endSession, holdIdle, releaseMic, releaseRecorder, stopListeningOver, bargeIn, clearTimers, cancelCue]);
+  }, [clubId, conversationId, setSpeakingBoth, playQueued, pumpClips, resetSession, endSession, holdIdle, releaseMic, releaseRecorder, stopListeningOver, bargeIn, clearTimers, cancelCue, endThinking]);
 
   const stop = useCallback(() => {
     if (!listeningCaptureAllowed()) {
@@ -858,11 +1026,14 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   // The audiobook is held (D169, D355), by this hook: from the moment the listener starts to speak until Cal's reply is over, one
   // hold with no gap between the question, the wait (and the cue in it), the reply, and the end of the turn. A listening party
   // rejoins the shared clock whenever its last hold lets go, so a gap anywhere would let the book play and pause again.
-  const held = handsFree || recording || waiting || speaking || replying;
-  usePauseAudiobookWhile(held, { resumeAlone: false });
+  // Not while the microphone and the connection are still being set up (F14): a turn that never starts (the microphone refused, the
+  // socket never opened) has not interrupted the book. And when the hold ends with no question asked, nothing was answered and the
+  // book comes back; after a question Cal's answer is why it is paused, and a solo player stays paused (D169).
+  const held = (handsFree && !connecting) || recording || waiting || speaking || replying;
+  usePauseAudiobookWhile(held, { resumeAlone: () => !questionAsked.current });
 
   const captureAllowed = useListeningCaptureAllowed();
   const supported = captureAllowed && supportsVoiceRecording();
   const handsFreeSupported = supported && typeof AudioContext === 'function';
-  return { supported, handsFreeSupported, handsFree, recording, speaking, replying, transcript, replyVoice, error, busy, start, stop, cancel: resetSession, bargeIn };
+  return { supported, handsFreeSupported, handsFree, recording, speaking, replying, transcript, replyVoice, error, busy, connecting, waiting, stillThinking, start, stop, cancel: resetSession, bargeIn };
 }

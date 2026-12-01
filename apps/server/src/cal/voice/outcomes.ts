@@ -245,8 +245,9 @@ export interface VoiceTurnRecorder {
  * the connection closing, the member losing access) is `interrupted` whatever it was doing, even one that returned an answer,
  * because the listener did not hear it out.
  */
-export function voiceTurnRecorder(ctx: Pick<AppContext, 'db' | 'log'>, turn: { readonly stt: SttProvider; readonly tts: TtsProvider; readonly signal: AbortSignal }): VoiceTurnRecorder {
-  const recorder = voiceRecorder(ctx, { surface: 'turn', sttProvider: turn.stt.name, ttsProvider: turn.tts.name, endedBy: () => (turn.signal.aborted ? 'left' : undefined) });
+export function voiceTurnRecorder(ctx: Pick<AppContext, 'db' | 'log'>, turn: { readonly stt: SttProvider; readonly tts: TtsProvider; readonly signal: AbortSignal; readonly listenerGone?: AbortSignal }): VoiceTurnRecorder {
+  // A listener who left (`listenerGone`) did not hear the turn out either, though the turn went on to save its answer (U2 F12): still `interrupted`.
+  const recorder = voiceRecorder(ctx, { surface: 'turn', sttProvider: turn.stt.name, ttsProvider: turn.tts.name, endedBy: () => (turn.signal.aborted || turn.listenerGone?.aborted ? 'left' : undefined) });
   return { stt: recorder.watchStt(turn.stt), tts: recorder.watchTts(turn.tts), settle: (settled) => recorder.settle(settled) };
 }
 

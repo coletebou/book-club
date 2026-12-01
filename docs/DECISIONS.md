@@ -2871,6 +2871,10 @@ starts a question (a push-to-talk press, or a hands-free session) until the repl
 already paused when Cal speaks. A solo player still stays paused afterwards; a listening party rejoins the
 shared clock when the last hold lets go.*
 
+*Update 2026-12-01 (D363): the book does come back by itself in one case, when the server never heard a question (a refused
+microphone, a socket that did not open, an idle timeout). A turn that never happened is not an interruption the listener chose to
+extend; an answered turn still leaves the book paused, as above.*
+
 ---
 
 ### Measured numbers (run on a development host, 2026-10-28)
@@ -8871,7 +8875,7 @@ hearing it stop.
    thinking and the configured effort kept: `maxOutputTokens` (CarPlay's 512) is a different thing, it drops
    thinking, and this model cannot run without it (D355). Without the field the model's own 16000 stays. It is
    per request, so a turn of six tool rounds can write at most six times as much: 12288 tokens at low, against 96000.
-2. `CAL_VOICE_MAX_SPOKEN_CHARS` (default 2000, from 400 to 20000) is the most characters of one reply that are
+2. `CAL_VOICE_MAX_SPOKEN_CHARS` (default 600 since 2026-12-01, first 2000; from 400 to 20000) is the most characters of one reply that are
    read aloud. On the streamed path (D354) `StreamedSpeech` counts the pieces it is given (joined with a
    space); the first piece that would pass the cap, and every piece after it, is dropped. On the whole-reply
    path the text is cut after the last whole sentence that fits (`capSpoken`; a first sentence longer than the
@@ -8933,6 +8937,19 @@ so a reply cut by the character cap is still paid for in full; stopping it early
 chat shows the whole reply.
 Tests: `spoken-cap.test.ts`, `speech-splitter.test.ts`, `cal-voice-stream.test.ts`, `anthropic.test.ts` and
 `mantle.test.ts` (the configuration).
+
+**Update 2026-12-01: the default is 600.** Driving the real Cal voice page (the U2 audit, finding F11) showed a 2000
+character reply is about two minutes of speech at a normal rate, with no Interrupt button in push-to-talk until F8 was
+fixed, and the campaign lead set the default to 600 characters (about 40 seconds), cut after a whole sentence as before.
+Against the eight replies measured above (237, 379, 569, 724, 820, 837, 1311, 1428 characters) 600 would have read the first
+three whole and cut the other five, so a recap or a long answer is now mostly read in the chat; the 2000 figure was chosen to
+cut none, and this one is chosen to be listened to, which is a product call, not a measurement. An operator who wants longer
+spoken replies sets `BOOKCLUB_CAL_VOICE_MAX_SPOKEN_CHARS` (400 to 20000). The cost ceiling of one turn falls with it, from about
+0.10 USD to about 0.03 USD at the price above. Where the voice stopped is now shown in the open chat: `turnDone` carries
+`spokenEnd`, the offset in the reply's text just after what was read, and the panel draws "The voice stopped here. The rest is
+in the text below." at that point in the reply it has open. The mark is kept in the page's memory by reply id, so the panel
+closed and opened again shows it; after a reload, or on another device, the reply is shown whole with no mark, because the stored
+reply has no field for it and this change adds no store.
 
 ## D358. The voice path asks a failed provider once more, then a named second one, and says what failed
 
@@ -9355,3 +9372,64 @@ the socket, starting hands-free, and the club or thread changing), and the iOS a
 car connecting is tested by reporting it to a page that had already started its session; in the shell
 itself the session is never kept. A push-to-talk session's socket now lives for the window after a reply, so a
 server that wants to bound idle sockets can count on 30 seconds, not on a press.
+
+## D363. Fixes from driving the Cal voice page: connecting, closing, refusals, one meaning per button, the audiobook, long replies, a leaving client, a hidden tab
+
+*Row U2 of the voice campaign. The audit drove the real page against fake providers (22 findings, F1 to F22); this is what was
+changed and the choices inside it. Where a finding was a product call, the campaign lead decided it on 2026-12-01.*
+
+**Decision.**
+
+1. **Connecting (F1, F16).** The voice socket is opened first and the microphone asked for beside it; the recorder starts when
+   the microphone is there and what it records waits in order until the socket opens (`outbox` in `useCalVoice`). A socket that
+   has not opened 8 seconds after it was made ends the turn ("Could not reach Cal. Check your connection and try again."), lets
+   the microphone go and closes it; the count is on the socket only, so a long permission prompt is not cut short. The hook says
+   `connecting` until the recording begins, the panel shows "Connecting…", and the talk button then cancels. Rejected: a longer wait
+   (nobody waits longer than that on a button), and recording only after the socket opened (the old order, which lost the first
+   seconds of speech on a slow socket).
+2. **Closes and refusals (F2, F3).** A close while a turn is under way says "Cal's connection dropped. Try again."; 4004 for a
+   conversation that is gone says to start a new chat; 4004 for a server without voice says to type; a socket that had finished
+   its turn closes quietly. A refused microphone (`NotAllowedError`, `PermissionDeniedError`, `SecurityError`) says how to allow it
+   in the browser or to type; a missing or busy device uses the wording the dictation button has (`microphoneErrorMessage`).
+3. **A speech failure after the answer was saved (F4).** The server puts the saved answer's `replyId` on that error
+   (`VoiceProviderError.replyId`, set where `runVoiceTurn` saves), and the client refreshes the open chat with it and shows the line when that refresh is done
+   (or after 3 seconds, whichever comes first), so the line never points to an answer that is not there yet. The error text is unchanged. Not done: letting clips already whole play out before the message (F5, left).
+4. **Words and one meaning (F6, F8, F10).** The status line says Connecting, Recording or Listening, Waiting for Cal, Still thinking
+   and Cal is speaking in both modes. While Cal is speaking or his reply plays the talk button says "Stop Cal" and only stops him; a
+   second press talks. After 6 seconds with no reply the line says "Still thinking…" until the first audio or text, the end of the
+   turn or an error; nothing more is played (the one cue of D355 stays the only sound of the wait).
+5. **The audiobook (F14).** The hold starts when the recording does, not while the microphone and connection are set up, and
+   `resumeAlone` may be a function the player asks when the last hold ends: Cal's hold says the book comes back unless the server
+   had the words of a question (`transcript` with text). So a refused microphone, a socket that never opened and an idle timeout no
+   longer leave a solo player paused for nothing, and an answered turn still leaves it paused (D169). After a spoken turn the panel
+   offers "Resume audiobook" while the book it was about is loaded and paused.
+6. **How much is read aloud (F11).** The default of `CAL_VOICE_MAX_SPOKEN_CHARS` is 600 (D357 has the figures); `turnDone` carries
+   `spokenEnd` and the chat marks "The voice stopped here. The rest is in the text below." in the reply it has open.
+7. **A client that leaves (F12).** The text chat already writes and saves its answer when its connection is lost (D183), within
+   `CAL_TEXT_TURN_DEADLINE_MS` and the server's shutdown, with no tie to the client. A voice turn now does the same: closing the socket
+   ends the speech (`listenerGone`: nothing more is synthesized or sent) but not the turn, which goes on to the same `insertMessage`.
+   The access checks (session, membership, consent) run for as long as it does, and a barge-in still calls it off. The turn is
+   still counted as `interrupted` (D360): the listener did not hear it. No new store or table. The turn is handed to the server's
+   agents (`ctx.agents.run`) as the text chat's answer is, so a stopping server stops it and waits for it to unwind before the database
+   closes; its deadline is `CAL_TEXT_TURN_DEADLINE_MS` counted from the start of the turn, not from the close, and a socket that
+   reports an error and then a close counts once. Consequence: the departed turn keeps the conversation's pending-reply lock (D183)
+   until it ends, so a member who closes the panel and at once asks again in that chat is told Cal is still answering there.
+8. **A hidden tab (F13).** Our own handler (`stopCaptureWhenHidden` on `visibilitychange`) reset the whole session, and the page also
+   ignored everything the server sent while hidden. A hidden page now lets go of the microphone and what listens; a question on its
+   way and a reply arriving or playing carry on in the background, and a hands-free conversation ends after that reply with "Cal
+   stopped listening because you left the app." instead of listening from a page nobody sees. Before the question is on its way, and
+   on `pagehide`, everything goes as before. A question already spoken is sent when a slow socket opens even though the page was
+   hidden meanwhile (opening the socket needs only the turn to be ours, not a visible page). What the browser itself does with a backgrounded tab or a locked phone is not ours and
+   was not tested (a headless browser only emulates `visibilitychange`).
+9. **The first listen (F15).** There was no cold start (the microphone is ready within 200 ms of the tap); the cause was the idle
+   window, 12 seconds, which the first listen of a conversation shares with every later one. The first listen of a hands-free
+   conversation now waits 30 seconds (`FIRST_LISTEN_IDLE_MS`); later ones keep 12.
+
+**Not changed.** F5 (a speech failure on a later sentence cuts the one being said), F9 (Cal's words are not readable while he speaks),
+F17's "You said" line, F18 to F22 (cosmetic; each needs more than one line).
+
+**Consequences.** Tests: `useCalVoice.friction.test.ts` (each of the above, with a socket that opens when the test says so),
+`CalPanel.test.tsx` (the status words, Stop Cal, Resume audiobook, the mark, the hint), `cal-css.test.ts`, `AudioProvider.test.tsx`
+(a hold that asks when it ends), and on the server `cal-voice-errors.test.ts` (the `replyId`), `spoken-cap.test.ts` and
+`cal-voice-stream.test.ts` (`spokenEnd`), `cal-voice-turns.test.ts` (a turn whose client left). Tests that assumed no socket exists
+before the microphone is granted, a hidden tab ending a playing reply, or a default of 2000 were changed for those intended changes.

@@ -281,10 +281,11 @@ const ConfigSchema = z.object({
    */
   CAL_VOICE_MAX_OUTPUT_TOKENS: z.preprocess(unsetIfEmpty, z.coerce.number().int().min(512).max(16000).optional()),
   /**
-   * The most characters of one spoken reply that are read aloud (D357): past it Cal says so and the rest stays in the chat. 2000 is
-   * 1.4 times the longest reply measured (1428), so it cuts none of those; it bounds the text-to-speech cost of one turn.
+   * The most characters of one spoken reply that are read aloud (D357): past it Cal says so and the rest stays in the chat. 600 is
+   * about a minute of speech: of the eight replies measured (237 to 1428 characters) it reads three whole and cuts five, and it
+   * bounds the text-to-speech cost of one turn to under a third of what 2000 would. See the D357 update for the figures.
    */
-  CAL_VOICE_MAX_SPOKEN_CHARS: z.preprocess(unsetIfEmpty, z.coerce.number().int().min(400).max(20000).default(2000)),
+  CAL_VOICE_MAX_SPOKEN_CHARS: z.preprocess(unsetIfEmpty, z.coerce.number().int().min(400).max(20000).default(600)),
   /** Claude model for Cal's chat and voice brain. docs/claude-api skill: a strong default. */
   CAL_MODEL: z.string().default('claude-opus-5-5'),
   /** Where embeddings come from. `fake` is deterministic and used by tests; needs no key. */

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useCalVoice } from './useCalVoice';
 
 /** The audiobook player's controller, as `usePauseAudiobookWhile` finds it: none outside a provider (most tests), a recording one for the hold tests. */
-const player = vi.hoisted(() => ({ controller: null as { hold: (options?: { resumeAlone?: boolean }) => () => void } | null }));
+const player = vi.hoisted(() => ({ controller: null as { hold: (options?: { resumeAlone?: boolean | (() => boolean) }) => () => void } | null }));
 vi.mock('../player/AudioProvider', () => ({ useAudioMaybe: () => player.controller }));
 
 class FakeSocket {
@@ -78,7 +78,7 @@ describe('Cal voice replies', () => {
     expect(revoke).toHaveBeenCalledWith('blob:unmount');
   });
 
-  it('releases a microphone permission result arriving after unmount without opening a socket', async () => {
+  it('releases a microphone permission result arriving after unmount and closes the socket opened beside it', async () => {
     vi.stubGlobal('WebSocket', FakeSocket);
     FakeSocket.last = null;
     const stopTrack = vi.fn();
@@ -90,7 +90,9 @@ describe('Cal voice replies', () => {
     unmount();
     await act(async () => { resolve({ getTracks: () => [{ stop: stopTrack }] } as unknown as MediaStream); await starting; });
     expect(stopTrack).toHaveBeenCalledOnce();
-    expect(FakeSocket.last).toBeNull();
+    // The socket is opened beside the microphone request (F1), so there is one to let go of, and nothing is left on it.
+    expect(FakeSocket.last!.close).toHaveBeenCalledOnce();
+    expect(FakeSocket.last!.onmessage).toBeNull();
   });
 
   it('keeps the microphone closed on CarPlay and cancels a spoken turn when the car connects', async () => {
@@ -150,10 +152,12 @@ describe('Cal voice replies', () => {
       await starting;
     });
     expect(stopTrack).toHaveBeenCalledOnce();
-    expect(FakeSocket.last).toBeNull();
+    // The socket is opened beside the microphone request (F1), so there is one to let go of, and nothing is left on it.
+    expect(FakeSocket.last!.close).toHaveBeenCalledOnce();
+    expect(FakeSocket.last!.onmessage).toBeNull();
   });
 
-  it.each(['spoken stop', 'server limit', 'hidden tab', 'car during reply', 'car during save', 'late answer after interruption'])('detects speech over the room floor and handles %s', async (ending) => {
+  it.each(['spoken stop', 'server limit', 'car during reply', 'car during save', 'late answer after interruption'])('detects speech over the room floor and handles %s', async (ending) => {
     vi.useFakeTimers();
     try {
       vi.stubGlobal('WebSocket', FakeSocket);
@@ -245,14 +249,10 @@ describe('Cal voice replies', () => {
         return;
       }
       expect(onTurnDone).toHaveBeenCalledWith('conversation');
-      if (ending === 'hidden tab' || ending === 'car during reply') {
+      // A hidden page no longer ends a reply that is playing (F13): useCalVoice.friction.test.ts has it.
+      if (ending === 'car during reply') {
         const player = FakeAudio.last!;
-        const hidden = ending === 'hidden tab' ? vi.spyOn(document, 'hidden', 'get').mockReturnValue(true) : null;
-        act(() => {
-          if (ending === 'car during reply') connectCar();
-          else document.dispatchEvent(new Event('visibilitychange'));
-        });
-        hidden?.mockRestore();
+        act(() => connectCar());
         await act(async () => { await vi.advanceTimersByTimeAsync(500); });
         expect(ws.close).toHaveBeenCalledOnce();
         expect(player.pause).toHaveBeenCalledOnce();
@@ -306,7 +306,7 @@ describe('Cal voice replies', () => {
       const stop = vi.fn();
       await act(async () => { grant({ getTracks: () => [{ stop }] } as unknown as MediaStream); await starting; });
       expect(stop).toHaveBeenCalledOnce();
-      expect(FakeSocket.last).toBeNull();
+      expect(FakeSocket.last!.close).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
     }
@@ -461,6 +461,13 @@ describe('Cal voice replies', () => {
     vi.stubGlobal('Audio', FakeAudio);
     vi.stubGlobal('MediaRecorder', Object.assign(class { state = 'recording'; start = vi.fn(); stop = vi.fn(); }, { isTypeSupported: () => true }));
     Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }) }, configurable: true });
+    // The recording now starts with the microphone, not with the socket's opening (F1), so a hands-free turn has a meter to watch: a quiet room.
+    vi.stubGlobal('AudioContext', class {
+      createMediaStreamSource = () => ({ connect() {} });
+      createAnalyser = () => ({ fftSize: 0, getFloatTimeDomainData: (samples: Float32Array) => samples.fill(0) });
+      resume = vi.fn().mockResolvedValue(undefined);
+      close = vi.fn().mockResolvedValue(undefined);
+    });
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:busy');
     vi.spyOn(URL, 'revokeObjectURL').mockReturnValue(undefined);
   }
@@ -581,6 +588,13 @@ describe('Cal voice replies played clip by clip (D354)', () => {
     vi.stubGlobal('Audio', FakeAudio);
     vi.stubGlobal('MediaRecorder', Object.assign(class { state = 'recording'; start = vi.fn(); stop = vi.fn(); }, { isTypeSupported: () => true }));
     Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }) }, configurable: true });
+    // The recording now starts with the microphone, not with the socket's opening (F1), so a hands-free turn has a meter to watch: a quiet room.
+    vi.stubGlobal('AudioContext', class {
+      createMediaStreamSource = () => ({ connect() {} });
+      createAnalyser = () => ({ fftSize: 0, getFloatTimeDomainData: (samples: Float32Array) => samples.fill(0) });
+      resume = vi.fn().mockResolvedValue(undefined);
+      close = vi.fn().mockResolvedValue(undefined);
+    });
     const blobs: Blob[] = [];
     vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => { blobs.push(blob as Blob); return `blob:${blobs.length}`; });
     const revoked: string[] = [];
@@ -1096,7 +1110,7 @@ describe('Cal voice holds the audiobook from the question until the reply (D355)
     const log: string[] = [];
     let open = 0;
     let rejoins = 0;
-    let options: { resumeAlone?: boolean } | undefined;
+    let options: { resumeAlone?: boolean | (() => boolean) } | undefined;
     player.controller = {
       hold: (given) => {
         options = given;
@@ -1166,8 +1180,10 @@ describe('Cal voice holds the audiobook from the question until the reply (D355)
       act(() => FakeAudio.last!.onended?.()); // The last clip ends: the reply is over.
       expect(audiobook.log).toEqual(['hold', 'release']);
       expect(audiobook.rejoins()).toBe(1); // a party plays again here, from the shared clock
-      // A solo player is not resumed by Cal: the hold says so.
-      expect(audiobook.options()).toEqual({ resumeAlone: false });
+      // A solo player is not resumed by Cal once a question was asked (D169): the hold says so when it ends, and would have said the
+      // opposite if no question had been (F14).
+      const resumeAlone = audiobook.options()?.resumeAlone;
+      expect(typeof resumeAlone === 'function' && resumeAlone()).toBe(false);
     } finally {
       vi.useRealTimers();
     }

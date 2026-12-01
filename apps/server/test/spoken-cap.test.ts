@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CHARACTERS_HAND_OFF, NO_ROOM_HAND_OFF, TOKENS_HAND_OFF, capSpoken, spokenTokenCap, withHandOff, wholeSentences } from '../src/cal/voice/spoken-cap';
+import { CHARACTERS_HAND_OFF, NO_ROOM_HAND_OFF, TOKENS_HAND_OFF, capSpoken, spokenEndOffset, spokenTokenCap, withHandOff, wholeSentences } from '../src/cal/voice/spoken-cap';
 
 /** Where a spoken reply is cut when it is too long to read aloud, or ran out of room to be written (D357). */
 describe('wholeSentences', () => {
@@ -109,5 +109,28 @@ describe('the hand-off lines', () => {
       expect(line).toMatch(/[.?!]$/);
     }
     expect(CHARACTERS_HAND_OFF).toMatch(/chat/);
+  });
+});
+
+/** Where the voice stopped in the reply the chat shows: the client marks it there (U2 F11). */
+describe('spokenEndOffset', () => {
+  const shown = 'First, it is here. Second, it is there [1]. Third, it is gone. Fourth is last.';
+
+  it('is the offset just past the last character that was read', () => {
+    const at = spokenEndOffset(shown, 'First, it is here. Second, it is there.');
+    expect(at).toBeDefined();
+    // The footnote the speech drops belongs to the sentence it follows: the mark goes after it.
+    expect(shown.slice(0, at)).toBe('First, it is here. Second, it is there [1].');
+    expect(spokenEndOffset(shown, 'First, it is here.')).toBe('First, it is here.'.length);
+  });
+
+  it('does not mind spacing, and counts what the speaker was given as the start of the reply', () => {
+    expect(spokenEndOffset('One two.\n\nThree four.', 'One two. Three four.')).toBe('One two.\n\nThree four.'.length);
+  });
+
+  it('is undefined when what was read is not the start of the text shown, or nothing was read', () => {
+    expect(spokenEndOffset(shown, 'Second, it is there.')).toBeUndefined();
+    expect(spokenEndOffset(shown, '')).toBeUndefined();
+    expect(spokenEndOffset('Short.', 'Short. And more than there is.')).toBeUndefined();
   });
 });

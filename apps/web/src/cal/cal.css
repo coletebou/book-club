@@ -45,6 +45,13 @@
   white-space: pre-wrap;
 }
 
+.cal-msg .cal-voice-cut {
+  margin: 8px 0;
+  color: var(--text-muted);
+  font-size: 0.85em;
+  font-style: italic;
+}
+
 .cal-msg-user {
   align-self: flex-end;
   background: var(--gold-wash);
@@ -110,7 +117,8 @@
   max-height: 140px;
 }
 
-.cal-mic.is-recording {
+.cal-mic.is-recording,
+.cal-mic.is-recording:hover {
   background: var(--danger);
   color: var(--on-gold);
 }

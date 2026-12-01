@@ -314,7 +314,8 @@ describe('speaking over Cal in hands-free mode (D361)', () => {
       Object.defineProperty(document, 'hidden', { value: true, configurable: true });
       act(() => { document.dispatchEvent(new Event('visibilitychange')); });
       expect(stopTrack).toHaveBeenCalledOnce();
-      expect(result.current.handsFree).toBe(false);
+      // The reply goes on in the background (F13); the conversation ends after it, so nothing listens from a hidden page.
+      expect(result.current.handsFree).toBe(true);
       expect(contexts.every((context) => context.close.mock.calls.length >= 1)).toBe(true);
     });
 
