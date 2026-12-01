@@ -32,6 +32,8 @@ const HANDS_FREE_LIMIT = 'Hands-free listening ended. Tap Talk hands-free to sta
 const CAL_CONNECT_TIMEOUT_MS = 8_000;
 /** What the browser's refusal of the microphone is told as (F3): where to change it, and the way round it. */
 const MICROPHONE_BLOCKED = "Cal can't hear you because microphone access is blocked. Allow the microphone for this site in your browser settings, or type your question.";
+/** How long after the question is understood, with no reply begun, the panel says Cal is still thinking (F10): a sign, not a sound. */
+const STILL_THINKING_MS = 6_000;
 const CONNECTION_DROPPED = 'Cal’s connection dropped. Try again.';
 const CHAT_GONE = 'This chat is gone. Start a new chat.';
 const VOICE_NOT_SET_UP = 'Voice isn’t set up on this server right now. Type your question.';
@@ -139,6 +141,8 @@ export interface CalVoiceState {
   readonly connecting: boolean;
   /** The question is in and the reply has not begun (D355): Cal is thinking (F6). */
   readonly waiting: boolean;
+  /** The reply has taken more than a few seconds to begin: shown until its first audio or text, with no further sound (F10). */
+  readonly stillThinking: boolean;
   /** Start a turn; `inConversation` names the thread when it was only just created (D183), before a re-render has passed it in. */
   start(inConversation?: string, mode?: CalVoiceMode): Promise<void>;
   stop(): void;
@@ -156,6 +160,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   const [busy, setBusy] = useState(false);
   /** A turn was asked for and nothing is being recorded yet: the microphone is being asked for, or the socket is being opened (F1). */
   const [connecting, setConnecting] = useState(false);
+  /** The reply has taken longer than STILL_THINKING_MS to begin: it stays on until the first audio or text, the end of the turn, or an error (F10). */
+  const [stillThinking, setStillThinking] = useState(false);
   const [handsFree, setHandsFree] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [replying, setReplying] = useState(false);
@@ -190,6 +196,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   const stuckTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   /** A new socket that has not opened yet: when it does not within CAL_CONNECT_TIMEOUT_MS the turn is given up (F1). */
   const connectTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const thinkingTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const keptSocket = useRef<KeptSocket | null>(null);
   /** The server has the words of a question in this session (U2 F14): from then on Cal's answer is why the audiobook is paused. */
   const questionAsked = useRef(false);
@@ -261,6 +268,15 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     stuckTimer.current = undefined;
     clearTimeout(connectTimer.current);
     connectTimer.current = undefined;
+    clearTimeout(thinkingTimer.current);
+    thinkingTimer.current = undefined;
+  }, []);
+
+  /** The wait for the reply is over, or gone: no count towards "still thinking" runs, and none is showing. */
+  const endThinking = useCallback(() => {
+    clearTimeout(thinkingTimer.current);
+    thinkingTimer.current = undefined;
+    setStillThinking(false);
   }, []);
 
   const disposeReply = useCallback(() => {
@@ -353,6 +369,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     setRecording(false);
     setBusy(false);
     setConnecting(false);
+    setStillThinking(false);
     setHandsFree(false);
     setSpeakingBoth(false);
     setReplying(false);
@@ -493,11 +510,12 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     disposeReply();
     setReplying(false);
     setWaiting(false);
+    endThinking();
     setSpeakingBoth(false);
     setBusy(modeRef.current === 'hands-free');
     const ws = wsRef.current;
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'bargeIn' }));
-  }, [setSpeakingBoth, disposeReply, stopListeningOver]);
+  }, [setSpeakingBoth, disposeReply, stopListeningOver, endThinking]);
 
   const start = useCallback(async (inConversation?: string, mode: CalVoiceMode = 'push-to-talk') => {
     if (!listeningCaptureAllowed() || document.hidden) return;
@@ -778,14 +796,18 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
             setTranscript(msg.text ?? null);
             if (!(msg.text ?? '').trim()) {
               setWaiting(false);
+              endThinking();
               if (!continuous) setBusy(false);
             } else if (!interrupting.current) {
               questionAsked.current = true;
-              // The model's wait begins here, and so does the cue's count (D355).
+              // The model's wait begins here, and so does the cue's count (D355), and the count to "still thinking" (F10).
               armCue();
+              endThinking();
+              thinkingTimer.current = setTimeout(() => setStillThinking(true), STILL_THINKING_MS);
             }
           } else if (msg.type === 'speakingStart' && !interrupting.current) {
             // The reply is on its way: no cue starts now, and one already playing goes on until the first clip is whole and plays (D355).
+            endThinking();
             if (!cueRef.current?.el) cancelCue();
             const voice: ReplyVoice = msg.voice?.kind === 'narrator' ? msg.voice : { kind: 'cal' };
             clipsRef.current = freshClips();
@@ -818,9 +840,13 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
             } else {
               playQueued(onReplyFinished);
             }
+          } else if (msg.type === 'textDelta') {
+            // The first words of the answer, written: it is no longer a wait with nothing to show for it (F10).
+            endThinking();
           } else if (msg.type === 'turnDone') {
             cancelCue();
             setWaiting(false);
+            endThinking();
             if (msg.outcome === 'answered' && (continuous || !interrupting.current)) {
               if (typeof msg.replyId === 'string' && msg.replyId) {
                 if (msg.spokenCut === 'characters' && typeof msg.spokenEnd === 'number') optionsRef.current.onTurnDone?.(threadId, msg.replyId, { spokenEnd: msg.spokenEnd });
@@ -874,6 +900,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           setRecording(false);
           setHandsFree(false);
           setConnecting(false);
+          setStillThinking(false);
           // A turn still under way when the socket went has no answer to wait for, and a server that refused the conversation or
           // the voice says so: the panel does not reset in silence (F2). A socket that had finished its turn closes quietly.
           if (code === 4004) setError(/conversation/i.test(reason ?? '') ? CHAT_GONE : VOICE_NOT_SET_UP);
@@ -927,7 +954,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     } catch (err) {
       fail(microphoneFailure(err, 'Could not use the microphone.'));
     }
-  }, [clubId, conversationId, setSpeakingBoth, playQueued, pumpClips, resetSession, endSession, holdIdle, releaseMic, releaseRecorder, stopListeningOver, bargeIn, clearTimers, cancelCue]);
+  }, [clubId, conversationId, setSpeakingBoth, playQueued, pumpClips, resetSession, endSession, holdIdle, releaseMic, releaseRecorder, stopListeningOver, bargeIn, clearTimers, cancelCue, endThinking]);
 
   const stop = useCallback(() => {
     if (!listeningCaptureAllowed()) {
@@ -952,5 +979,5 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   const captureAllowed = useListeningCaptureAllowed();
   const supported = captureAllowed && supportsVoiceRecording();
   const handsFreeSupported = supported && typeof AudioContext === 'function';
-  return { supported, handsFreeSupported, handsFree, recording, speaking, replying, transcript, replyVoice, error, busy, connecting, waiting, start, stop, cancel: resetSession, bargeIn };
+  return { supported, handsFreeSupported, handsFree, recording, speaking, replying, transcript, replyVoice, error, busy, connecting, waiting, stillThinking, start, stop, cancel: resetSession, bargeIn };
 }

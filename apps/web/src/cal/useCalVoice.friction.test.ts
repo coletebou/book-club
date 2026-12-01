@@ -33,6 +33,8 @@ class SlowSocket {
 }
 
 class FakeAudio {
+  /** How many players the hook has made, to tell whether anything was played. */
+  static made = 0;
   src = '';
   volume = 1;
   onended: (() => void) | null = null;
@@ -40,6 +42,7 @@ class FakeAudio {
   play = vi.fn().mockResolvedValue(undefined);
   pause = vi.fn();
   removeAttribute = vi.fn();
+  constructor() { FakeAudio.made += 1; }
 }
 
 const recorders: Recorder[] = [];
@@ -419,5 +422,66 @@ describe('Cal voice reply cut for speech (F11)', () => {
     act(() => { result.current.stop(); });
     act(() => { ws.say({ type: 'transcript', text: 'a question' }); ws.say({ type: 'turnDone', outcome: 'answered', replyId: 'm_9' }); });
     expect(onTurnDone).toHaveBeenCalledWith('conversation', 'm_9');
+  });
+});
+
+describe('Cal voice still thinking (F10)', () => {
+  /** A push-to-talk question that has been heard: the wait for the reply begins at the transcript. */
+  async function heardQuestion() {
+    vi.useFakeTimers();
+    stubDevices(() => Promise.resolve(stream(track())));
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await result.current.start(); });
+    const ws = SlowSocket.last!;
+    act(() => ws.open());
+    act(() => { result.current.stop(); });
+    act(() => ws.say({ type: 'transcript', text: 'a hard question' }));
+    return { result, ws };
+  }
+
+  it('says so after six seconds with no reply, and keeps saying it for as long as the wait lasts', async () => {
+    const { result } = await heardQuestion();
+    expect(result.current.waiting).toBe(true);
+    act(() => { vi.advanceTimersByTime(5_900); });
+    expect(result.current.stillThinking).toBe(false);
+    act(() => { vi.advanceTimersByTime(200); });
+    expect(result.current.stillThinking).toBe(true);
+    act(() => { vi.advanceTimersByTime(120_000); });
+    expect(result.current.stillThinking).toBe(true);
+  });
+
+  it('plays nothing more: the one cue is the only sound of the wait', async () => {
+    FakeAudio.made = 0;
+    const { result } = await heardQuestion();
+    act(() => { vi.advanceTimersByTime(60_000); });
+    expect(result.current.stillThinking).toBe(true);
+    // The cue of D355 played once, two seconds in; nothing played for being still thought about.
+    expect(FakeAudio.made).toBe(1);
+  });
+
+  it.each([
+    ['the reply begins', (ws: SlowSocket) => ws.say({ type: 'speakingStart' })],
+    ['text arrives', (ws: SlowSocket) => ws.say({ type: 'textDelta', text: 'Well, ' })],
+    ['an error comes', (ws: SlowSocket) => ws.say({ type: 'error', message: 'Cal had trouble with that.' })],
+    ['the connection closes', (ws: SlowSocket) => ws.shut(1011)],
+  ] as const)('stops saying it when %s', async (_name, event) => {
+    const { result, ws } = await heardQuestion();
+    act(() => { vi.advanceTimersByTime(7_000); });
+    expect(result.current.stillThinking).toBe(true);
+    act(() => event(ws));
+    expect(result.current.stillThinking).toBe(false);
+    // And a count that was running does not say it afterwards.
+    act(() => { vi.advanceTimersByTime(30_000); });
+    expect(result.current.stillThinking).toBe(false);
+  });
+
+  it('does not say it for a reply that came within six seconds, or after a barge-in', async () => {
+    const { result, ws } = await heardQuestion();
+    act(() => { vi.advanceTimersByTime(3_000); ws.say({ type: 'speakingStart' }); vi.advanceTimersByTime(10_000); });
+    expect(result.current.stillThinking).toBe(false);
+    act(() => { ws.say({ type: 'turnDone', outcome: 'answered' }); });
+    const second = await heardQuestion();
+    act(() => { vi.advanceTimersByTime(3_000); second.result.current.bargeIn(); vi.advanceTimersByTime(10_000); });
+    expect(second.result.current.stillThinking).toBe(false);
   });
 });

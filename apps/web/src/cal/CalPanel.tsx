@@ -164,10 +164,11 @@ export function narratorReplyRate(v: ReplyVoice, listenerSpeed: number): number 
 }
 
 /** What the status line says of a voice turn, push-to-talk or hands-free, in the phase it is in (F1, F6). Empty when nothing is under way. */
-function voiceStatus(voice: Pick<CalVoiceState, 'connecting' | 'recording' | 'replying' | 'speaking' | 'waiting' | 'handsFree'>): string {
+function voiceStatus(voice: Pick<CalVoiceState, 'connecting' | 'recording' | 'replying' | 'speaking' | 'waiting' | 'stillThinking' | 'handsFree'>): string {
   if (voice.connecting) return 'Connecting…';
   if (voice.recording) return voice.handsFree ? 'Listening…' : 'Recording…';
   if (voice.replying) return 'Cal is speaking…';
+  if (voice.stillThinking) return 'Still thinking…';
   if (voice.handsFree || voice.waiting || voice.speaking) return 'Waiting for Cal…';
   return '';
 }
