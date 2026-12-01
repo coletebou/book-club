@@ -8504,7 +8504,12 @@ is certain: a sentence, or, for the first piece only, its first clause once 30 c
 (a comma, semicolon, colon or dash), so the first sound comes sooner. It never cuts after "Dr.",
 "e.g." or an initial, inside "3.5", or before a lower-case word, never gives fewer than three words
 except at the end, and drops `[[cite:ID]]` markers (even split across deltas) and `[n]` footnotes as
-`textForSpeech` does. `StreamedSpeech` (`streamed-speech.ts`) speaks the pieces one at a time, in
+`textForSpeech` does. Text is not held for a whole paragraph: a line break ends a piece too (a list, lines
+with no full stop), so do the full-width 。！？ of Chinese and Japanese and the Arabic and Devanagari
+question mark and danda, and a piece is cut at the last space (or Chinese comma) once it passes 200
+characters, never inside a marker (the longest sentence measured is 128 characters, so a natural sentence
+is rarely cut inside). Every cut looks only at the text before it, so the pieces are the same however the
+text arrives in deltas (tested one character at a time and in random chunks). `StreamedSpeech` (`streamed-speech.ts`) speaks the pieces one at a time, in
 order, through the same `TtsProvider.speak` as before, so the narrator voice, the fixed seed, the
 spoken-reply cache and the cost log (one row per synthesis) all apply per sentence. The messages are
 `speakingStart` once, then for each sentence `clipStart` with a `seq` from 0, the clip's audio chunks
@@ -8536,7 +8541,8 @@ stand-in) has the reply spoken from the final text, so a missing delta never mea
 Consent and access are checked before every synthesis (D272), as before the whole reply; a barge-in or a
 revoked consent starts no further clip and `speakingEnd` still arrives. A failure of the speech after
 some of it ends the speech, lets the reply be written and saved, then sends the error, as a failure
-after the text does.
+after the text does. That also holds when a later tool round fails: the words of the first round have
+been heard and no reply is saved, the same as the text the chat streams before its error.
 
 **Measured** (`e2e/perf/cal-voice-latency.mts --stream both`, 12 runs each, interleaved from one
 build, load average under 6, headless Chromium, 16 cores): first audible audio 8823.6 ms p50 / 8831.6 ms
@@ -8550,23 +8556,31 @@ Multilingual v2 (the narrator's model, D223) 290 / 326 ms and 528 / 624 ms. So a
 (about 40 characters) is whole in roughly 0.2 to 0.4 s, inside the target; the scripted provider is
 the slower one. Three real turns through the new path (real transcription, model and speech) were
 audible 4.4, 5.8 and 4.6 s after the listener stopped: nearly all of it the real model's time to its
-first words (first text at 4.1, 5.6 and 4.4 s), then about 0.4 s to sound. Played out in the browser,
-every clip reached `playing` and `ended`, the audio played equalled the audio sent (22.53 s in four
-clips), and the longest silence between clips was 9 ms.
+first words (first text at 4.1, 5.6 and 4.4 s), then 0.2 to 0.4 s to sound (0.37, 0.22 and 0.23 s). Played
+out in the browser with the scripted provider, which returns one WAV per sentence, every clip reached `playing`
+and `ended`, the audio played equalled the audio sent (22.53 s in four clips), and the longest silence between
+clips was 9 ms. That figure is for WAV clips: the real provider returns one MP3 per sentence, and the three
+real turns above were not played out through the browser, so the gap between consecutive real clips has not
+been measured.
 
-**Rejected.** *One long streamed file played through MediaSource*: not available in the iOS web view
-the shell uses. *The provider's own input-streaming WebSocket*: it ties Cal to one provider and its
+**Rejected.** *One long streamed file played through MediaSource*: the reason given when this was decided
+was that it is not available in the iOS web view the shell uses; that was not checked here, and it depends
+on the iOS versions the shell supports. *Decoding each clip with Web Audio and scheduling the clips back to
+back*: not built and not rejected on any measurement; it would avoid a gap between clips on one audio
+element and is the next thing to try if the gap proves audible. *The provider's own input-streaming WebSocket*: it ties Cal to one provider and its
 protocol, where the text-to-speech provider is pluggable (D167) and the narrator voice, cache and cost
 log work per request. *Waiting for the whole reply*: the measured 8.8 s. *Starting the next synthesis
 while one is still being delivered*: with a provider several times faster than speech there is nothing to
 gain, and it would need a bound on parallel calls.
 
 **Consequences and what is not proven.** A reply cached whole before is not found by per-sentence keys;
-a sentence said again in another reply now is. Cost is the same per character, the number of requests is
-one per sentence (a request has its own first-byte time), and prosody can change a little at a clip
-boundary, most at the first clause cut. The first-clause rule is a trade of smoothness for speed and
+a sentence said again in another reply now is. Cost is the same per character, so the provider's spend is still bounded by characters and by D273's turn
+caps; the number of requests per turn is one per sentence instead of one (a request has its own first-byte
+time). Prosody can change a little at a clip boundary, most at the first clause cut. The first-clause rule is a trade of smoothness for speed and
 can be raised if listeners notice. Not tested: a real iPhone web view playing consecutive clips on one
 element without a user gesture for each (the element has already played once from a gesture, and the
-older path already starts playback from a socket message, but this has not been tried on a device);
-the real-turn numbers have no old-path comparison (three turns were allowed on the new path).
+older path already starts playback from a socket message, but this has not been tried on a device); the
+gap between consecutive real MP3 clips, and prosody at clip boundaries (encoder delay and padding per file
+can add silence or a click that the WAV figure does not show); the real-turn numbers have no old-path
+comparison (three turns were allowed on the new path).
 Tests: `speech-splitter.test.ts`, `cal-voice-stream.test.ts`, web `useCalVoice.test.ts`.
