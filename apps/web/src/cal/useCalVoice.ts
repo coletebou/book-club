@@ -167,14 +167,12 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
 
   /**
    * End the wait cue, or keep it from starting. Safe when there is none. With `fade`, a cue that is playing goes quiet over
-   * CUE_FADE_MS as the reply's first clip begins, and is then stopped; a player whose volume cannot be set is stopped at once.
+   * CUE_FADE_MS as the reply's first clip begins, and is then stopped (a player whose volume cannot be set is stopped at once);
+   * the fade is then left to finish by itself, whatever else arrives, until `stopFadingCue` or the end of the page.
    */
   const cancelCue = useCallback((fade = false) => {
     const cue = cueRef.current;
-    if (!cue) {
-      if (!fade && fadingCue.current) silenceCue(fadingCue.current);
-      return;
-    }
+    if (!cue) return;
     cueRef.current = null;
     const el = cue.el;
     const from = el?.volume ?? 1;
@@ -202,6 +200,11 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     }, CUE_FADE_STEP_MS);
   }, [silenceCue]);
 
+  /** A cue that is fading out stops now: the reply it was fading under is gone (a barge-in, an error, the page left). */
+  const stopFadingCue = useCallback(() => {
+    if (fadingCue.current) silenceCue(fadingCue.current);
+  }, [silenceCue]);
+
   const clearTimers = useCallback(() => {
     clearTimeout(limitTimer.current);
     clearTimeout(settleTimer.current);
@@ -209,6 +212,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
 
   const disposeReply = useCallback(() => {
     cancelCue();
+    stopFadingCue();
     const player = playerRef.current;
     if (player) {
       player.onended = null;
@@ -222,7 +226,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     audioQueue.current = [];
     // Late clips of a reply that was dropped find a new, inactive reply and are ignored.
     clipsRef.current = freshClips();
-  }, [cancelCue]);
+  }, [cancelCue, stopFadingCue]);
 
   const releaseMic = useCallback(() => {
     stopMeter.current?.();

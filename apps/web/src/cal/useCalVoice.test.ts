@@ -896,6 +896,11 @@ describe('Cal voice wait cue (D355)', () => {
       for (let ms = 0; ms < 150; ms += 25) {
         act(() => { vi.advanceTimersByTime(25); });
         levels.push(cue.volume);
+        // The next clip's markers and the end of the turn arrive while it fades: none of them cuts it short.
+        if (ms === 25) act(() => say(ws, { type: 'clipStart', seq: 1 }));
+        if (ms === 50) act(() => say(ws, { type: 'speakingEnd' }));
+        if (ms === 75) act(() => say(ws, { type: 'turnDone', outcome: 'answered' }));
+        if (ms < 100) expect(cue.pause).not.toHaveBeenCalled();
       }
       expect(levels.slice(0, -1)).toEqual([...levels.slice(0, -1)].sort((a, b) => b - a));
       expect(cue.pause).toHaveBeenCalledTimes(1);
