@@ -20,12 +20,6 @@ function ffmpeg(args: string[]): void {
   if (done.status !== 0) throw new Error(`ffmpeg failed: ${done.stderr}`);
 }
 
-function ffprobeJson(file: string, ...extra: string[]): string {
-  const done = spawnSync('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', ...extra, file], { encoding: 'utf8' });
-  if (done.status !== 0) throw new Error(`ffprobe failed: ${done.stderr}`);
-  return done.stdout;
-}
-
 describe.skipIf(!ffmpegAvailable())('a voice note is encoded under the full safety recipe (Q4-10)', () => {
   let scratch: string;
   let app: TestApp;
@@ -92,7 +86,7 @@ describe.skipIf(!ffmpegAvailable())('a voice note is encoded under the full safe
     const after = spawnSync('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_chapters', '-show_streams', out], { encoding: 'utf8' }).stdout;
     expect(after).not.toContain('CANARY');
     expect(after).not.toContain('35.6895');
-    expect(JSON.parse(after).chapters).toEqual([]);
+    expect((JSON.parse(after) as { chapters: unknown[] }).chapters).toEqual([]);
   });
 
   it('refuses a container that reaches for another file, the way a concat playlist does', async () => {
