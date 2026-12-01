@@ -36,11 +36,13 @@ export function calVoiceProbe(): void {
     const done = rest.find((e) => e.k === 'ws.turnDone');
     if (!done) return false;
     if (done.d?.outcome !== 'answered') return true;
-    if (rest.some((e) => e.k === 'media.error')) return true;
-    if (!untilEnded) return rest.some((e) => e.k === 'media.playing' || e.k === 'webaudio.start');
+    // Only the reply's own audio counts: the voice hook plays it from an object URL (`blob:`), so another sound on the page cannot stand in for it.
+    const reply = (name: string) => rest.filter((e) => e.k === name && e.d?.src === 'blob:');
+    if (reply('media.error').length > 0) return true;
+    if (!untilEnded) return reply('media.playing').length > 0;
     // A reply sent in clips is over when each clip has ended; one sent as a file, when it has.
     const clips = rest.filter((e) => e.k === 'ws.clipEnd').length;
-    return rest.some((e) => e.k === 'ws.speakingEnd') && rest.filter((e) => e.k === 'media.ended').length >= Math.max(1, clips);
+    return rest.some((e) => e.k === 'ws.speakingEnd') && reply('media.ended').length >= Math.max(1, clips);
   };
   (window as unknown as { __calLat: CalVoiceProbe }).__calLat = { log, settled };
 
@@ -126,7 +128,7 @@ export function calVoiceProbe(): void {
     }
     return play.call(this);
   };
-  // A reply played through WebAudio instead of an element counts as audible at its first source start.
+  // WebAudio starts are logged for information; they never count as the reply being audible.
   // oxlint-disable-next-line typescript/unbound-method -- applied to the node below
   const startSource = AudioBufferSourceNode.prototype.start;
   AudioBufferSourceNode.prototype.start = function probedStart(this: AudioBufferSourceNode, ...args: Parameters<AudioBufferSourceNode['start']>) {

@@ -89,6 +89,7 @@ const load1 = (): number => Number(readFileSync('/proc/loadavg', 'utf8').split('
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 const git = (...args: string[]): string => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).trim();
 
+interface Load { readonly before: number; readonly after: number; readonly peak: number }
 interface Stats { readonly n: number; readonly min: number; readonly p50: number; readonly p95: number; readonly max: number; readonly mean: number }
 
 /** Percentiles by linear interpolation between closest ranks (the usual "type 7"). */
@@ -132,7 +133,9 @@ function l1Milestones(log: readonly ProbeEntry[], marks: readonly ServerMark[]) 
   if (endIndex < 0) throw new Error('The page never sent end');
   const t0 = log.at(endIndex)?.t ?? 0;
   const after = log.slice(endIndex);
-  const playing = after.find((e) => e.k === 'media.playing' || e.k === 'webaudio.start');
+  // The reply's audio only: the voice hook plays it from an object URL, so a sound the page makes for another reason is not counted.
+  const replyAudio = (name: string) => after.filter((e) => e.k === name && e.d?.src === 'blob:');
+  const playing = replyAudio('media.playing').at(0);
   const audible = playing?.t ?? null;
   const stop = log.slice(0, endIndex).reverse().find((e) => e.k === 'stopClick');
   const done = after.find((e) => e.k === 'ws.turnDone');
@@ -140,8 +143,8 @@ function l1Milestones(log: readonly ProbeEntry[], marks: readonly ServerMark[]) 
   const clipEnds = after.filter((e) => e.k === 'ws.clipEnd');
   const clipStarts = after.filter((e) => e.k === 'ws.clipStart');
   // What each clip did in the page: when it was whole, when it began to play and when it ended, and how long it is.
-  const plays = after.filter((e) => e.k === 'media.playing');
-  const ends = after.filter((e) => e.k === 'media.ended');
+  const plays = replyAudio('media.playing');
+  const ends = replyAudio('media.ended');
   const clips = (clipEnds.length > 0 ? clipEnds : after.filter((e) => e.k === 'ws.speakingEnd')).map((e, i) => ({
     seq: i,
     wholeAt: rel(e.t, t0),
@@ -196,6 +199,8 @@ function l1Milestones(log: readonly ProbeEntry[], marks: readonly ServerMark[]) 
       playingEvents: plays.length,
       endedEvents: ends.length,
       pageErrors: after.filter((e) => e.k === 'ws.error' || e.k === 'media.error').map((e) => e.k),
+      /** Sounds the page made that were not the reply (not counted as audible). */
+      otherSounds: after.filter((e) => (e.k === 'media.playing' && e.d?.src !== 'blob:') || e.k === 'webaudio.start').length,
     },
     serverMsAfterT0: marks.map((m) => ({ name: m.name, ms: rel(m.at, t0), ...(m.detail ? { detail: m.detail } : {}) })),
   };
@@ -309,10 +314,14 @@ try {
     return (await logOf(page)).slice(since);
   };
 
-  /** Run `measure` until `runsWanted` runs finished with the machine calm; a run that did not is kept apart as voided. */
-  async function collect<T>(measure: () => Promise<T>, count = runsWanted): Promise<{ runs: (T & { loadavg: { before: number; after: number } })[]; voided: { loadavg: { before: number; after: number }; reason: string }[] }> {
-    const runs: (T & { loadavg: { before: number; after: number } })[] = [];
-    const voided: { loadavg: { before: number; after: number }; reason: string }[] = [];
+  /**
+   * Run `measure` until `count` runs finished with the machine calm; a run that did not is kept apart as voided. The one-minute load
+   * average is read before the run and after it, and sampled every half second during it (it cannot see a short burst, so the peak is
+   * kept too): a run with any of them over the limit is voided.
+   */
+  async function collect<T>(measure: () => Promise<T>, count = runsWanted): Promise<{ runs: (T & { loadavg: Load })[]; voided: { loadavg: Load; reason: string }[] }> {
+    const runs: (T & { loadavg: Load })[] = [];
+    const voided: { loadavg: Load; reason: string }[] = [];
     while (runs.length < count) {
       if (voided.length > Math.max(count, 4) * 3) throw new Error('Too many voided runs: the machine is too busy to measure');
       while (load1() > maxLoad) {
@@ -320,13 +329,21 @@ try {
         await sleep(10_000);
       }
       const before = load1();
-      const result = await measure();
+      let peak = before;
+      const sampler = setInterval(() => { peak = Math.max(peak, load1()); }, 500);
+      let result: T;
+      try {
+        result = await measure();
+      } finally {
+        clearInterval(sampler);
+      }
       const after = load1();
-      if (before > maxLoad || after > maxLoad) {
-        voided.push({ loadavg: { before, after }, reason: `load over ${maxLoad}` });
+      const loadavg = { before, after, peak: Math.max(peak, after) };
+      if (before > maxLoad || after > maxLoad || loadavg.peak > maxLoad) {
+        voided.push({ loadavg, reason: `load over ${maxLoad}` });
         continue;
       }
-      runs.push({ ...result, loadavg: { before, after } });
+      runs.push({ ...result, loadavg });
     }
     return { runs, voided };
   }
@@ -353,8 +370,8 @@ try {
 
   if (values.metric === 'l1' || values.metric === 'both') {
     // Run by run, the modes take turns (and swap who goes first each round), so a drift in the machine hits both alike.
-    type L1Run = ReturnType<typeof l1Milestones> & { mode: ReplyMode; loadavg: { before: number; after: number } };
-    const results = Object.fromEntries(replyModes.map((m) => [m, { runs: [] as L1Run[], voided: [] as { loadavg: { before: number; after: number }; reason: string }[] }])) as Record<ReplyMode, { runs: L1Run[]; voided: { loadavg: { before: number; after: number }; reason: string }[] }>;
+    type L1Run = ReturnType<typeof l1Milestones> & { mode: ReplyMode; loadavg: Load };
+    const results = Object.fromEntries(replyModes.map((m) => [m, { runs: [] as L1Run[], voided: [] as { loadavg: Load; reason: string }[] }])) as Record<ReplyMode, { runs: L1Run[]; voided: { loadavg: Load; reason: string }[] }>;
     for (let round = 0; round < runsWanted; round += 1) {
       for (const mode of round % 2 === 0 ? replyModes : [...replyModes].reverse()) {
         const { runs, voided } = await collect(async () => {
@@ -382,18 +399,27 @@ try {
       playedWallSeconds: summarize(runs.map((r) => r.extra.playedWallSeconds).filter((v): v is number => v !== null)),
       maxGapBetweenClipsMs: summarize(runs.map((r) => r.extra.maxGapBetweenClipsMs).filter((v): v is number => v !== null && Number.isFinite(v))),
     });
+    // A run that did not answer, saw a page error or never became audible says nothing about latency: it is counted, kept apart, and left out of every statistic.
+    let failedTotal = 0;
     const modes = Object.fromEntries(replyModes.map((m) => {
       const { runs, voided } = results[m];
-      const failed = runs.filter((r) => r.extra.outcome !== 'answered' || r.extra.pageErrors.length > 0 || r.milestonesMs.firstAudible === null);
-      return [m, { failedRuns: failed.length, runs, voided, summary: summaryOf(runs) }];
+      const isFailed = (r: L1Run) => r.extra.outcome !== 'answered' || r.extra.pageErrors.length > 0 || r.milestonesMs.firstAudible === null || (playOut && (r.extra.endedEvents < Math.max(1, r.extra.clipCount) || r.extra.playedAudioSeconds === null));
+      const failed = runs.filter(isFailed);
+      const succeeded = runs.filter((r) => !isFailed(r));
+      failedTotal += failed.length;
+      return [m, { runsRequested: runsWanted, succeededRuns: succeeded.length, failedRuns: failed.length, runs: succeeded, failed, voided, summary: summaryOf(succeeded) }];
     }));
     const p50 = (m: ReplyMode) => (modes[m] as { summary: ReturnType<typeof summaryOf> } | undefined)?.summary.milestonesMs.firstAudible?.p50;
     const comparison = replyModes.length === 2 && p50('stream') && p50('legacy') ? { firstAudibleP50Ms: { legacy: p50('legacy'), stream: p50('stream') }, firstAudibleP50Speedup: Math.round((p50('legacy')! / p50('stream')!) * 100) / 100 } : undefined;
     const label = `${values.label}${values.stream === 'both' ? '' : `-${replyModes[0]}`}`;
     // What the app itself logged for the turns (a real run only: the scripted providers cost nothing).
     const spend = real ? app?.ctx.db.all('SELECT kind, provider, model, COUNT(*) AS calls, SUM(input_units) AS input_units, SUM(output_units) AS output_units, ROUND(SUM(cost_usd), 5) AS cost_usd FROM cal_cost_log GROUP BY kind, provider, model') : undefined;
-    write('L1', { ...header('L1 push-to-talk turn, milliseconds after t0 (the page sent end)'), real, replyModes, interleaved: replyModes.length === 2, playedOut: playOut, runsRequested: runsWanted, comparison, ...(spend ? { spend } : {}), modes }, label);
-    process.stdout.write(`${JSON.stringify({ comparison, ...Object.fromEntries(replyModes.map((m) => [m, (modes[m] as { summary: unknown }).summary])) }, null, 1)}\n`);
+    write('L1', { ...header('L1 push-to-talk turn, milliseconds after t0 (the page sent end)'), real, replyModes, interleaved: replyModes.length === 2, playedOut: playOut, runsRequested: runsWanted, failedRuns: failedTotal, comparison, ...(spend ? { spend } : {}), modes }, label);
+    process.stdout.write(`${JSON.stringify({ comparison, failedRuns: failedTotal, ...Object.fromEntries(replyModes.map((m) => [m, (modes[m] as { summary: unknown }).summary])) }, null, 1)}\n`);
+    if (failedTotal > 0) {
+      process.stderr.write(`${failedTotal} L1 run(s) failed and are left out of the statistics\n`);
+      process.exitCode = 1;
+    }
   }
 
   if (values.metric === 'l3' || values.metric === 'both') {
