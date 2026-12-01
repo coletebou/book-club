@@ -174,10 +174,11 @@ const FAST_MODE_PRICE_MULTIPLIER = 2;
 
 /**
  * Whether a spoken turn is run in fast mode (D355): asked for by the operator (CAL_VOICE_SPEED), and the model has it. Fast
- * mode is claude-opus-5-5 on the direct API; a provider-prefixed id (a gateway) or any other model runs at the standard speed.
+ * mode is claude-opus-5-5 on the direct API only: a configured base URL (a gateway, even one that takes the plain model id), a
+ * provider-prefixed id or any other model runs at the standard speed, and the request carries no speed field.
  */
-export function fastModeFor(config: Pick<Config, 'CAL_VOICE_SPEED' | 'CAL_MODEL'>): boolean {
-  return config.CAL_VOICE_SPEED === 'fast' && config.CAL_MODEL === 'claude-opus-5-5';
+export function fastModeFor(config: Pick<Config, 'CAL_VOICE_SPEED' | 'CAL_MODEL' | 'ANTHROPIC_BASE_URL'>): boolean {
+  return config.CAL_VOICE_SPEED === 'fast' && config.CAL_MODEL === 'claude-opus-5-5' && !config.ANTHROPIC_BASE_URL;
 }
 
 function adaptiveThinking(config: Config) {
