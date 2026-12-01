@@ -184,7 +184,7 @@ function providerRows(config: Config, s: ReturnType<typeof servicesOf>): Provide
   if (s.remoteTranscription) {
     rows.push({
       name: endpoints.transcription ?? 'A speech recogniser on another computer, set up by this server’s operator',
-      receives: 'audiobooks uploaded to a club, and voice notes',
+      receives: 'audiobooks uploaded to a club, and shared voice notes',
       purpose: 'transcripts, so you can read along and read voice notes',
     });
   }
@@ -297,7 +297,7 @@ export function buildPrivacyPolicy(config: Config, origin: string | null): Priva
       // services/note-media.ts processPhoto and chat-images.ts re-encode without metadata; the note's
       // original upload is kept; processVideo's ffmpeg run keeps the container's metadata.
       ' Pictures you attach are resized, and the copies your club sees have their metadata, such as where a photo was taken, removed; for a note we also keep the file you uploaded. Videos are converted to a common format and keep the metadata your device recorded in them, which can include where a video was made.',
-      s.transcription ? ' Voice notes are transcribed so your club can read them.' : '',
+      s.transcription ? ' Shared voice notes are transcribed so your club can read them.' : '',
     ],
     [
       { strong: 'Books and files.' },
@@ -414,10 +414,11 @@ export function buildPrivacyPolicy(config: Config, origin: string | null): Priva
           [
             { strong: 'Deleted.' },
             ` Your name, email address, password, the links to any outside account you signed in with, every sign-in on every device, your notification tokens, where you are in each book and your reading history, your settings, your meet-up calendar link${s.cal ? ', your conversations with Cal' : ''}, your reactions, votes and meet-up answers, your notifications, and uploads you had not finished.`,
+            ' Private notes and their attached media are erased when you delete your account.',
           ],
           [
             { strong: 'Stays in your clubs.' },
-            ' The notes, chat messages and pictures you wrote, the books you added and the meet-up questions you asked stay where your club can read them, shown as “Former member” and no longer tied to your name or email address. Delete the ones you do not want to leave behind before you delete your account.',
+            ' The notes, chat messages and pictures you shared, the books you added and the meet-up questions you asked stay where your club can read them, shown as “Former member” and no longer tied to your name or email address. Delete the ones you do not want to leave behind before you delete your account.',
           ],
           [
             { strong: 'Clubs you own.' },

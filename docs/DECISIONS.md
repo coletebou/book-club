@@ -8503,6 +8503,8 @@ service workers cannot cache the author's private notes. Offline book packs cont
 Club summaries, moderation and notifications exclude
 private notes, and Cal never uses them as sources. The author can search their own private notes.
 Storage limits include the actual bytes, while member-facing club totals count shared media.
+Upload refusals give the attempted size without disclosing remaining storage. Deleting an account
+erases its private notes and attached media. Shared notes stay with the club as “Former member”.
 
 Only the author can share a note. Sharing is one-way and a retry is safe. It preserves the note's
 spoiler horizon and queues D143 transcription for a voice memo if configured. The memo sheet shows

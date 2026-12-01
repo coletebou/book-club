@@ -233,6 +233,7 @@ export function readingRoutes(app: FastifyInstance, ctx: AppContext): void {
         // A retry returns the comment it created; it never brings a deleted one back or makes a second.
         if (existing.deleted_at !== null) throw conflict('That comment was deleted.');
         if (existing.book_id !== book.id) throw conflict('That client id belongs to a comment on another book.');
+        if (existing.visibility !== (body.visibility ?? 'club')) throw conflict('That client id belongs to a comment with different visibility.');
         if (existing.visibility === 'private') reply.header('Cache-Control', 'private, no-store');
         return reply.code(200).send(toCommentView(existing, true, null, null, mediaForComment(ctx.db, existing.id)));
       }

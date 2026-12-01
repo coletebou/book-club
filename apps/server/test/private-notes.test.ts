@@ -108,7 +108,10 @@ it('author-only sharing of a voice memo keeps the spoiler gate and starts one tr
   const blob = readFileSync(path.join(FIXTURES, 'audio/synthetic/01 - The Beginning.mp3'));
   const media = (await uploadNoteMedia(author, book.id, 'voice', blob, 'memo.mp3', 'audio/mpeg')).json<UploadedNoteMedia>();
   expect(media).toMatchObject({ kind: 'voice', status: 'ready' });
-  const voice = await post(author, { visibility: 'private', mediaIds: [media.id], clientId: 'private_memo_1' });
+  const body = { editionId: book.editions[0]!.id, locator: at(3, 10), visibility: 'private', mediaIds: [media.id], clientId: 'private_memo_1' };
+  const voice = await post(author, body);
+  expect(await author.json(author.post(comments(), body), 200)).toMatchObject({ id: voice.id, visibility: 'private' });
+  expect((await author.post(comments(), { ...body, visibility: 'club' })).statusCode).toBe(409);
   const url = `/media/notes/${media.id}/file`;
   await app.settle();
   expect(readFileSync(recogniserLog, 'utf8')).toBe('');
@@ -132,9 +135,8 @@ it('author-only sharing of a voice memo keeps the spoiler gate and starts one tr
   expect((await list(ahead)).find(({ id }) => id === voice.id)).toMatchObject({ hidden: false, media: [{ transcript: 'Purple memo', transcriptStatus: 'ready' }] });
   expect((await ahead.get(url)).statusCode).toBe(200);
   expect(await author.json(author.post(shareUrl, {}), 200)).toMatchObject({ id: voice.id, visibility: 'club' });
-  expect(await author.json(author.post(comments(), {
-    editionId: book.editions[0]!.id, locator: at(3, 10), visibility: 'private', mediaIds: [media.id], clientId: 'private_memo_1',
-  }), 200)).toMatchObject({ id: voice.id });
+  expect((await author.post(comments(), body)).statusCode).toBe(409);
+  expect(await author.json(author.post(comments(), { ...body, visibility: 'club' }), 200)).toMatchObject({ id: voice.id });
   await app.settle();
   expect(readFileSync(recogniserLog, 'utf8')).toBe('transcribed\n');
   expect((await list(ahead)).map(({ id }) => id)).toContain(voice.id);

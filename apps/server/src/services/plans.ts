@@ -95,7 +95,7 @@ export function assertRoomToStore(ctx: AppContext, clubId: string, bytes: number
   throw new HttpError(
     413,
     'storage_full',
-    `This club has room for ${formatBytes(Math.max(0, max - used))} more, and this is ${formatBytes(bytes)}. Remove a book you have finished to make room.${upgradeHint(ctx, plan)}`,
+    `This club does not have room for this ${formatBytes(bytes)} upload. Remove a book you have finished to make room.${upgradeHint(ctx, plan)}`,
   );
 }
 
