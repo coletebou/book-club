@@ -2,10 +2,20 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { CAL_HANDS_FREE_MAX_MS, CAL_HANDS_FREE_MAX_TURNS } from '@bookclub/shared';
 import { pickVoiceMimeType, stopCaptureOnCarPlay, stopCaptureWhenHidden, supportsVoiceRecording } from '../lib/media-capture';
 import { listeningCaptureAllowed, useListeningCaptureAllowed } from '../player/native-bridge';
+import { usePauseAudiobookWhile } from '../player/pauseWhile';
+import { oneMomentBlob } from './oneMoment';
 
 // The server's WebSocket payload limit applies to each message, even within one voice turn.
 const CAL_VOICE_FRAME_BYTES = 64 * 1024;
 const REPLY_SETTLE_MS = 500;
+/**
+ * How long after the server has the words of the question (its `transcript` message), with no reply begun, the short "one moment"
+ * cue plays (D355), as it does on CarPlay. Counted from there so that it is the model's wait that it covers, not the speech to text.
+ */
+const WAIT_CUE_MS = 2_000;
+/** A cue still playing when the reply's first clip does is faded out over this long, in steps, rather than cut dead (D355). */
+const CUE_FADE_MS = 150;
+const CUE_FADE_STEP_MS = 25;
 const HANDS_FREE_LIMIT = 'Hands-free listening ended. Tap Talk hands-free to start again.';
 
 /**
@@ -25,6 +35,39 @@ export type ReplyVoice =
 
 export type CalVoiceMode = 'push-to-talk' | 'hands-free';
 
+/** The short local "one moment" played while Cal's first words are not ready (D355). */
+interface WaitCue {
+  timer: ReturnType<typeof setTimeout> | undefined;
+  el: HTMLAudioElement | null;
+  url: string | null;
+  /** The fade out, once begun. */
+  fade?: ReturnType<typeof setInterval>;
+}
+
+/**
+ * A reply the server speaks clip by clip while Cal is still writing it (D354): `clipStart`, the
+ * clip's audio, `clipEnd`, once per sentence, then `speakingEnd`. Each clip is one complete file,
+ * played in order on the one audio element as soon as it is whole. A server that sends no clip
+ * markers (an older one) leaves `active` false and the reply plays as one file at `speakingEnd`.
+ */
+interface ClipReply {
+  active: boolean;
+  /** The clip whose audio is arriving now. */
+  open: { readonly seq: number; readonly chunks: Uint8Array[] } | null;
+  /** Whole clips not yet played, by sequence number. */
+  readonly ready: Map<number, Blob>;
+  /** The sequence number to play next. */
+  next: number;
+  playing: boolean;
+  /** `speakingEnd` has arrived: no clip is still to come. */
+  ended: boolean;
+  /** The reply is over: played to its end, or failed to play. */
+  finished: boolean;
+  onFinished: ((played: boolean) => void) | null;
+}
+
+const freshClips = (): ClipReply => ({ active: false, open: null, ready: new Map(), next: 0, playing: false, ended: false, finished: false, onFinished: null });
+
 export interface CalVoiceOptions {
   /** Save any pending book progress before the server uses it to fence the answer. */
   readonly beforeTurn?: () => Promise<void>;
@@ -43,8 +86,14 @@ export interface CalVoiceState {
   readonly handsFree: boolean;
   readonly recording: boolean;
   readonly speaking: boolean;
-  /** Cal's spoken reply is playing (it starts once `speaking` ends, from the queued audio). */
+  /** Cal's spoken reply is playing: from its first clip (D354), or, from a server that sends one file, once `speaking` ends. The wait cue (D355) is not his reply. */
   readonly replying: boolean;
+  /**
+   * The audiobook is held (D169, D355), by this hook: from the moment the listener starts to speak until Cal's reply is over, one
+   * hold with no gap between the question, the wait (and the cue in it), the reply, and the end of the turn. A listening party
+   * rejoins the shared clock whenever its last hold lets go, so a gap anywhere would let the book play and pause again.
+   */
+  readonly held: boolean;
   readonly transcript: string | null;
   /** The voice of the reply on its way or playing; null before the first reply of a turn. */
   readonly replyVoice: ReplyVoice | null;
@@ -73,6 +122,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   const [handsFree, setHandsFree] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [replying, setReplying] = useState(false);
+  /** The question is in and the reply has not begun (D355): held like the rest of the turn, and where the wait cue plays. */
+  const [waiting, setWaiting] = useState(false);
   const [transcript, setTranscript] = useState<string | null>(null);
   const [replyVoice, setReplyVoice] = useState<ReplyVoice | null>(null);
   const replyVoiceRef = useRef<ReplyVoice | null>(null);
@@ -88,12 +139,71 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const audioQueue = useRef<Uint8Array[]>([]);
+  const clipsRef = useRef<ClipReply>(freshClips());
   const playerRef = useRef<HTMLAudioElement | null>(null);
   const replyUrlRef = useRef<string | null>(null);
   const disposed = useRef(false);
   const generation = useRef(0);
   const limitTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const settleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** The wait cue (D355): armed when the question ends, played if no reply has begun by then, cut when it does. */
+  const cueRef = useRef<WaitCue | null>(null);
+  /** A cue being faded out while the reply's first clip plays. */
+  const fadingCue = useRef<WaitCue | null>(null);
+
+  /** Stop a cue's sound and let go of its recording, at once. */
+  const silenceCue = useCallback((cue: WaitCue) => {
+    clearTimeout(cue.timer);
+    clearInterval(cue.fade);
+    if (fadingCue.current === cue) fadingCue.current = null;
+    if (cue.url) URL.revokeObjectURL(cue.url);
+    if (cue.el) {
+      cue.el.onended = null;
+      cue.el.onerror = null;
+      cue.el.pause();
+      cue.el.removeAttribute?.('src');
+    }
+  }, []);
+
+  /**
+   * End the wait cue, or keep it from starting. Safe when there is none. With `fade`, a cue that is playing goes quiet over
+   * CUE_FADE_MS as the reply's first clip begins, and is then stopped (a player whose volume cannot be set is stopped at once);
+   * the fade is then left to finish by itself, whatever else arrives, until `stopFadingCue` or the end of the page.
+   */
+  const cancelCue = useCallback((fade = false) => {
+    const cue = cueRef.current;
+    if (!cue) return;
+    cueRef.current = null;
+    const el = cue.el;
+    const from = el?.volume ?? 1;
+    if (!fade || !el || from <= 0) {
+      silenceCue(cue);
+      return;
+    }
+    clearTimeout(cue.timer);
+    el.onended = null;
+    el.onerror = null;
+    const steps = Math.max(1, Math.round(CUE_FADE_MS / CUE_FADE_STEP_MS));
+    const level = (step: number) => from * (1 - step / steps);
+    el.volume = level(1);
+    // Some players (iOS Safari) keep the volume to themselves: say it again at once rather than play over the reply.
+    if (Math.abs(el.volume - level(1)) > 0.01) {
+      silenceCue(cue);
+      return;
+    }
+    fadingCue.current = cue;
+    let step = 1;
+    cue.fade = setInterval(() => {
+      step += 1;
+      if (step > steps) silenceCue(cue);
+      else el.volume = level(step);
+    }, CUE_FADE_STEP_MS);
+  }, [silenceCue]);
+
+  /** A cue that is fading out stops now: the reply it was fading under is gone (a barge-in, an error, the page left). */
+  const stopFadingCue = useCallback(() => {
+    if (fadingCue.current) silenceCue(fadingCue.current);
+  }, [silenceCue]);
 
   const clearTimers = useCallback(() => {
     clearTimeout(limitTimer.current);
@@ -101,6 +211,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   }, []);
 
   const disposeReply = useCallback(() => {
+    cancelCue();
+    stopFadingCue();
     const player = playerRef.current;
     if (player) {
       player.onended = null;
@@ -112,7 +224,9 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     if (replyUrlRef.current) URL.revokeObjectURL(replyUrlRef.current);
     replyUrlRef.current = null;
     audioQueue.current = [];
-  }, []);
+    // Late clips of a reply that was dropped find a new, inactive reply and are ignored.
+    clipsRef.current = freshClips();
+  }, [cancelCue, stopFadingCue]);
 
   const releaseMic = useCallback(() => {
     stopMeter.current?.();
@@ -167,6 +281,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     setHandsFree(false);
     setSpeakingBoth(false);
     setReplying(false);
+    setWaiting(false);
   }, [disposeSession, setSpeakingBoth]);
 
   // D243: a car connection can interrupt permission, recording or a reply already in flight.
@@ -202,6 +317,62 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     setReplying(true);
     void el.play().catch(() => finished(false));
   }, [disposeReply]);
+
+  /** The reply is over (D354): the last clip ended, or one could not play. Once, whichever comes first. */
+  const finishClips = useCallback((reply: ClipReply, played: boolean) => {
+    if (clipsRef.current !== reply || reply.finished) return;
+    reply.finished = true;
+    reply.ready.clear();
+    if (replyUrlRef.current) URL.revokeObjectURL(replyUrlRef.current);
+    replyUrlRef.current = null;
+    if (disposed.current) return;
+    setReplying(false);
+    reply.onFinished?.(played);
+  }, []);
+
+  /** Play the next whole clip, if none is playing; when none is left and the server has said it is done, the reply is finished. */
+  const pumpClips = useCallback(function pump(reply: ClipReply): void {
+    if (clipsRef.current !== reply || reply.playing || reply.finished) return;
+    let blob: Blob | undefined;
+    while (!blob && reply.ready.has(reply.next)) {
+      const candidate = reply.ready.get(reply.next);
+      reply.ready.delete(reply.next);
+      reply.next += 1;
+      if (candidate && candidate.size > 0) blob = candidate;
+    }
+    if (!blob) {
+      if (reply.ended && !reply.open) finishClips(reply, true);
+      return;
+    }
+    // The reply's first clip is whole and plays now: the wait cue, if it is still playing, fades out under it (D355).
+    cancelCue(true);
+    const url = URL.createObjectURL(blob);
+    const previous = replyUrlRef.current;
+    replyUrlRef.current = url;
+    const el = (playerRef.current ??= new Audio());
+    el.src = url;
+    if (previous) URL.revokeObjectURL(previous);
+    // Set after src (a new source resets the rate to its default), pitch kept as the narrator's, for every clip.
+    const voice = replyVoiceRef.current ?? { kind: 'cal' };
+    const rate = optionsRef.current.replyRate?.(voice) ?? 1;
+    el.preservesPitch = true;
+    el.playbackRate = Number.isFinite(rate) && rate > 0 ? rate : 1;
+    reply.playing = true;
+    // A clip that cannot play ends the reply, once, as a reply that cannot play always has: the clips after it are dropped.
+    const failed = () => {
+      if (clipsRef.current !== reply) return;
+      reply.playing = false;
+      finishClips(reply, false);
+    };
+    el.onended = () => {
+      if (clipsRef.current !== reply) return;
+      reply.playing = false;
+      pump(reply);
+    };
+    el.onerror = failed;
+    setReplying(true);
+    void el.play().catch(failed);
+  }, [finishClips, cancelCue]);
 
   const start = useCallback(async (inConversation?: string, mode: CalVoiceMode = 'push-to-talk') => {
     if (!listeningCaptureAllowed() || document.hidden) return;
@@ -262,6 +433,27 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
       let serverLimited = false;
       let reopening = false;
 
+      /**
+       * D355: the server has the words and the first of Cal's is not ready. WAIT_CUE_MS after that, with nothing begun, a short
+       * local "one moment" plays; the audiobook is held through it by the turn's one hold, not by the cue. It fades out as the
+       * reply's first clip plays, stops at once on a barge-in or an error, and never starts once the reply is on its way. It is
+       * no provider call and says nothing about the answer: it shortens the silence, not the wait.
+       */
+      const armCue = () => {
+        cancelCue();
+        const cue: WaitCue = { timer: undefined, el: null, url: null };
+        cueRef.current = cue;
+        cue.timer = setTimeout(() => {
+          if (cueRef.current !== cue || !current() || interrupting.current || ws.readyState !== WebSocket.OPEN || (clipsRef.current.active && !clipsRef.current.finished)) return;
+          const el = new Audio();
+          cue.el = el;
+          cue.url = URL.createObjectURL(oneMomentBlob());
+          el.src = cue.url;
+          el.onended = () => { if (cueRef.current === cue) cancelCue(); };
+          el.onerror = () => { if (cueRef.current === cue) cancelCue(); };
+          void el.play().catch(() => { if (cueRef.current === cue) cancelCue(); });
+        }, WAIT_CUE_MS);
+      };
       const record = (input: MediaStream) => {
         if (!current() || !withinTime()) {
           if (generation.current === turnGeneration && !listeningCaptureAllowed()) resetSession();
@@ -272,7 +464,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           const recorder = new MediaRecorder(input, mimeType ? { mimeType } : undefined);
           recorderRef.current = recorder;
           const type = recorder.mimeType || mimeType || 'audio/webm';
-          const startMessage = JSON.stringify({ type: 'start', mimeType: type, handsFree: continuous });
+          // streamSpeech: the server may speak the reply clip by clip while it is written (D354); a server that does not know it sends one file.
+          const startMessage = JSON.stringify({ type: 'start', mimeType: type, handsFree: continuous, streamSpeech: true });
           const audio: Blob[] = [];
           let finished = false;
           const live = () => current() && ws.readyState === WebSocket.OPEN;
@@ -313,6 +506,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
             finishRecording.current = null;
             stopMeter.current?.();
             stopMeter.current = null;
+            // The question is over and the reply has not begun: the hold goes on without a gap (D355).
+            setWaiting(true);
             setRecording(false);
             recorder.stop();
           };
@@ -328,7 +523,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
         }
       };
       const reopen = () => {
-        if (!continuous || !turnDone || reopening || replyUrlRef.current !== null || !current() || ws.readyState !== WebSocket.OPEN) return;
+        const clips = clipsRef.current;
+        if (!continuous || !turnDone || reopening || replyUrlRef.current !== null || (clips.active && !clips.finished) || !current() || ws.readyState !== WebSocket.OPEN) return;
         if (serverLimited || turns >= CAL_HANDS_FREE_MAX_TURNS) {
           fail(HANDS_FREE_LIMIT);
           return;
@@ -349,30 +545,70 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
         }, REPLY_SETTLE_MS);
       };
 
+      const onReplyFinished = (played: boolean) => {
+        replyFailed = !played;
+        reopen();
+      };
+
       ws.onopen = () => record(stream);
       ws.onmessage = (event) => {
         if (!current()) return;
         if (typeof event.data !== 'string') {
-          if (!interrupting.current) audioQueue.current.push(new Uint8Array(event.data as ArrayBuffer));
+          if (interrupting.current) return;
+          const bytes = new Uint8Array(event.data as ArrayBuffer);
+          // Between clipStart and clipEnd the audio is that clip's; otherwise it is the one file of an older server's reply.
+          const open = clipsRef.current.open;
+          if (open) open.chunks.push(bytes);
+          else audioQueue.current.push(bytes);
           return;
         }
-        const msg = JSON.parse(event.data) as { type: string; text?: string; message?: string; voice?: ReplyVoice; mimeType?: string; outcome?: string; replyId?: string; limitReached?: boolean };
+        const msg = JSON.parse(event.data) as { type: string; seq?: number; text?: string; message?: string; voice?: ReplyVoice; mimeType?: string; outcome?: string; replyId?: string; limitReached?: boolean };
         if (msg.type === 'transcript') {
           setTranscript(msg.text ?? null);
-          if (!continuous && !(msg.text ?? '').trim()) setBusy(false);
+          if (!(msg.text ?? '').trim()) {
+            setWaiting(false);
+            if (!continuous) setBusy(false);
+          } else if (!interrupting.current) {
+            // The model's wait begins here, and so does the cue's count (D355).
+            armCue();
+          }
         } else if (msg.type === 'speakingStart' && !interrupting.current) {
+          // The reply is on its way: no cue starts now, and one already playing goes on until the first clip is whole and plays (D355).
+          if (!cueRef.current?.el) cancelCue();
           const voice: ReplyVoice = msg.voice?.kind === 'narrator' ? msg.voice : { kind: 'cal' };
+          clipsRef.current = freshClips();
           replyVoiceRef.current = voice;
           replyMimeType.current = msg.mimeType ?? 'audio/mpeg';
           setReplyVoice(voice);
+          setWaiting(false);
           setSpeakingBoth(true);
+        } else if (msg.type === 'clipStart' && !interrupting.current && typeof msg.seq === 'number') {
+          if (!cueRef.current?.el) cancelCue();
+          const reply = clipsRef.current;
+          reply.active = true;
+          reply.onFinished = onReplyFinished;
+          reply.open = { seq: msg.seq, chunks: [] };
+        } else if (msg.type === 'clipEnd' && !interrupting.current) {
+          const reply = clipsRef.current;
+          const open = reply.open;
+          if (!open || open.seq !== msg.seq) return;
+          reply.open = null;
+          if (reply.finished) return;
+          reply.ready.set(open.seq, new Blob(open.chunks as BlobPart[], { type: replyMimeType.current }));
+          pumpClips(reply);
         } else if (msg.type === 'speakingEnd') {
           setSpeakingBoth(false);
-          if (!interrupting.current) playQueued((played) => {
-            replyFailed = !played;
-            reopen();
-          });
+          if (interrupting.current) return;
+          const reply = clipsRef.current;
+          if (reply.active) {
+            reply.ended = true;
+            pumpClips(reply);
+          } else {
+            playQueued(onReplyFinished);
+          }
         } else if (msg.type === 'turnDone') {
+          cancelCue();
+          setWaiting(false);
           if (msg.outcome === 'answered' && (continuous || !interrupting.current)) {
             if (typeof msg.replyId === 'string' && msg.replyId) optionsRef.current.onTurnDone?.(threadId, msg.replyId);
             else if (continuous) optionsRef.current.onTurnDone?.(threadId);
@@ -403,9 +639,18 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
         // A permission result from a pending follow-up must not open a recorder on a closed socket.
         generation.current += 1;
         clearTimers();
+        cancelCue();
+        setWaiting(false);
         wsRef.current = null;
         releaseMic();
         audioQueue.current = [];
+        // The clips already whole play out; one still arriving is lost, and nothing more will come.
+        const reply = clipsRef.current;
+        if (reply.active) {
+          reply.open = null;
+          reply.ended = true;
+          pumpClips(reply);
+        }
         setSpeakingBoth(false);
         setBusy(false);
         setRecording(false);
@@ -415,7 +660,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     } catch {
       fail('Could not use the microphone.');
     }
-  }, [clubId, conversationId, setSpeakingBoth, playQueued, resetSession, releaseMic, clearTimers]);
+  }, [clubId, conversationId, setSpeakingBoth, playQueued, pumpClips, resetSession, releaseMic, clearTimers, cancelCue]);
 
   const stop = useCallback(() => {
     if (!listeningCaptureAllowed()) {
@@ -429,14 +674,21 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     interrupting.current = true;
     disposeReply();
     setReplying(false);
+    setWaiting(false);
     setSpeakingBoth(false);
     setBusy(modeRef.current === 'hands-free');
     const ws = wsRef.current;
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'bargeIn' }));
   }, [setSpeakingBoth, disposeReply]);
 
+  // D169: Cal talking pauses the audiobook, and a solo player stays paused after. It is a local hold, not a shared Pause: in a
+  // listening party, sync waits until his reply has finished, then rejoins the party's clock (otherwise sync would restart the
+  // book over him within a second). One hold from the question to the end of the reply, with the wait cue inside it (D355).
+  const held = handsFree || recording || waiting || speaking || replying;
+  usePauseAudiobookWhile(held, { resumeAlone: false });
+
   const captureAllowed = useListeningCaptureAllowed();
   const supported = captureAllowed && supportsVoiceRecording();
   const handsFreeSupported = supported && typeof AudioContext === 'function';
-  return { supported, handsFreeSupported, handsFree, recording, speaking, replying, transcript, replyVoice, error, busy, start, stop, cancel: resetSession, bargeIn };
+  return { supported, handsFreeSupported, handsFree, recording, speaking, replying, held, transcript, replyVoice, error, busy, start, stop, cancel: resetSession, bargeIn };
 }

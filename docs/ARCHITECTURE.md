@@ -411,7 +411,9 @@ breakpoint that also caches it (tools render before system in the request).
 **Voice (D167, D169).** `/ws/cal/voice` runs STT -> the same `runChatTurn` -> streaming TTS over one
 WebSocket per conversation: push-to-talk or hands-free turns, `speakingStart`/`speakingEnd`
 messages the client uses to pause an audiobook while Cal talks, and a `bargeIn` message that aborts
-whatever is still being generated. Provider adapters (ElevenLabs, OpenAI, and a fake for tests) are
+whatever is still being generated. A client that asks (`streamSpeech` in its `start` message) is
+spoken to while Cal is still writing: after `speakingStart`, one `clipStart`/audio/`clipEnd` per
+sentence, each clip a whole file, then `speakingEnd` (D354). Provider adapters (ElevenLabs, OpenAI, and a fake for tests) are
 pluggable through config; `scripts/cal-voice-bench.ts` measures real latency to pick the default.
 
 **Cal's shelf (D163).** A member can feed Cal a PDF/EPUB/TXT/MD upload or a URL beyond the club's

@@ -8634,3 +8634,211 @@ playback-only. Dictation belongs to Siri.
 
 **Rejected.** Recording in the audio-entitlement app, including in an app-owned voice template,
 would require an audio session and entitlement combination that the CarPlay guide excludes.
+
+## D354. Cal speaks a spoken reply sentence by sentence while the model is still writing it
+
+**Decision.** A voice reply used to be spoken only after the model had written all of it, and the
+page played it only after all of its audio had arrived. With scripted speech-to-text (0.6 s), model
+(0.3 s to the first token, then 30 tokens a second, a three-sentence reply of 62 words) and
+text-to-speech (0.2 s to the first byte, then five times faster than the audio plays), the first
+audible sound came 8.8 s after the listener stopped talking (median of 12 runs), of which the scripted
+steps themselves took 8.79 s: they ran one after another, and the page could not start before the
+last byte.
+
+A client whose `start` message says `streamSpeech: true` now gets the reply as clips. The model's
+text deltas feed `SpeechSplitter` (`cal/voice/speech-splitter.ts`), which gives a piece as soon as it
+is certain: a sentence, or, for the first piece only, its first clause once 30 characters are written
+(a comma, semicolon, colon or dash), so the first sound comes sooner. It never cuts after "Dr.",
+"e.g." or an initial, inside "3.5", or before a lower-case word, never gives fewer than three words
+except at the end, and drops `[[cite:ID]]` markers (even split across deltas) and `[n]` footnotes as
+`textForSpeech` does. Text is not held for a whole paragraph: a line break ends a piece too (a list, lines
+with no full stop), so do the full-width 。！？ of Chinese and Japanese and the Arabic and Devanagari
+question mark and danda, and a piece is cut at the last space (or Chinese comma) once it passes 200
+characters, never inside a marker (the longest sentence measured is 128 characters, so a natural sentence
+is rarely cut inside). Every cut looks only at the text before it, so the pieces are the same however the
+text arrives in deltas (tested one character at a time and in random chunks). `StreamedSpeech` (`streamed-speech.ts`) speaks the pieces one at a time, in
+order, through the same `TtsProvider.speak` as before, so the narrator voice, the fixed seed, the
+spoken-reply cache and the cost log (one row per synthesis) all apply per sentence. The messages are
+`speakingStart` once, then for each sentence `clipStart` with a `seq` from 0, the clip's audio chunks
+and `clipEnd`, then `speakingEnd` once, in a `finally`. Each clip is a complete file. Only one
+synthesis runs at a time, so a long reply never opens a crowd of provider calls. Without the field the
+messages are exactly what they were (asserted in `test/cal-voice-stream.test.ts`), so a cached older
+page and the iOS shell on an older bundle keep working; the CarPlay path still speaks the whole reply.
+
+The page (`useCalVoice.ts`) collects the chunks between the markers into one Blob per clip and plays
+the clips in order on the one audio element it already used, the first as soon as its `clipEnd`
+arrives, at the narrator's rate and pitch for every clip. The reply is finished when `speakingEnd`
+has arrived and the last clip has ended, and only then does a hands-free session listen again. A
+barge-in, unmount, CarPlay connection or hidden tab drops the queue and ignores late clips; a clip that
+cannot play follows the existing failure path once. A server that sends no clip markers is played as
+one file at `speakingEnd`, as before.
+
+**What `runChatTurn` lets us trust (read, `cal/anthropic.ts`).** Text given to `onDelta` is never
+withdrawn. The retry on the fallback model happens only when no non-empty delta and no part of a
+stream has been seen (`visibleText`, `primaryStreamStarted`); a model failure after text is thrown, as
+the comment says ("never mix answers, replay executed tools, hide refusals"). Each tool round's text
+is added to the answer, so a round's opening words ("Let me check the shelf.") end up in the saved
+reply. The only differences between the deltas and the saved text are the citation markers
+(removed or turned into `[n]` footnotes, both unspoken), whitespace, and the newline between rounds.
+So speech never says anything the chat would not show, the spoiler gate is the same one (the deltas are
+what the text chat streams too), and the spoken text equals `textForSpeech` of the stored reply up to
+whitespace (asserted over the socket). `onRoundEnd` (new, optional) lets the pipeline speak a round's
+words while its tool runs. A model that hands over its text only in the final message (the test
+stand-in) has the reply spoken from the final text, so a missing delta never means a silent reply.
+Consent and access are checked before every synthesis (D272), as before the whole reply; a barge-in or a
+revoked consent starts no further clip and `speakingEnd` still arrives. A failure of the speech after
+some of it ends the speech, lets the reply be written and saved, then sends the error, as a failure
+after the text does. That also holds when a later tool round fails: the words of the first round have
+been heard and no reply is saved, the same as the text the chat streams before its error.
+
+**Measured** (`e2e/perf/cal-voice-latency.mts --stream both`, 12 runs each, interleaved from one
+build, load average under 6, headless Chromium, 16 cores): first audible audio 8823.6 ms p50 / 8831.6 ms
+p95 before, 2021.6 ms p50 / 2034.5 ms p95 after, 4.4 times sooner. Both are 17 to 29 ms above
+the sum of their scripted steps (STT, model, text-to-speech on the critical path): the saving is overlap,
+not faster parts. It misses the target of "STT + time to the model's first spoken piece + 400 ms" by
+353 ms: the scripted speech takes 0.2 s plus 0.53 s to make the 40 characters of the first clause, 0.74
+s against 0.4 s. Real ElevenLabs, timed with `cal-voice-bench --models` on Cal's voice (median of three,
+first byte / whole clip): Flash v2.5 132 / 188 ms for 60 characters and 142 / 354 ms for 177;
+Multilingual v2 (the narrator's model, D223) 290 / 326 ms and 528 / 624 ms. So a real first clause
+(about 40 characters) is whole in roughly 0.2 to 0.4 s, inside the target; the scripted provider is
+the slower one. Three real turns through the new path (real transcription, model and speech) were
+audible 4.4, 5.8 and 4.6 s after the listener stopped: nearly all of it the real model's time to its
+first words (first text at 4.1, 5.6 and 4.4 s), then 0.2 to 0.4 s to sound (0.37, 0.22 and 0.23 s). Played
+out in the browser with the scripted provider, which returns one WAV per sentence, every clip reached `playing`
+and `ended`, the audio played equalled the audio sent (22.53 s in four clips), and the longest silence between
+clips was 9 ms. That figure is for WAV clips: the real provider returns one MP3 per sentence, and the three
+real turns above were not played out through the browser, so the gap between consecutive real clips has not
+been measured.
+
+**Rejected.** *One long streamed file played through MediaSource*: the reason given when this was decided
+was that it is not available in the iOS web view the shell uses; that was not checked here, and it depends
+on the iOS versions the shell supports. *Decoding each clip with Web Audio and scheduling the clips back to
+back*: not built and not rejected on any measurement; it would avoid a gap between clips on one audio
+element and is the next thing to try if the gap proves audible. *The provider's own input-streaming WebSocket*: it ties Cal to one provider and its
+protocol, where the text-to-speech provider is pluggable (D167) and the narrator voice, cache and cost
+log work per request. *Waiting for the whole reply*: the measured 8.8 s. *Starting the next synthesis
+while one is still being delivered*: with a provider several times faster than speech there is nothing to
+gain, and it would need a bound on parallel calls.
+
+**Consequences and what is not proven.** A reply cached whole before is not found by per-sentence keys;
+a sentence said again in another reply now is. Cost is the same per character, so the provider's spend is still bounded by characters and by D273's turn
+caps; the number of requests per turn is one per sentence instead of one (a request has its own first-byte
+time). Prosody can change a little at a clip boundary, most at the first clause cut. The first-clause rule is a trade of smoothness for speed and
+can be raised if listeners notice. Not tested: a real iPhone web view playing consecutive clips on one
+element without a user gesture for each (the element has already played once from a gesture, and the
+older path already starts playback from a socket message, but this has not been tried on a device); the
+gap between consecutive real MP3 clips, and prosody at clip boundaries (encoder delay and padding per file
+can add silence or a click that the WAV figure does not show); the real-turn numbers have no old-path
+comparison (three turns were allowed on the new path).
+Tests: `speech-splitter.test.ts`, `cal-voice-stream.test.ts`, web `useCalVoice.test.ts`.
+
+## D355. A spoken turn's wait is the model's thinking: an opt-in fast mode for it, and a short local cue while it is silent
+
+**Decision.** Two changes, both for the voice path only; text chat, CarPlay and Siri are untouched, and
+the model, persona, tools, spoiler rule and every consent, access and spoiler check are as they were
+(D160, D167).
+
+1. `CAL_VOICE_SPEED=fast` (default `standard`) runs a spoken turn's model calls in the provider's fast
+   mode: the same model (`claude-opus-5-5` on the direct provider route only: a configured gateway or
+   base URL, even one that takes the plain model id, any provider-prefixed id and any other model run at
+   the standard speed and the request carries no speed field), the same thinking and effort, output at up
+   to 2.5 times the speed, at twice the price (8 and 40 USD per million tokens against 4 and 20, from the
+   provider's published prices on 2026-12-01, not from a bill). `runChatTurn` takes `fast: true` from the
+   voice pipeline only. If fast mode is rate limited (it has a limit of its own, and the code cannot tell
+   it from the account's) on a request that has written nothing yet, that one request is sent again, once,
+   at the standard speed, and the rest of the turn stays there; text or a tool call from an earlier round
+   is never repeated, and a rate limit after words of the same request is an error, as before. The cost
+   log counts fast tokens at twice the rate (at the speed the response reports, when it does) and marks a
+   row that has any as provider `anthropic-fast`, so the club and instance spend caps (D168) hold for what
+   is logged. It is off by default because it doubles what a spoken turn costs and an account may not
+   have it: the operator turns it on in `deploy/.env`. A misspelt value fails the configuration load, as
+   `CAL_EFFORT` does, and the server does not start.
+2. A short local "one moment" (the recording CarPlay already plays, kept once in `@bookclub/shared`) starts
+   in the web voice mode two seconds after the server's `transcript` message for the turn, if no reply has
+   begun. Counted from the transcript, because that is where the model's wait starts: counted from the end
+   of the question it would include the speech to text and fire on ordinary turns. Every voice turn that
+   reaches the model gets a non-empty `transcript` message (a turn that heard nothing sends an empty one,
+   a hands-free "stop" command none, and neither needs a cue). When the reply's first clip plays the cue fades out over about 150 ms
+   instead of being cut dead; a barge-in, an error, a turn that heard nothing, leaving the page or a
+   closing socket stop it at once; it never starts once `speakingStart` has arrived. It is no provider
+   call and says nothing about the answer. It shortens the silence, not the wait. The audiobook is held
+   (D169) by one hold that the voice hook takes when the question begins and lets go of when the reply is
+   over, with the cue inside it: the cue is not Cal's reply (`replying` stays false and the hands-free
+   status says Waiting for Cal) and its end is never a moment the audiobook can resume, which in a
+   listening party (where the shared clock restarts the book whenever the last hold lets go) it was
+   found, by reading the code and not by running a party, to do before this change. The recording's origin is not recorded in this repository: the clip arrived with
+   the CarPlay questions change (#68), whose message and decisions say nothing about how it was made or
+   under what terms, and the only trace in the file is an encoder tag in its header.
+
+**Where the 4 to 6 s went** (`scripts/cal-turn-bench.ts`: five spoken questions, each twice in a row, the
+real model, the real embeddings, a seeded demo book, the asker in chapter 6; milliseconds from "transcript
+ready"; every number below is the median of the turns it names; the raw runs are kept outside this repository, and
+the per-question numbers are in the table below). Our own work before the model request is 4 ms (history, access, consent, prompt, tools).
+The prompt cache works: all 7,147 tokens of tools and persona are read from it on every request, a second
+read for the second round of a tool turn. Retrieval happens only when the model asks for it (a tool call),
+and a tool call, embedding included, takes 184 ms from the end of the model's message to the next request.
+Round trips to the first words: a turn with no lookup is one model request (median first sentence 1.7 s of
+four turns); a turn that looks something up is two (median 7.0 s of six turns). What is slow is the model's
+own thinking: after the tool result it thought 5.1, 3.8, 5.7 and 3.9 s before its first word (a recap and a
+who-is-this, twice each), against 0.4 to 1.3 s in the first round of any turn and none after a short result.
+That, with about a second for the second round trip and 0.2 s of tool time, is the difference between a 2 s and a 7 to 10 s answer.
+
+**Measured, before and after** (real Anthropic model and embeddings, instant stand-ins for speech; first
+sound adds the 188 ms a first clip takes on `eleven_flash_v2_5`):
+
+| first sentence, ms | recap | who is X | club places | general | past my place |
+|---|---|---|---|---|---|
+| standard (2 runs) | 9299, 10202 | 6870, 7165 | 2103, 2403 | 1719, 1699 | 1573, 1998 |
+| fast (1 to 2 runs) | 4145, 5053 | 2749, 2929 | 1371, 1494 | 775 | 2604 |
+
+All 10 standard turns: first sentence p50 2253 ms, p95 9796 ms; first sound 2441 and 9984 ms. All 8 fast
+turns: p50 2677 ms, p95 4735 ms; first sound 2865 and 4923 ms. The p50 of the mixture says little (it moves
+with how many of the questions need a lookup: 6 of 10 and 6 of 8), and a p50 target of 2.5 s was already
+met before this change on this mix (2253 ms): what changed is the lookup turns, from a median 7018 ms to
+2839 ms, and the slowest, from 9796 to 4735 ms (the p95 of 8 to 10 turns is close to the slowest turn of
+them). The turns with no lookup say nothing either way: the two fast samples were 775 and 2604 ms and the
+four standard ones 1573 to 1998 ms. How the fast turns were measured: three of the eight ran through the
+product setting (`CAL_VOICE_SPEED=fast`) and five by rewriting the request in the bench, and only the three
+record `speed` in their request log (the other five carry fast mode by the request they were sent, which the
+timings agree with, but the file cannot show it). The run through the product setting stopped after three
+turns when the real-provider budget of the task was spent, so there are fewer turns than the ten asked for.
+Fast and standard turns were not interleaved: each set ran at its own time, on one machine, under whatever
+load the provider had then.
+
+The scripted latency harness (no provider; a stand-in for the speech to text that takes 600 ms) on the
+branch with the cue counted from the transcript: first audible 2025.3 ms p50 / 2031.6 ms p95 over 12 runs,
+against 2021.6 / 2034.5 before the cue, so nothing regressed, and the cue never plays there (the first
+words come at 1.3 s, well inside two seconds of the transcript). With the scripted model slowed to a first
+token at 1.9 s, the cue plays 2619 ms after the end of the question (the transcript came at 0.6 s), the
+reply's first clip is whole at about 3.62 s, the cue's volume begins to fall within about 3 ms of that, the
+cue is stopped about 125 ms later (3740 ms) and the reply is audible at 3626 ms (5 runs). With a first token
+at 2.7 s the cue plays through, ends by itself at 3804 ms, and the reply follows at 4424 ms, a silence of about
+0.6 s (5 runs). A server that does not speak clip by clip (the older whole-reply path) gets the cue at 2619 ms
+and the reply at 8824 ms (12 runs). The cue was played in headless Chromium only: nobody has heard it on a
+device, and a browser that refuses to start sound from a timer (iOS Safari after the microphone closes, for
+one) skips it without a message.
+
+**Rejected, with the evidence.**
+*Switching thinking off for speech* (what CarPlay's missing `thinking` field suggests): this model refuses
+it (`"thinking.type.disabled" is not supported for this model`), and leaving the field out still thinks (five
+turns, four with a thinking block, none faster). *A lower effort*: Cal already runs at `low`, the lowest.
+*Prompt caching*: it already hits on every request (above); nothing to move. *Warming the connection*: TCP
+and TLS to the provider are 8 and 41 ms from the host. *Work before the request*: 4 ms. *Retrieval for every
+turn in parallel with the first request*: it would put passages in front of the model that it did not ask for,
+changing what it sees and so how it answers, to save a tool call that takes 184 ms. *Starting a tool when its
+block closes rather than when the message ends*: the two are tens of milliseconds apart. *An output cap for
+speech* (CarPlay's 512): it does not move the first words, so it is left for its own change (a spoken reply has
+no cap today; thinking tokens count towards one). *Making the model say something while it looks things up*:
+that is a change to the persona. *Fast mode on by default*: see above.
+
+**What this does not settle.** Fast mode shortens the thinking; it does not remove it, so a lookup turn is still
+2.7 to 5 s to its first words, and the cue is what covers the silence. The cost log has always left prompt
+cache reads and writes out of its token counts (`usage.input_tokens` excludes them), so the logged cost is
+below the bill by the cached share; this change keeps that and doubles what it counts. Not measured: a real
+listener's cue on a device (a headless browser played it), and whether a spoken answer thinks less well in fast
+mode (the model is the same; the one question about the book's ending asked in fast mode was held back
+correctly, a single sample).
+Tests: `anthropic.test.ts`, `cal-voice-stream.test.ts`, `mantle.test.ts`, web `useCalVoice.test.ts`,
+`oneMoment.test.ts`, `CalPanel.test.tsx` and shared `one-moment.test.ts`; benches `scripts/cal-turn-bench.ts`
+(it stops before a turn the cap cannot hold) and `e2e/perf/cal-voice-latency.mts` (its probe tells the cue
+from the reply and records when the cue starts to fade).

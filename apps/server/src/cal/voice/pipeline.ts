@@ -1,4 +1,4 @@
-import { runChatTurn } from '../anthropic';
+import { fastModeFor, runChatTurn } from '../anthropic';
 import { calBackendConfig } from '../backend';
 import { requireClubCalConsent } from '../consent';
 import { DeterministicFakeChatModel } from '../fake-model';
@@ -13,6 +13,8 @@ import { chapterNameAt, formatPercent } from '@bookclub/shared';
 import { elevenLabsCostPerChar } from './elevenlabs';
 import { openAiCostPerChar } from './openai';
 import { narratorVoiceFor } from './narrator';
+import { SpeechSplitter } from './speech-splitter';
+import { StreamedSpeech } from './streamed-speech';
 import { transcribeAndLog } from './transcription';
 import { CAL_VOICE, type SttProvider, type TtsProvider, type TtsVoice } from './types';
 
@@ -28,13 +30,21 @@ export interface VoiceTurnInput {
   readonly audio: Uint8Array;
   readonly mimeType: string;
   readonly handsFree?: boolean;
+  /**
+   * The client asked for the reply to be spoken sentence by sentence while it is written (D354): each
+   * clip is announced by `onClipStart`, its audio goes through `onAudioChunk`, and `onClipEnd` closes it.
+   * Without it the whole reply is spoken in one stream after it is written, as before.
+   */
+  readonly streamSpeech?: boolean;
   readonly signal: AbortSignal;
   readonly verifyAccess?: () => void;
   readonly onTranscript?: (text: string) => void;
   readonly onTextDelta?: (text: string) => void;
   /** Who is speaking: Cal, or the book's narrator (D223), so the client can say so and match the listener's speed. */
   readonly onSpeakingStart?: (voice: SpokenVoice) => void;
+  readonly onClipStart?: (seq: number) => void;
   readonly onAudioChunk: (chunk: Uint8Array) => void;
+  readonly onClipEnd?: (seq: number) => void;
   readonly onSpeakingEnd?: () => void;
 }
 
@@ -111,26 +121,101 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
   // A thread begun aloud is named by its first question too (D183), as a typed one is.
   if (conversation && conversation.title === '') renameConversation(input.ctx.db, conversation.id, threadTitle(transcript));
 
-  const result = await runChatTurn(
-    // The same test stand-in text chat uses (routes/cal.ts): with CAL_TEST_FAKE_MODEL, voice never calls Anthropic either.
-    { ctx: input.ctx, config, embeddings: embeddingsProviderFor(config), model: config.CAL_TEST_FAKE_MODEL ? new DeterministicFakeChatModel() : undefined },
-    {
-      clubId: input.clubId,
-      userId: input.userId,
-      signal: input.signal,
-      checkConsent: verifyActive,
-      wholeSeries: input.wholeSeries,
-      contextLine: contextLineFor(input.ctx, input.userId, conversation?.book_id ?? null),
-      history,
-      message: transcript,
-      onDelta: input.onTextDelta,
-    },
-  );
-  verifyActive();
-  const reply = insertMessage(input.ctx.db, { conversationId: input.conversationId, role: 'assistant', content: result.content, wholeSeries: input.wholeSeries, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
+  const bookId = conversation?.book_id ?? null;
+  // D354: the reply is spoken as it is written. What the model writes is never withdrawn once given (runChatTurn's `onDelta`, `onRoundEnd`).
+  const splitter = input.streamSpeech ? new SpeechSplitter() : null;
+  const speech = splitter ? streamedSpeech(input, bookId, verifyActive) : null;
+  // What has been handed to the speaker, to compare with the finished reply.
+  let said = '';
+  const say = (pieces: readonly string[]) => {
+    said += pieces.join(' ');
+    speech?.offer(pieces);
+  };
+  try {
+    const result = await runChatTurn(
+      // The same test stand-in text chat uses (routes/cal.ts): with CAL_TEST_FAKE_MODEL, voice never calls Anthropic either.
+      { ctx: input.ctx, config, embeddings: embeddingsProviderFor(config), model: config.CAL_TEST_FAKE_MODEL ? new DeterministicFakeChatModel() : undefined },
+      {
+        clubId: input.clubId,
+        userId: input.userId,
+        signal: input.signal,
+        checkConsent: verifyActive,
+        // D355: the listener is waiting for the first words, and the model's thinking is most of that wait. Off unless the operator turns it on.
+        ...(fastModeFor(config) ? { fast: true as const } : {}),
+        wholeSeries: input.wholeSeries,
+        contextLine: contextLineFor(input.ctx, input.userId, bookId),
+        history,
+        message: transcript,
+        onDelta: (text) => {
+          input.onTextDelta?.(text);
+          if (splitter) say(splitter.push(text));
+        },
+        onRoundEnd: () => {
+          if (splitter) say(splitter.endRound());
+        },
+      },
+    );
+    verifyActive();
+    const reply = insertMessage(input.ctx.db, { conversationId: input.conversationId, role: 'assistant', content: result.content, wholeSeries: input.wholeSeries, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
 
-  await speakCalReply(input, conversation?.book_id ?? null, textForSpeech(result.content));
-  return { outcome: 'answered', replyId: reply.id };
+    if (splitter && speech) {
+      say(splitter.flush());
+      // A model that gave its text without streaming it (the test stand-in) still has its reply spoken: whatever the deltas did not cover.
+      const rest = unsaid(said, textForSpeech(result.content));
+      if (rest) {
+        const tail = new SpeechSplitter();
+        say([...tail.push(rest), ...tail.flush()]);
+      }
+      await speech.finish();
+    } else {
+      await speakCalReply(input, bookId, textForSpeech(result.content));
+    }
+    return { outcome: 'answered', replyId: reply.id };
+  } finally {
+    // A turn that failed or was called off stops its speech too; after a finished reply this does nothing.
+    await speech?.cancel();
+  }
+}
+
+/**
+ * What of the finished reply has not been said yet: the text after what was said, when what was said
+ * is the start of it (up to spacing). Empty when all of it was said, or when the two part ways: what
+ * was heard is never taken back, so nothing is added to it.
+ */
+function unsaid(said: string, reply: string): string {
+  const squash = (text: string) => text.replace(/\s+/g, '');
+  if (!squash(reply).startsWith(squash(said))) return '';
+  const heard = squash(said).length;
+  let seen = 0;
+  let at = 0;
+  while (at < reply.length && seen < heard) {
+    if (!/\s/.test(reply.charAt(at))) seen += 1;
+    at += 1;
+  }
+  return reply.slice(at);
+}
+
+/** The speaker of a reply spoken while it is written (D354): the same voice choice, cost log and consent check as `speakCalReply`, per clip. */
+function streamedSpeech(input: VoiceTurnInput, bookId: string | null, verify: () => void): StreamedSpeech {
+  const voice = replyVoiceFor(input.ctx, input.tts, bookId);
+  return new StreamedSpeech({
+    tts: input.tts,
+    voice,
+    signal: input.signal,
+    verify,
+    onStart: () => input.onSpeakingStart?.(spoken(voice)),
+    onClipStart: (seq) => input.onClipStart?.(seq),
+    onChunk: input.onAudioChunk,
+    onClipEnd: (seq) => input.onClipEnd?.(seq),
+    onEnd: () => input.onSpeakingEnd?.(),
+    onSynthesized: (text, fromCache) => logSpeechCost(input, voice, text, fromCache),
+  });
+}
+
+/** What a synthesis cost, logged once per request to the provider; a cache hit (D223) was already counted when it was first spoken. */
+function logSpeechCost(input: Pick<VoiceTurnInput, 'ctx' | 'tts' | 'clubId' | 'userId'>, voice: TtsVoice, text: string, fromCache: boolean): void {
+  const costUsd = fromCache ? 0 : text.length * costPerChar(input.tts.name);
+  logCost(input.ctx.db, { clubId: input.clubId, userId: input.userId, kind: 'voice_tts', provider: input.tts.name, model: voice.kind === 'narrator' ? voice.settings.modelId : input.tts.model, inputUnits: text.length, outputUnits: 0, costUsd });
 }
 
 /** Spoken replies share narrator selection, caching and cost accounting across transports. */
@@ -150,10 +235,8 @@ export async function speakCalReply(
       input.onAudioChunk(chunk);
     }
   } finally {
-    // Count a synthesis requested from the provider even if delivery was cancelled. A cache hit
-    // (D223) was already counted when this reply was first spoken.
-    const costUsd = cached ? 0 : speech.length * costPerChar(input.tts.name);
-    logCost(input.ctx.db, { clubId: input.clubId, userId: input.userId, kind: 'voice_tts', provider: input.tts.name, model: voice.kind === 'narrator' ? voice.settings.modelId : input.tts.model, inputUnits: speech.length, outputUnits: 0, costUsd });
+    // Count a synthesis requested from the provider even if delivery was cancelled.
+    logSpeechCost(input, voice, speech, cached);
     input.onSpeakingEnd?.();
   }
 }
