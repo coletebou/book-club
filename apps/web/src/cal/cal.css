@@ -110,7 +110,8 @@
   max-height: 140px;
 }
 
-.cal-mic.is-recording {
+.cal-mic.is-recording,
+.cal-mic.is-recording:hover {
   background: var(--danger);
   color: var(--on-gold);
 }
