@@ -617,6 +617,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
       // Push-to-talk keeps it between presses under the same rule (D362), for the idle window.
       const keepBetweenPresses = !continuous && mayKeepMicrophone;
       let watchSpeechEnd: typeof import('./speech-end').watchSpeechEnd | undefined;
+      let firstListenIdleMs: number | undefined;
       let watchSpeakOver: typeof import('./speak-over').watchSpeakOver | undefined;
       const params = new URLSearchParams({ clubId, conversationId: threadId });
       let ws: WebSocket;
@@ -680,7 +681,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
         }
       };
       /** `afterInterruption`: the listener's voice began this recording over Cal's reply, and it is not a question the member asked for. */
-      const record = (input: MediaStream, roomLevel?: number, afterInterruption = false) => {
+      const record = (input: MediaStream, roomLevel?: number, afterInterruption = false, firstListen = false) => {
         if (!current() || !withinTime()) {
           if (generation.current === turnGeneration && !listeningCaptureAllowed()) resetSession();
           return;
@@ -764,7 +765,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
               releaseRecorder();
               record(input);
             } else fail('Cal did not hear a question.');
-          }, roomLevel);
+          }, roomLevel, firstListen ? firstListenIdleMs : undefined);
         } catch (err) {
           fail(microphoneFailure(err, 'Could not start the microphone.'));
         }
@@ -969,7 +970,11 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
         attach(ws);
       }
 
-      watchSpeechEnd = continuous ? (await import('./speech-end')).watchSpeechEnd : undefined;
+      if (continuous) {
+        const speechEnd = await import('./speech-end');
+        watchSpeechEnd = speechEnd.watchSpeechEnd;
+        firstListenIdleMs = speechEnd.FIRST_LISTEN_IDLE_MS;
+      }
       watchSpeakOver = holdMicrophone ? await import('./speak-over').then((module) => module.watchSpeakOver, () => undefined) : undefined;
       const stream = await openMicrophone();
       if (!stream || !current()) return;
@@ -989,7 +994,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
         }
         attach(ws);
       }
-      record(stream);
+      record(stream, undefined, false, continuous);
     } catch (err) {
       fail(microphoneFailure(err, 'Could not use the microphone.'));
     }

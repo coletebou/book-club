@@ -611,3 +611,32 @@ describe('Cal voice when the page is hidden mid-reply (F13)', () => {
     expect(ws.close).toHaveBeenCalled();
   });
 });
+
+describe('Cal voice first listen (F15)', () => {
+  async function silentRoom() {
+    vi.useFakeTimers();
+    stubDevices(() => Promise.resolve(stream(track())));
+    vi.stubGlobal('AudioContext', class {
+      createMediaStreamSource = () => ({ connect() {} });
+      createAnalyser = () => ({ fftSize: 0, getFloatTimeDomainData: (samples: Float32Array) => samples.fill(0) });
+      resume = vi.fn().mockResolvedValue(undefined);
+      close = vi.fn().mockResolvedValue(undefined);
+    });
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await result.current.start(undefined, 'hands-free'); });
+    act(() => SlowSocket.last!.open());
+    return result;
+  }
+
+  it('waits 30 seconds for the first words of a conversation, not 12: someone who opened it to get ready is not cut off', async () => {
+    const result = await silentRoom();
+    await act(async () => { await vi.advanceTimersByTimeAsync(12_500); });
+    expect(result.current.error).toBeNull();
+    expect(result.current.recording).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(17_000); });
+    expect(result.current.error).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(result.current.error).toBe('Cal did not hear a question.');
+    expect(result.current.recording).toBe(false);
+  });
+});

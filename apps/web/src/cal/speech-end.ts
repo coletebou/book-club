@@ -6,6 +6,12 @@ const MIN_SPEECH_LEVEL = 0.02;
 const MIN_SPEECH_MS = 150;
 const END_SILENCE_MS = 1000;
 const IDLE_MS = 12_000;
+/**
+ * How long the first listen of a conversation waits for words (U2 F15): it opens as the panel does, from the player's "Ask Cal by voice",
+ * and a member who opened it to get ready, or to read, was cut off at 12 seconds with the book still paused. Later listens, mid-conversation,
+ * keep the shorter wait.
+ */
+export const FIRST_LISTEN_IDLE_MS = 30_000;
 const MAX_TURN_MS = 25_000;
 
 /**
@@ -13,7 +19,7 @@ const MAX_TURN_MS = 25_000;
  * has been listening already (D361: the listener spoke over Cal), is the room's level and stands in for the first
  * 300 ms of calibration, which a voice already speaking would otherwise be taken for.
  */
-export function watchSpeechEnd(stream: MediaStream, finish: (heard: boolean) => void, roomLevel?: number): () => void {
+export function watchSpeechEnd(stream: MediaStream, finish: (heard: boolean) => void, roomLevel?: number, idleMs = IDLE_MS): () => void {
   const tap = openLevelTap(stream, 512, { resume: true });
   const { analyser } = tap;
 
@@ -42,7 +48,7 @@ export function watchSpeechEnd(stream: MediaStream, finish: (heard: boolean) => 
 
     if (lastVoice !== null && now - lastVoice >= END_SILENCE_MS) {
       finish(true);
-    } else if (now - began >= (lastVoice === null ? IDLE_MS : MAX_TURN_MS)) {
+    } else if (now - began >= (lastVoice === null ? idleMs : MAX_TURN_MS)) {
       finish(lastVoice !== null);
     }
   }, SAMPLE_MS);
