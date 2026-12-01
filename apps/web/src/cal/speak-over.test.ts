@@ -15,7 +15,7 @@ import { SpeakOverDetector, watchSpeakOver } from './speak-over';
  * the detector's own sampling and thresholds decide. The truth of each run (when the listener began) is known to
  * the sample. A reply is played as three clips on one audio element, whose `src` changes between them, as a streamed
  * reply is (D354); a `captureStream()` taken during one clip carries that clip only, and goes silent after it, as
- * Chromium's does (the review of this row proved it). Cal's reference is what a page reads from his player, with
+ * Chromium's does. Cal's reference is what a page reads from his player, with
  * no delay; in "flag" mode the player cannot be read and only its running is known.
  *
  * Leak levels are the part this cannot know: 20 to 40 dB below what is played is what a working echo canceller

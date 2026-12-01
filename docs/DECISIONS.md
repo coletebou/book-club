@@ -9032,7 +9032,7 @@ samples, 85 ms) and Cal's. Cal's level is read from the player where the browser
 on the reply element and on the wait cue's, which does not change what is heard); where it does not, Cal is
 taken to play at a fixed level whenever a player runs. A streamed reply (D354) plays one clip after another
 on the one element, changing its `src` for each, and a captured stream stays with the track it was made
-with, which goes dead after its clip (the review of this row showed it in Chromium: the analyser read 0
+with, which goes dead after its clip (in Chromium the analyser read 0
 while the clip played at full level, and the rule fell back to a plain level test). So the tap lasts one
 source: when the element's source changes the old one is dropped and a new one made from a fresh
 `captureStream()`, and until that one has filled its window (100 ms) or while it has no live audio track
@@ -9056,8 +9056,9 @@ the source changing between them, with a `captureStream` that goes dead after th
 failure above: a tap built once per element, which passed when measured with one clip, gives 4 of 10 echo
 runs called a listener, at -8 to -14 dB, with this model). With the reference: no false call in 30 of 30 echo runs,
 and the voice heard 35 to 185 ms after it became audible in 30 of 30. Without it: no false call in 30 of
-30, and the voice heard in 7 of the 10 within 300 ms at every alignment; the other three are over leaks of
--8 and -10 dB with loud voices, and the quietest voice at one alignment. A plain level test (the shipped
+30, and the voice heard in 25 of the 30 runs and within 300 ms in 24 of them (one of the 25 was heard at
+405 ms); the five it missed are the two voices
+over leaks of -8 and -10 dB, as loud as the leak. A plain level test (the shipped
 speech test, with no idea what Cal plays) calls three of the ten echo runs a listener. Beyond this range
 the rule gives way, as no level rule can: at -6 dB, with the reference, 5 of 10 echo runs are called a
 listener, and at -8 dB, 1 of 10. The sweep is in the report of row Q3.

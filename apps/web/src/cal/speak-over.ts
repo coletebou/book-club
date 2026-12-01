@@ -139,7 +139,7 @@ export function watchSpeakOver(
   const taps = new WeakMap<HTMLMediaElement, ReferenceTap>();
   /**
    * A streamed reply (D354) changes the element's `src` for every clip, and a captured stream stays with the track it was
-   * made with: that track goes dead after the clip it was taken in (the review of this row proved it in Chromium). So a tap
+   * made with: that track goes dead after the clip it was taken in (measured in Chromium). So a tap
    * lasts one source; when the source changes the old one is dropped and a new one is made from a fresh `captureStream()`.
    */
   const tap = (el: HTMLMediaElement, now: number): ReferenceTap => {
