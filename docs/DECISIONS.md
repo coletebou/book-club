@@ -8548,7 +8548,10 @@ The broker asks the server for private-note capability before sending text. A di
 uses the existing authenticated comment handler. A server without the visibility contract
 refuses that URL, so an old deployment or rollback cannot silently treat the note as public.
 The private path requires the current account and exact audible locator and checks that the
-row was stored as private before committing. The player-lane visibility contract keeps private
+row was stored as private before committing. If a background save wins between confirmation
+and submission, Siri retries once at a saved locator within one second on the same edition
+and track. A replay uses the same invocation ID and returns the existing private note even
+after progress has moved. The player-lane visibility contract keeps private
 notes author-only on every read path. If that contract is absent, Siri reports that private
 notes are unavailable. Cancelling before submission leaves no note. A save already committed
 when Siri stops is a private note, and the UUID prevents duplicate writes of that invocation.

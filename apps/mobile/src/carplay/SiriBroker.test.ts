@@ -79,6 +79,54 @@ describe('Siri’s bridge to authenticated live audiobook actions', () => {
     expect(finish).toHaveBeenCalledWith(note.id, 'Private note saved');
   });
 
+  it.each([13_500, 15_500])('retries the same private note after an autosave moves the place to %i ms', async (ms) => {
+    const { broker, engine, fetch, finish } = setup();
+    const locator = { ...here.locator, ms };
+    fetch
+      .mockResolvedValueOnce(Response.json({ visibility: 'private' }))
+      .mockResolvedValueOnce(Response.json({ error: { code: 'place_unavailable' } }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ mine: { editionId: here.editionId, locator } }))
+      .mockResolvedValueOnce(new Response(null, { status: 201 }));
+    await broker.handle(note);
+    expect(fetch.mock.calls.map(([url, opts]) => [url, opts?.method ?? 'GET'])).toEqual([
+      [privatePath, 'GET'], [privatePath, 'POST'], ['https://books.test/api/books/book123/progress', 'GET'], [privatePath, 'POST'],
+    ]);
+    const initial = JSON.parse(fetch.mock.calls[1]![1]?.body as string) as Record<string, unknown>;
+    expect(initial).toMatchObject({ locator: here.locator, clientId: note.id });
+    expect(JSON.parse(fetch.mock.calls[3]![1]?.body as string)).toEqual({ ...initial, locator });
+    expect(engine.flushPlace).toHaveBeenCalledOnce();
+    expect(finish).toHaveBeenCalledWith(note.id, 'Private note saved');
+  });
+
+  it.each([
+    { editionId: here.editionId, locator: { ...here.locator, ms: 15_501 } },
+    { editionId: here.editionId, locator: { ...here.locator, track: 3 } },
+    { editionId: 'other-edition', locator: here.locator },
+  ])('does not retry the note outside the confirmed edition, track or drift window', async (mine) => {
+    const { broker, fetch, finish } = setup();
+    fetch
+      .mockResolvedValueOnce(Response.json({ visibility: 'private' }))
+      .mockResolvedValueOnce(Response.json({ error: { code: 'place_unavailable' } }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ mine }));
+    await broker.handle(note);
+    expect(fetch.mock.calls.filter(([, opts]) => opts?.method === 'POST')).toHaveLength(1);
+    expect(finish).toHaveBeenCalledWith(note.id, 'Listening place has changed');
+  });
+
+  it('does not retry if the player seeks while the saved-place read is in flight', async () => {
+    const { broker, engine, fetch, finish } = setup();
+    fetch
+      .mockResolvedValueOnce(Response.json({ visibility: 'private' }))
+      .mockResolvedValueOnce(Response.json({ error: { code: 'place_unavailable' } }, { status: 409 }))
+      .mockImplementationOnce(async () => {
+        engine.listeningPlaceRevision.mockReturnValue(2);
+        return Response.json({ mine: { editionId: here.editionId, locator: here.locator } });
+      });
+    await broker.handle(note);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(finish).toHaveBeenCalledWith(note.id, 'Listening place has changed');
+  });
+
   it('refuses to write when the server does not explicitly promise private notes', async () => {
     const { broker, engine, fetch, finish } = setup();
     fetch.mockResolvedValueOnce(Response.json({ enabled: true }));

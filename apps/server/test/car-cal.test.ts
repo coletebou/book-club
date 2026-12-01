@@ -167,7 +167,7 @@ describe('Cal’s spoken answers for CarPlay', () => {
     const headers = await userHeader(member);
     await savedProgress(member);
     const route = `/api/books/${bookId}/comments/private`;
-    const body = { editionId, locator: at(0.55), text: 'Siri keeps this note private', visibility: 'private' };
+    const body = { editionId, locator: at(0.55), text: 'Siri keeps this note private', visibility: 'private', clientId: 'siri-note-replay' };
     const capability = await member.get(route, headers);
     const hasContract = app.ctx.db.all<{ name: string }>('PRAGMA table_info(comments)').some((column) => column.name === 'visibility');
     if (hasContract) {
@@ -177,10 +177,16 @@ describe('Cal’s spoken answers for CarPlay', () => {
       const created = await member.post(route, body, headers);
       expect(created.statusCode).toBe(201);
       expect(created.json()).toMatchObject({ visibility: 'private', text: body.text });
+      await member.json(member.put(`/api/books/${bookId}/progress`, { editionId, locator: at(0.62), readSpans: [], at: Date.now() + 100 }), 200);
+      const replay = await member.post(route, body, headers);
+      expect(replay.statusCode).toBe(200);
+      expect(replay.json()).toMatchObject({
+        id: created.json<{ id: string }>().id, visibility: 'private', text: body.text, locator: body.locator,
+      });
       const view = `/api/books/${bookId}/comments/view`;
       const authorView = await member.post(view);
       expect(authorView.statusCode).toBe(200);
-      expect(authorView.body).toContain(body.text);
+      expect(authorView.json<{ text?: string }[]>().filter((note) => note.text === body.text)).toHaveLength(1);
       const clubView = await owner.post(view);
       expect(clubView.statusCode).toBe(200);
       expect(clubView.body).not.toContain(body.text);

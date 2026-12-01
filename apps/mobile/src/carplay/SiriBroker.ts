@@ -1,7 +1,8 @@
 import { LIMITS, SIRI_CAL_QUESTION_MAX } from '@bookclub/shared';
 import { type SiriAction } from '../../modules/book-club-native';
 import { type LiveAudioPlace, type NativeAudioEngine } from '../audio/NativeAudioEngine';
-import { CarCalError, requestSiriCal } from './CarCal';
+import { CarCalError, carResponseCode, requestSiriCal } from './CarCal';
+import { nearbySavedAudioLocator, readSavedAudioProgress } from './savedAudioPlace';
 
 interface SiriBrokerDeps {
   readonly engine: Pick<NativeAudioEngine, 'livePlace' | 'flushPlace' | 'listeningPlaceRevision'>;
@@ -60,7 +61,8 @@ export class SiriBroker {
     if (!text || text.length > (cal ? SIRI_CAL_QUESTION_MAX : LIMITS.commentText)) {
       return cal ? 'Ask a shorter question' : 'Dictate a shorter note';
     }
-    const url = `${this.deps.serverUrl.replace(/\/$/, '')}/api/books/${encodeURIComponent(here.bookId)}/comments/private`;
+    const bookUrl = `${this.deps.serverUrl.replace(/\/$/, '')}/api/books/${encodeURIComponent(here.bookId)}`;
+    const url = `${bookUrl}/comments/private`;
     const request = { credentials: 'include' as const, signal, headers: { 'x-bookclub-user': here.userId } };
     try {
       if (!cal) {
@@ -79,15 +81,24 @@ export class SiriBroker {
         const { answer } = await requestSiriCal(this.deps.serverUrl, this.deps.fetch, here, text, signal);
         return this.samePlayback(here, revision) ? answer : 'Listening place has changed';
       }
-      const result = await this.deps.fetch(url, {
+      const submit = (locator: LiveAudioPlace['locator']) => this.deps.fetch(url, {
         ...request, method: 'POST', headers: { ...request.headers, 'content-type': 'application/json' },
-        body: JSON.stringify({ editionId: here.editionId, locator: here.locator, text, visibility: 'private', clientId: id }),
+        body: JSON.stringify({ editionId: here.editionId, locator, text, visibility: 'private', clientId: id }),
       });
+      let result = await submit(here.locator);
+      let code = await carResponseCode(result);
+      if (code === 'place_unavailable' && !signal.aborted && this.samePlayback(here, revision)) {
+        const progress = await readSavedAudioProgress(this.deps.fetch, bookUrl, request);
+        const locator = nearbySavedAudioLocator(here, progress);
+        if (locator && !signal.aborted && this.samePlayback(here, revision)) {
+          result = await submit(locator);
+          code = await carResponseCode(result);
+        }
+      }
       if (result.status === 401) return 'Sign-in required';
       if (result.status === 404) return 'Private notes are unavailable';
       if (result.status === 409) {
-        const detail = await result.json().catch(() => null) as { error?: { code?: unknown } } | null;
-        return detail?.error?.code === 'session_changed' ? 'Sign-in required' : 'Listening place has changed';
+        return code === 'session_changed' ? 'Sign-in required' : 'Listening place has changed';
       }
       return result.ok ? 'Private note saved' : 'Could not save your note';
     } catch (error) {

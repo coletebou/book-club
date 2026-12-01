@@ -232,16 +232,10 @@ export function readingRoutes(app: FastifyInstance, ctx: AppContext): void {
     const body = parse(CreateCommentBodySchema, request.body);
     if (privateOnly) {
       if (request.headers[EXPECTED_USER_HEADER] !== user.id) throw conflict('Sign-in required.', 'session_changed');
-      if (!('visibility' in body) || body.visibility !== 'private' || !body.text || body.mediaIds?.length || body.reaction || body.endLocator || body.quote) {
+      if (!('visibility' in body) || body.visibility !== 'private' || body.locator.kind !== 'audio'
+        || !body.text || body.mediaIds?.length || body.reaction || body.endLocator || body.quote) {
         throw badRequest('A private Siri note needs text at one listening place.');
       }
-      const progress = progressFor(ctx.db, user.id, book.id);
-      const saved = AudioLocatorSchema.safeParse(fromJson<unknown>(progress?.locator_json ?? 'null', null));
-      if (progress?.edition_id !== body.editionId || !saved.success || body.locator.kind !== 'audio'
-        || saved.data.track !== body.locator.track || saved.data.ms !== body.locator.ms) {
-        throw conflict('Listening place has not synced.', 'place_unavailable');
-      }
-      if (request.raw.aborted) throw conflict('Note cancelled.', 'request_cancelled');
     }
     if (body.clientId) {
       const existing = commentByClientId(ctx.db, user.id, body.clientId);
@@ -252,6 +246,15 @@ export function readingRoutes(app: FastifyInstance, ctx: AppContext): void {
         if (existing.visibility !== (body.visibility ?? 'club')) throw conflict('That client id belongs to a comment with different visibility.');
         if (existing.visibility === 'private') reply.header('Cache-Control', 'private, no-store');
         return reply.code(200).send(toCommentView(existing, true, null, null, mediaForComment(ctx.db, existing.id)));
+      }
+    }
+    // A replay of a committed note succeeds even if background playback has since changed the place.
+    if (privateOnly) {
+      const progress = progressFor(ctx.db, user.id, book.id);
+      const saved = AudioLocatorSchema.safeParse(fromJson<unknown>(progress?.locator_json ?? 'null', null));
+      if (progress?.edition_id !== body.editionId || !saved.success || body.locator.kind !== 'audio'
+        || saved.data.track !== body.locator.track || saved.data.ms !== body.locator.ms) {
+        throw conflict('Listening place has not synced.', 'place_unavailable');
       }
     }
     const edition = requireReadyEdition(book, body.editionId, ctx);
