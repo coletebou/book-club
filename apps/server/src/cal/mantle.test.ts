@@ -32,6 +32,16 @@ describe('explicit Mantle client configuration', () => {
     for (const bad of ['0', '511', '16001', '2048.5', 'nonsense']) expect(() => loadConfig({ ...BASE, CAL_VOICE_MAX_OUTPUT_TOKENS: bad })).toThrow();
   });
 
+  it('caps the characters of a spoken reply at 2000 unless the operator says otherwise, and takes an empty variable as not set (D357)', () => {
+    expect(loadConfig(BASE).CAL_VOICE_MAX_SPOKEN_CHARS).toBe(2000);
+    // An empty variable (a bare environment, or compose without its default) is not set, as for the token cap.
+    expect(loadConfig({ ...BASE, CAL_VOICE_MAX_SPOKEN_CHARS: '' }).CAL_VOICE_MAX_SPOKEN_CHARS).toBe(2000);
+    expect(loadConfig({ ...BASE, CAL_VOICE_MAX_SPOKEN_CHARS: '400' }).CAL_VOICE_MAX_SPOKEN_CHARS).toBe(400);
+    expect(loadConfig({ ...BASE, CAL_VOICE_MAX_SPOKEN_CHARS: '20000' }).CAL_VOICE_MAX_SPOKEN_CHARS).toBe(20000);
+    // Out of range or not a whole number: refused, not clamped.
+    for (const bad of ['0', '399', '20001', '1500.5', '-5', 'abc']) expect(() => loadConfig({ ...BASE, CAL_VOICE_MAX_SPOKEN_CHARS: bad })).toThrow();
+  });
+
   it('rejects ambient custom headers before either auth mode can send a polluted request', () => {
     vi.stubEnv('ANTHROPIC_CUSTOM_HEADERS', 'aUtHoRiZaTiOn: Bearer wrong\nX-Api-Key: wrong\nX-Gateway-Tenant: wrong');
     for (const mode of ['api-key', 'bearer']) {
