@@ -446,8 +446,10 @@ more to configure.
 
 Every embedding batch, chat turn and voice call is logged to `cal_cost_log` with its provider's
 published price; `CAL_MONTHLY_SPEND_CAP_USD` blocks new Cal turns for a club once its calendar-
-month total reaches it (D168). Measured embedding/vector-search and voice-provider latency
-numbers: docs/DECISIONS.md D161 and D167.
+month total reaches it (D168). Every club's Cal spend together has a cap of its own,
+`CAL_INSTANCE_MONTHLY_SPEND_CAP_USD` (default 100, D176); `deploy/compose.yaml` does not pass it
+on, so a deploy runs at that default unless its compose file is overridden. Measured
+embedding/vector-search and voice-provider latency numbers: docs/DECISIONS.md D161 and D167.
 
 ## Agents in chat: an agent of another service, @-mentioned
 

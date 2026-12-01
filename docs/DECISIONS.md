@@ -2833,6 +2833,9 @@ Benchmarking effort went to the providers that actually fit the chosen architect
 the brief asked for real numbers against real APIs, not a guess from reputation; `cal-voice-bench.ts`
 exists specifically so this call is made from evidence.
 
+*Update 2026-12-01: `whisper-1` is what was measured above. The OpenAI speech-to-text adapter now sends
+`gpt-transcribe` (D280); `tts-1` and ElevenLabs' models are unchanged.*
+
 ## D168. Spend caps and rate limits: logged cost, a monthly cap per club, a per-minute cap per user
 
 **Decision.** Every embedding batch, chat turn, and voice STT/TTS call logs its cost
@@ -2861,6 +2864,12 @@ playback at a moment the listener did not choose, which is worse than making the
 **Rejected.** *Lowering volume instead of pausing*: still audible under Cal's voice, muddying both;
 full pause is simpler and matches the existing interruption behaviour. *Auto-resume*: a surprising
 autoplay the member did not ask for, especially were they to put the phone down mid-conversation.
+
+*Update 2026-12-01 (D355): the pause is no longer taken at `speakingStart` through `useAudio().pause()`.
+`usePauseAudiobookWhile(held, { resumeAlone: false })` holds the audiobook from the moment the listener
+starts a question (a push-to-talk press, or a hands-free session) until the reply is over, so the book is
+already paused when Cal speaks. A solo player still stays paused afterwards; a listening party rejoins the
+shared clock when the last hold lets go.*
 
 ---
 
@@ -8828,7 +8837,7 @@ turn in parallel with the first request*: it would put passages in front of the 
 changing what it sees and so how it answers, to save a tool call that takes 184 ms. *Starting a tool when its
 block closes rather than when the message ends*: the two are tens of milliseconds apart. *An output cap for
 speech* (CarPlay's 512): it does not move the first words, so it is left for its own change (a spoken reply has
-no cap today; thinking tokens count towards one). *Making the model say something while it looks things up*:
+no cap today; thinking tokens count towards one; update 2026-12-01: D357 is that change). *Making the model say something while it looks things up*:
 that is a change to the persona. *Fast mode on by default*: see above.
 
 **What this does not settle.** Fast mode shortens the thinking; it does not remove it, so a lookup turn is still
