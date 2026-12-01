@@ -220,3 +220,50 @@ describe('Cal voice microphone refusals (F3)', () => {
     expect(result.current.error).toMatch(/microphone access is blocked/i);
   });
 });
+
+describe('Cal voice socket closing (F2)', () => {
+  const afterClose = async (code: number, reason = '', beforeClose?: (ws: SlowSocket) => void) => {
+    stubDevices(() => Promise.resolve(stream(track())));
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await result.current.start(); });
+    const ws = SlowSocket.last!;
+    act(() => ws.open());
+    act(() => { result.current.stop(); });
+    act(() => { ws.say({ type: 'transcript', text: 'a question' }); });
+    beforeClose?.(ws);
+    act(() => ws.shut(code, reason));
+    return result.current;
+  };
+
+  it('says the connection dropped when the socket closes while the answer is awaited', async () => {
+    const state = await afterClose(1011);
+    expect(state.error).toBe('Cal’s connection dropped. Try again.');
+    expect(state.busy).toBe(false);
+  });
+
+  it('says the chat is gone when the server closes with 4004 for a conversation that is not there', async () => {
+    expect((await afterClose(4004, 'conversation not found')).error).toBe('This chat is gone. Start a new chat.');
+  });
+
+  it.each(['voice is not configured on this server', 'cal is not set up on this server'])('says voice is not set up, and to type, on 4004 "%s"', async (reason) => {
+    expect((await afterClose(4004, reason)).error).toBe('Voice isn’t set up on this server right now. Type your question.');
+  });
+
+  it('says the connection dropped for 4000 as well', async () => {
+    expect((await afterClose(4000, 'clubId and conversationId are required')).error).toBe('Cal’s connection dropped. Try again.');
+  });
+
+  it('says nothing when a socket that had finished its turn is closed (the server letting go of an idle one)', async () => {
+    const state = await afterClose(1000, '', (ws) => { act(() => ws.say({ type: 'turnDone', outcome: 'answered' })); });
+    expect(state.error).toBeNull();
+  });
+
+  it('says the connection dropped when it closes while recording', async () => {
+    stubDevices(() => Promise.resolve(stream(track())));
+    const { result } = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await result.current.start(); });
+    act(() => { SlowSocket.last!.open(); SlowSocket.last!.shut(1006); });
+    expect(result.current.error).toBe('Cal’s connection dropped. Try again.');
+    expect(result.current.recording).toBe(false);
+  });
+});

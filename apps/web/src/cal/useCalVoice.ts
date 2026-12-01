@@ -32,6 +32,9 @@ const HANDS_FREE_LIMIT = 'Hands-free listening ended. Tap Talk hands-free to sta
 const CAL_CONNECT_TIMEOUT_MS = 8_000;
 /** What the browser's refusal of the microphone is told as (F3): where to change it, and the way round it. */
 const MICROPHONE_BLOCKED = "Cal can't hear you because microphone access is blocked. Allow the microphone for this site in your browser settings, or type your question.";
+const CONNECTION_DROPPED = 'Cal’s connection dropped. Try again.';
+const CHAT_GONE = 'This chat is gone. Start a new chat.';
+const VOICE_NOT_SET_UP = 'Voice isn’t set up on this server right now. Type your question.';
 const CONNECT_FAILED = 'Could not reach Cal. Check your connection and try again.';
 /** The sentence for a microphone request or recorder that threw: a refusal says how to allow it, a missing or busy one says so, anything else keeps `fallback`. */
 function microphoneFailure(error: unknown, fallback: string): string {
@@ -833,7 +836,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           }
         };
         socket.onerror = () => fail('Lost the connection to Cal.');
-        socket.onclose = ({ code }) => {
+        socket.onclose = ({ code, reason }) => {
           if (!current()) return;
           if (code === 4001 || code === 4003 || code === 4010) {
             fail(code === 4010 ? HANDS_FREE_LIMIT : code === 4001 ? 'Sign in again to talk to Cal.' : 'Voice access ended. Check your club membership or Cal AI access.');
@@ -859,6 +862,11 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           setBusy(false);
           setRecording(false);
           setHandsFree(false);
+          setConnecting(false);
+          // A turn still under way when the socket went has no answer to wait for, and a server that refused the conversation or
+          // the voice says so: the panel does not reset in silence (F2). A socket that had finished its turn closes quietly.
+          if (code === 4004) setError(/conversation/i.test(reason ?? '') ? CHAT_GONE : VOICE_NOT_SET_UP);
+          else if (!turnDone) setError(CONNECTION_DROPPED);
           // The audio already queued for a completed answer can keep playing after a normal close.
         };
       };
