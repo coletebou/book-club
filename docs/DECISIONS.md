@@ -8842,3 +8842,63 @@ Tests: `anthropic.test.ts`, `cal-voice-stream.test.ts`, `mantle.test.ts`, web `u
 `oneMoment.test.ts`, `CalPanel.test.tsx` and shared `one-moment.test.ts`; benches `scripts/cal-turn-bench.ts`
 (it stops before a turn the cap cannot hold) and `e2e/perf/cal-voice-latency.mts` (its probe tells the cue
 from the reply and records when the cue starts to fade).
+
+## D357. A spoken turn has an upper bound: an output cap suited to speech, a cap on the characters read aloud, and a line that says so
+
+**Decision.** For the voice path only (text chat, CarPlay and Siri are as they were, D168 and D355), a spoken
+turn is bounded twice, and when either bound cuts a reply the listener is told in one short line instead of
+hearing it stop.
+
+1. `CAL_VOICE_MAX_OUTPUT_TOKENS` (default 2048, from 512 to 16000; a value outside that, or not a whole
+   number, stops the server from starting) is the most tokens one model request of a spoken turn may write,
+   thinking included. `runChatTurn` takes it as `maxRoundTokens` and sends it as `max_tokens` with adaptive
+   thinking and the configured effort kept: `maxOutputTokens` (CarPlay's 512) is a different thing, it drops
+   thinking, and this model cannot run without it (D355). Without the field the model's own 16000 stays. It is
+   per request, so a turn of six tool rounds can write at most six times as much: 12288 tokens, against 96000.
+2. `CAL_VOICE_MAX_SPOKEN_CHARS` (default 2000, from 400 to 20000) is the most characters of one reply that are
+   read aloud. On the streamed path (D354) `StreamedSpeech` counts the pieces it is given (joined with a
+   space); the first piece that would pass the cap, and every piece after it, is dropped. On the whole-reply
+   path the text is cut after the last whole sentence that fits (`capSpoken`; a first sentence longer than the
+   cap is cut at a word, since there is no whole sentence to give). Pieces are sentences, so the cut falls
+   between sentences. The model is not stopped: it goes on writing, and the stored reply and the text shown
+   in the chat are whole, which is what the line says ("The rest is in the chat"). The spoiler gate, citations,
+   access and consent checks are not touched: the line is spoken as a clip like any other, so it is checked
+   before it is synthesized and it is logged in the cost log with the rest.
+3. A round that stops at `max_tokens` ends wherever the model was. `runChatTurn` reports it (`truncated`, and
+   the round's `stop_reason` to `onRoundEnd`); the splitter speaks the whole sentences written and drops the
+   fragment (`endRoundTruncated`), the whole-reply path cuts at the last whole sentence (`wholeSentences`),
+   and one line follows. When the model ran out of room before one whole sentence, the line is different and
+   says so.
+4. The hand-off lines are the same text every time, plain, with no model call (so a cut turn costs no more
+   than the cap says and the text-to-speech cache holds them): after the character cap, "That is as much as I
+   will read aloud. The rest is in the chat."; after the token cut, "I had to stop there. Ask me to go on and
+   I will."; with nothing to read, "I ran out of room before I could answer. Please ask again, perhaps more
+   briefly." One line per turn: when both bounds cut, the character cap's is the one said. The line is not
+   counted in the cap, and it is English whatever the language of the reply.
+5. The cut is recorded where the turn's outcome already goes: `runVoiceTurn` returns `spokenCut:
+   'characters' | 'tokens'` (absent when the whole reply was read), `turnDone` carries it to the client (the
+   web client ignores fields it does not know), and an info line is logged. No migration: the cost log has no
+   column for an outcome, and the cost it holds (what was synthesized, what the model wrote) is already the
+   truth for a cut turn.
+
+**Chosen from data** (the real model, `claude-opus-5-5`, effort `low`, the voice benches of 2026-11-30 and 12-01; the raw runs are kept
+outside this repository). Output tokens per model request, thinking included: 18 requests over 13 turns,
+29 to 681 (the largest is the last round of a three-round recap); per turn 129 to 1028 in all. So 2048 is three
+times the largest request seen, cuts none of the 18, and lowers the worst case of one request from 16000 to
+2048. Characters of a spoken reply, 8 turns with stored text: 237, 379, 569, 724, 820, 837, 1311, 1428; ten
+turns of the baseline synthesized 7649 characters in all (mean 765); a real run, 1575 over three turns. So
+2000 is 1.4 times the longest and cuts none of the 8 (1500 would cut none either, 1000 would cut the two
+recaps). At the text-to-speech price in use (about 0.05 USD per 1000 characters on `eleven_flash_v2_5`) the worst
+case of one turn goes from about 64000 characters (a 16000 token reply at about 4 characters a token, about
+3.2 USD) to 2000 (about 0.10 USD).
+
+**What this does not settle.** Not measured: how long the model thinks on a hard question or at a higher
+`CAL_EFFORT` (an operator who raises the effort may need to raise the token cap, or a deep question will end
+in the "ran out of room" line), and how often real replies meet either cap once members use it. A piece that
+the splitter already cut inside one very long sentence (its 200-character rule) was spoken before the model ran
+out of room and cannot be taken back, so a token cut can follow half of such a sentence. The hand-off lines were
+written for English and no listener has heard them on a device. Reading a cut reply aloud does not stop the model,
+so a reply cut by the character cap is still paid for in full; stopping it early is a separate change, since the
+chat shows the whole reply.
+Tests: `spoken-cap.test.ts`, `speech-splitter.test.ts`, `cal-voice-stream.test.ts`, `anthropic.test.ts` and
+`mantle.test.ts` (the configuration).
