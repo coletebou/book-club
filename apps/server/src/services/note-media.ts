@@ -1,15 +1,16 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { readFile, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
-import { LIMITS } from '@bookclub/shared';
+import { LIMITS, type NoteTranscodeError } from '@bookclub/shared';
 import sharp from 'sharp';
 import { parseFile } from 'music-metadata';
 import { type AppContext } from '../context';
 import { newId } from '../lib/crypto';
 import { notFound } from '../lib/errors';
 import { looksLikeAudio, looksLikeImage } from '../ingest/audio';
-import { type BlobRow, insertBlob, sharedBlob } from '../repos/blobs';
-import { type CommentMediaRow, type ProcessedMedia, claimProcessingMediaBlob, commentMediaById, markMediaProcessed, setMediaTranscript } from '../repos/comment-media';
+import { type BlobRow, blobById, insertBlob, sharedBlob } from '../repos/blobs';
+import { type CommentMediaRow, type ProcessedMedia, claimProcessingMediaBlob, claimTranscodeRetry, commentMediaById, markMediaProcessed, setMediaTranscript, setTranscodeError } from '../repos/comment-media';
+import { commentById } from '../repos/comments';
 
 /**
  * Media notes (D140, D141): a note or reply may carry a voice recording, 1-4 photos, or a short
@@ -77,6 +78,18 @@ function signalAll(child: ChildProcess, signal: NodeJS.Signals): void {
   }
 }
 
+/** A tool run that failed, with the class of its failure (D358); its message is for the server's log, never a member. */
+class ToolFailure extends Error {
+  constructor(message: string, readonly failure: NoteTranscodeError) {
+    super(message);
+  }
+}
+
+/** The class a member is told, from whatever went wrong while a voice note was being made web-safe (D358). */
+export function classifyTranscodeFailure(err: unknown): NoteTranscodeError {
+  return err instanceof ToolFailure ? err.failure : 'other';
+}
+
 /** Run ffmpeg, bounded: killed on the clock, its stderr kept for the failure message. */
 function run(bin: string, args: readonly string[], timeoutMs: number, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
@@ -97,15 +110,15 @@ function run(bin: string, args: readonly string[], timeoutMs: number, signal?: A
     child.on('error', (err) => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
-      reject(err);
+      reject(new ToolFailure(err.message, 'unavailable'));
     });
     child.on('close', (code) => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
       if (signal?.aborted) reject(signal.reason);
       else if (code === 0) resolve();
-      else if (timedOut) reject(new Error(`took longer than ${Math.round(timeoutMs / 1000)}s`));
-      else reject(new Error(stderr.trim().split('\n').pop() ?? `exited with ${code}`));
+      else if (timedOut) reject(new ToolFailure(`took longer than ${Math.round(timeoutMs / 1000)}s`, 'timeout'));
+      else reject(new ToolFailure(stderr.trim().split('\n').pop() ?? `exited with ${code}`, 'unreadable'));
     });
   });
 }
@@ -257,7 +270,51 @@ async function processVoice(ctx: AppContext, mediaId: string, file: string, byte
   } catch (err) {
     if (!commentMediaById(ctx.db, mediaId)) throw err;
     ctx.log.warn({ err: err instanceof Error ? err.message : String(err) }, 'a voice note could not be transcoded; its own bytes are served');
-    return { status: 'ready', originalBlobId: original.id, derivedBlobId: original.id, posterBlobId: null, mime: null, durationMs, width: null, height: null, transcriptStatus: 'none', error: null };
+    // Served as recorded, and its writer is told why and may try again (D358).
+    return { status: 'ready', originalBlobId: original.id, derivedBlobId: original.id, posterBlobId: null, mime: null, durationMs, width: null, height: null, transcriptStatus: 'none', error: null, transcodeError: classifyTranscodeFailure(err) };
+  }
+}
+
+/** Voice notes being tried again right now: one try at a time per note (D358). */
+const retrying = new Set<string>();
+
+/**
+ * Run a voice note's failed transcode again from the stored original (D358), with no new
+ * recording. `busy`: a try is already running; `refused`: nothing to retry or no tries left (the
+ * route has said which, so this is a race); `healed`: the web-safe copy is stored, the failure is
+ * cleared, and, when the note is shared and a recogniser is set, its transcript is queued (a private
+ * note's waits until it is shared, D347); `failed`: it failed again and says why.
+ */
+export async function retryVoiceTranscode(ctx: AppContext, media: CommentMediaRow): Promise<'healed' | 'failed' | 'busy' | 'refused'> {
+  if (retrying.has(media.id)) return 'busy';
+  retrying.add(media.id);
+  try {
+    if (!claimTranscodeRetry(ctx.db, media.id, LIMITS.voiceTranscodeRetries)) return 'refused';
+    try {
+      const original = media.original_blob_id ? blobById(ctx.db, media.original_blob_id) : undefined;
+      if (!original) throw new Error('the stored recording is missing');
+      const encoded = await encodeVoice(ctx, ctx.storage.blobPath(original.id), original.size);
+      const comment = media.comment_id ? commentById(ctx.db, media.comment_id) : undefined;
+      const queue = comment?.visibility === 'club' && !!ctx.config.TRANSCRIBE_COMMAND;
+      await storeBlob(ctx, encoded.bytes, 'audio/mp4', (blobId) => {
+        const done = ctx.db.exec(
+          `UPDATE comment_media SET derived_blob_id = ?, mime = 'audio/mp4', duration_ms = COALESCE(?, duration_ms), transcode_error = NULL,
+             transcript_status = CASE WHEN ? AND transcript_status = 'none' THEN 'queued' ELSE transcript_status END
+           WHERE id = ? AND transcode_error IS NOT NULL`,
+          [blobId, encoded.durationMs, queue ? 1 : 0, media.id],
+        );
+        if (done.changes !== 1) throw notFound('Upload not found.');
+      });
+      return 'healed';
+    } catch (err) {
+      // The note was deleted while this ran: there is nothing to report to.
+      if (!commentMediaById(ctx.db, media.id)) throw notFound('Upload not found.');
+      ctx.log.warn({ err: err instanceof Error ? err.message : String(err), mediaId: media.id }, 'a voice note could not be transcoded again; its own bytes are served');
+      setTranscodeError(ctx.db, media.id, classifyTranscodeFailure(err));
+      return 'failed';
+    }
+  } finally {
+    retrying.delete(media.id);
   }
 }
 

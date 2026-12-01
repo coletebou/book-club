@@ -1,3 +1,4 @@
+import { type NoteTranscodeError } from '@bookclub/shared';
 import { type Db } from '../db/db';
 import { newId } from '../lib/crypto';
 
@@ -20,6 +21,10 @@ export interface CommentMediaRow {
   transcript: string | null;
   transcript_status: 'none' | 'queued' | 'ready' | 'failed';
   error: string | null;
+  /** Why a voice recording could not be made web-safe, as a class (D358); it plays as recorded. */
+  transcode_error: NoteTranscodeError | null;
+  /** How many times its writer has asked for another try (D358). */
+  transcode_retries: number;
   created_at: number;
 }
 
@@ -52,6 +57,8 @@ export function insertCommentMedia(
     transcript: null,
     transcript_status: 'none',
     error: null,
+    transcode_error: null,
+    transcode_retries: 0,
     created_at,
   };
 }
@@ -77,12 +84,14 @@ export interface ProcessedMedia {
   /** 'queued': a transcript will follow in the background (voice only, TRANSCRIBE_COMMAND set). */
   readonly transcriptStatus: CommentMediaRow['transcript_status'];
   readonly error: string | null;
+  /** A voice note that is served as recorded because its transcode failed says why (D358). */
+  readonly transcodeError?: NoteTranscodeError | null;
 }
 
 export function markMediaProcessed(db: Db, id: string, result: ProcessedMedia): void {
   db.exec(
     `UPDATE comment_media SET status = ?, original_blob_id = ?, derived_blob_id = ?, poster_blob_id = ?, mime = ?,
-       duration_ms = ?, width = ?, height = ?, transcript_status = ?, error = ? WHERE id = ?`,
+       duration_ms = ?, width = ?, height = ?, transcript_status = ?, error = ?, transcode_error = ? WHERE id = ?`,
     [
       result.status,
       result.originalBlobId,
@@ -94,9 +103,27 @@ export function markMediaProcessed(db: Db, id: string, result: ProcessedMedia): 
       result.height,
       result.transcriptStatus,
       result.error,
+      result.transcodeError ?? null,
       id,
     ],
   );
+}
+
+/**
+ * Take one of a voice note's tries at its transcode (D358): true when it has failed and still has
+ * a try left, with the try counted before any work starts, so that two requests cannot both run.
+ */
+export function claimTranscodeRetry(db: Db, id: string, maxRetries: number): boolean {
+  return db.exec(
+    `UPDATE comment_media SET transcode_retries = transcode_retries + 1
+     WHERE id = ? AND kind = 'voice' AND status = 'ready' AND transcode_error IS NOT NULL AND transcode_retries < ?`,
+    [id, maxRetries],
+  ).changes === 1;
+}
+
+/** A retried transcode failed again: say why, which may differ from last time (D358). */
+export function setTranscodeError(db: Db, id: string, error: NoteTranscodeError): void {
+  db.exec('UPDATE comment_media SET transcode_error = ? WHERE id = ? AND transcode_error IS NOT NULL', [error, id]);
 }
 
 export function setMediaTranscript(db: Db, id: string, transcript: string | null, status: CommentMediaRow['transcript_status']): void {
