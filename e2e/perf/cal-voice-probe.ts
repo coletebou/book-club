@@ -131,8 +131,8 @@ export function calVoiceProbe(): void {
     mark('media.play', { src: sourceOf(this) });
     if (!watched.has(this)) {
       watched.add(this);
-      for (const name of ['loadedmetadata', 'playing', 'waiting', 'stalled', 'pause', 'ended', 'error']) {
-        this.addEventListener(name, () => mark(`media.${name}`, { src: sourceOf(this), currentTime: this.currentTime, duration: Number.isFinite(this.duration) ? this.duration : -1 }));
+      for (const name of ['loadedmetadata', 'playing', 'waiting', 'stalled', 'pause', 'ended', 'error', 'volumechange']) {
+        this.addEventListener(name, () => mark(`media.${name}`, { src: sourceOf(this), currentTime: this.currentTime, duration: Number.isFinite(this.duration) ? this.duration : -1, volume: this.volume }));
       }
     }
     return play.call(this);
