@@ -19,6 +19,14 @@ const CUE_FADE_MS = 150;
 const CUE_FADE_STEP_MS = 25;
 /** A room louder than this is not taken for the quiet the listener's own recording measures itself against (D361). */
 const SPEAK_OVER_MAX_ROOM_LEVEL = 0.03;
+/**
+ * How long a push-to-talk session keeps its microphone and its socket for the next press (D362): from the release while the turn is
+ * answered, and again from the end of the reply. The microphone indicator is on all that time, so it is short; the same number is
+ * the wait before the page lets go of a session nobody is asking in.
+ */
+const CAL_PUSH_TO_TALK_IDLE_MS = 30_000;
+/** A kept socket whose turn has not ended this long after the window closed the microphone is given up: the server has hung (D362). */
+const CAL_PUSH_TO_TALK_STUCK_MS = 300_000;
 const HANDS_FREE_LIMIT = 'Hands-free listening ended. Tap Talk hands-free to start again.';
 
 /**
@@ -37,6 +45,15 @@ export type ReplyVoice =
     };
 
 export type CalVoiceMode = 'push-to-talk' | 'hands-free';
+
+/** The socket a push-to-talk session keeps between presses (D362). It is bound to one thread, as the server binds it. */
+interface KeptSocket {
+  readonly ws: WebSocket;
+  readonly clubId: string;
+  readonly threadId: string;
+  /** The server has said `turnDone` for the last turn on it: no frame of that turn is still to come, so a new turn may use it. */
+  ready: boolean;
+}
 
 /** The short local "one moment" played while Cal's first words are not ready (D355). */
 interface WaitCue {
@@ -145,6 +162,10 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   const generation = useRef(0);
   const limitTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const settleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** Push-to-talk: lets go of the microphone and the socket kept for the next press (D362). */
+  const idleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const stuckTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const keptSocket = useRef<KeptSocket | null>(null);
   /** The wait cue (D355): armed when the question ends, played if no reply has begun by then, cut when it does. */
   const cueRef = useRef<WaitCue | null>(null);
   /** A cue being faded out while the reply's first clip plays. */
@@ -207,6 +228,10 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   const clearTimers = useCallback(() => {
     clearTimeout(limitTimer.current);
     clearTimeout(settleTimer.current);
+    clearTimeout(idleTimer.current);
+    idleTimer.current = undefined;
+    clearTimeout(stuckTimer.current);
+    stuckTimer.current = undefined;
   }, []);
 
   const disposeReply = useCallback(() => {
@@ -254,19 +279,29 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     streamRef.current = null;
   }, [releaseRecorder, stopListeningOver]);
 
-  const disposeSession = useCallback(() => {
+  /**
+   * End the session and let go of what it holds. `keep` is what the next push-to-talk press carries over from the last (D362): the
+   * microphone stream, and the socket (whose handlers the press replaces; until then the new generation ignores them).
+   */
+  const disposeSession = useCallback((keep?: { readonly stream: boolean; readonly socket: boolean }) => {
     generation.current += 1;
     clearTimers();
     interrupting.current = false;
-    releaseMic();
-    const socket = wsRef.current;
-    wsRef.current = null;
-    if (socket) {
-      socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
-      socket.close();
+    if (keep?.stream) {
+      stopListeningOver();
+      releaseRecorder();
+    } else releaseMic();
+    if (!keep?.socket) {
+      keptSocket.current = null;
+      const socket = wsRef.current;
+      wsRef.current = null;
+      if (socket) {
+        socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
+        socket.close();
+      }
     }
     disposeReply();
-  }, [clearTimers, disposeReply, releaseMic]);
+  }, [clearTimers, disposeReply, releaseMic, releaseRecorder, stopListeningOver]);
 
   useEffect(() => {
     disposed.current = false;
@@ -284,8 +319,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     [onSpeakingChange],
   );
 
-  const resetSession = useCallback(() => {
-    disposeSession();
+  const endSession = useCallback((keep?: { readonly stream: boolean; readonly socket: boolean }) => {
+    disposeSession(keep);
     setRecording(false);
     setBusy(false);
     setHandsFree(false);
@@ -293,6 +328,43 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     setReplying(false);
     setWaiting(false);
   }, [disposeSession, setSpeakingBoth]);
+
+  const resetSession = useCallback(() => endSession(), [endSession]);
+
+  /**
+   * Push-to-talk (D362): nothing is being asked, so the session is left open for the next press. After IDLE the microphone goes,
+   * and with it the socket once its turn is over (a reply still arriving or playing is not cut off by it; the window then starts
+   * again at the end of the reply and the socket goes after that). A turn that never ends (the server hung) is given up on
+   * CAL_PUSH_TO_TALK_STUCK_MS after the microphone went.
+   */
+  const holdIdle = useCallback(() => {
+    clearTimeout(idleTimer.current);
+    clearTimeout(stuckTimer.current);
+    stuckTimer.current = undefined;
+    idleTimer.current = setTimeout(() => {
+      idleTimer.current = undefined;
+      const kept = keptSocket.current;
+      const clips = clipsRef.current;
+      const over = !kept || (kept.ready && replyUrlRef.current === null && !(clips.active && !clips.finished));
+      if (over) {
+        resetSession();
+        return;
+      }
+      releaseMic();
+      stuckTimer.current = setTimeout(() => {
+        stuckTimer.current = undefined;
+        // A turn that has ended is over (a reply still playing re-arms the window at its end); one that has not, has hung.
+        if (!keptSocket.current?.ready) resetSession();
+      }, CAL_PUSH_TO_TALK_STUCK_MS);
+    }, CAL_PUSH_TO_TALK_IDLE_MS);
+  }, [resetSession, releaseMic]);
+
+  // D362: a session waiting for a press on another club or thread than the panel is now on is of no use to it: let go at once, not at
+  // the next press or the end of the window. A turn still in flight is left to end (the press that names a new thread is one case).
+  useEffect(() => {
+    const kept = keptSocket.current;
+    if (kept?.ready && (kept.clubId !== clubId || kept.threadId !== conversationId)) resetSession();
+  }, [clubId, conversationId, resetSession]);
 
   // D243: a car connection can interrupt permission, recording or a reply already in flight.
   useEffect(() => stopCaptureOnCarPlay(resetSession), [resetSession]);
@@ -405,7 +477,12 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
       return;
     }
     if (disposed.current) return;
-    resetSession();
+    // D362: a push-to-talk press carries over the last press's microphone, and its socket when that is open, on this thread, and
+    // past the end of its last turn (the server has said `turnDone`: none of that turn's frames can reach this one).
+    const held = keptSocket.current;
+    const reuseSocket = mode === 'push-to-talk' && held !== null && held.ready && held.clubId === clubId && held.threadId === threadId && held.ws === wsRef.current && held.ws.readyState === WebSocket.OPEN ? held.ws : null;
+    // Only a push-to-talk session's microphone is carried to a push-to-talk press: a hands-free one was asked for with other settings.
+    endSession({ stream: mode === 'push-to-talk' && modeRef.current === 'push-to-talk' && streamRef.current !== null, socket: reuseSocket !== null });
     const turnGeneration = generation.current;
     const continuous = mode === 'hands-free';
     const deadline = Date.now() + CAL_HANDS_FREE_MAX_MS;
@@ -457,13 +534,26 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
       // Keeping the microphone open through the reply, and listening over it, is off where it is not known to be safe (D361): an
       // open input can change an iPhone's audio session (volume, route, Bluetooth headphones) and the shell's native audio.
       // There the microphone is let go of after the question and asked for again after the reply, and speaking over Cal does nothing.
-      const holdMicrophone = continuous && !isNativeApp() && !isIos(navigator.userAgent, navigator.maxTouchPoints);
+      const mayKeepMicrophone = !isNativeApp() && !isIos(navigator.userAgent, navigator.maxTouchPoints);
+      const holdMicrophone = continuous && mayKeepMicrophone;
+      // Push-to-talk keeps it between presses under the same rule (D362), for the idle window.
+      const keepBetweenPresses = !continuous && mayKeepMicrophone;
       const watchSpeakOver = holdMicrophone ? await import('./speak-over').then((module) => module.watchSpeakOver, () => undefined) : undefined;
       const stream = await openMicrophone();
       if (!stream || !current()) return;
+      // The socket was open when the press began; the wait for the microphone (a permission prompt, a re-request) is long enough for
+      // it to close, and its old handlers, ignored since this press began, would never say so: check again here, and open a new one.
+      const kept = reuseSocket !== null && reuseSocket.readyState === WebSocket.OPEN ? reuseSocket : null;
+      if (reuseSocket && !kept) {
+        reuseSocket.onopen = reuseSocket.onmessage = reuseSocket.onerror = reuseSocket.onclose = null;
+        reuseSocket.close();
+        if (wsRef.current === reuseSocket) wsRef.current = null;
+        if (keptSocket.current?.ws === reuseSocket) keptSocket.current = null;
+      }
       const params = new URLSearchParams({ clubId, conversationId: threadId });
-      const ws = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/ws/cal/voice?${params}`);
+      const ws = kept ?? new WebSocket(`${location.origin.replace(/^http/, 'ws')}/ws/cal/voice?${params}`);
       wsRef.current = ws;
+      if (keepBetweenPresses) keptSocket.current = { ws, clubId, threadId, ready: false };
       ws.binaryType = 'arraybuffer';
       let turnDone = false;
       let replyFailed = false;
@@ -547,9 +637,12 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           };
           recorder.onerror = () => fail('Recording stopped. Try speaking to Cal again.');
           recorder.onstop = () => {
-            // Listening over the reply (D361) needs the microphone to stay open; nothing else does.
+            // Listening over the reply (D361) needs the microphone to stay open, and so does the next press (D362); nothing else does.
             if (continuous && watchSpeakOver) releaseRecorder();
-            else releaseMic();
+            else if (keepBetweenPresses) {
+              releaseRecorder();
+              holdIdle();
+            } else releaseMic();
             setRecording(false);
             if (!live()) {
               releaseMic();
@@ -601,7 +694,13 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
       };
       const reopen = () => {
         const clips = clipsRef.current;
-        if (!continuous || !turnDone || reopening || replyUrlRef.current !== null || (clips.active && !clips.finished) || !current() || ws.readyState !== WebSocket.OPEN) return;
+        const settled = turnDone && replyUrlRef.current === null && !(clips.active && !clips.finished) && current() && ws.readyState === WebSocket.OPEN;
+        if (!continuous) {
+          // D362: the turn and its reply are over; the session waits for the next press, then lets go.
+          if (settled && keepBetweenPresses) holdIdle();
+          return;
+        }
+        if (!settled || reopening) return;
         if (serverLimited || turns >= CAL_HANDS_FREE_MAX_TURNS) {
           fail(HANDS_FREE_LIMIT);
           return;
@@ -701,6 +800,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
             return;
           }
           if (!continuous) setBusy(false);
+          if (keptSocket.current?.ws === ws) keptSocket.current.ready = true;
           turnDone = true;
           serverLimited = msg.limitReached === true;
           reopen();
@@ -721,6 +821,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
         cancelCue();
         setWaiting(false);
         wsRef.current = null;
+        keptSocket.current = null;
         releaseMic();
         audioQueue.current = [];
         // The clips already whole play out; one still arriving is lost, and nothing more will come.
@@ -736,10 +837,12 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
         setHandsFree(false);
         // The audio already queued for a completed answer can keep playing after a normal close.
       };
+      // A kept socket is open already: the press begins at once, with nothing to wait for (D362).
+      if (kept) record(stream);
     } catch {
       fail('Could not use the microphone.');
     }
-  }, [clubId, conversationId, setSpeakingBoth, playQueued, pumpClips, resetSession, releaseMic, releaseRecorder, stopListeningOver, bargeIn, clearTimers, cancelCue]);
+  }, [clubId, conversationId, setSpeakingBoth, playQueued, pumpClips, resetSession, endSession, holdIdle, releaseMic, releaseRecorder, stopListeningOver, bargeIn, clearTimers, cancelCue]);
 
   const stop = useCallback(() => {
     if (!listeningCaptureAllowed()) {

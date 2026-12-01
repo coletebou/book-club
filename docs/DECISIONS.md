@@ -9182,6 +9182,7 @@ added field here. Tests: `cal-voice-outcomes.test.ts` and `car-cal-outcomes.test
 ## D361. In hands-free mode the listener can stop Cal by speaking over him
 
 *Builds on D273 and D354. Row Q3 of the voice campaign.*
+*Push-to-talk's microphone and socket are kept between presses by D362.*
 
 **Decision.** Until now a spoken reply could be stopped only by the on-screen control: hands-free
 listened between turns, and D273's microphone was let go of when the question ended and asked for again
@@ -9192,7 +9193,8 @@ queued clips dropped, the wait cue cut, and the server is told to drop the gener
 recording begins on the same open stream without waiting for the server's acknowledgement, so the words
 that follow are not lost to the settle delay. A listener who speaks while the reply is still being
 written (nothing playing yet) is heard the same way. Push-to-talk is unchanged: it holds the microphone
-only while it records.
+only while it records. *(Update 2026-12-01 (D362): no longer so. Push-to-talk now holds the microphone
+between presses as well, for a short idle window; see D362. What is said here about hands-free stands.)*
 
 This is off on iOS (an iPhone or an iPad, in any browser, found as the install hint finds one) and in the
 native app shell (`window.BookClubNative`), until it has been tried on a phone and with Bluetooth
@@ -9277,3 +9279,79 @@ is checked only for Chromium's `captureStream`). iOS and the shell are off until
 kept and let go of, the iOS and shell condition, a detector that cannot start, a stop that hears no one), and the hands-free case in `useCalVoice.test.ts`, whose expectations changed with
 this: it used to assert that the microphone was let go of when the question ended and asked for again after
 the reply, and now asserts that it is held and reused.
+
+## D362. Push-to-talk keeps its microphone and its socket between presses of one voice session, for 30 seconds
+
+*Builds on D361. Row L3 of the voice campaign.*
+
+**Decision.** Every press of the talk control used to ask the browser for the microphone and open a new
+`/ws/cal/voice` socket, and let both go again at the release. Within one voice session (the Cal panel open)
+a push-to-talk press now reuses what the last press left, in the browsers where D361 already holds the
+microphone: not on iOS (an iPhone, or an iPad in any browser) and not in the native app shell. There a press
+is exactly as it was: its own `getUserMedia`, its own socket, the microphone let go of at the release.
+Elsewhere the first press opens both as before, and:
+
+- At the release the recorder is let go of but the stream is kept. A new press uses it if it is still live
+  (a track that has ended or gone muted, by a call or Siri, is replaced, and the stream being replaced is
+  stopped), through the same `openMicrophone` that D361's hands-free reuse goes through.
+- The socket is kept too, and a press sends its `start`, audio and `end` on it. The server already allows
+  this: `start` begins a new turn on the socket and a turn ends with `turnDone`; hands-free puts up to eight
+  turns on one socket the same way, and a push-to-talk socket has no hands-free limit to share. The press
+  reuses the socket only when it is open, bound to the same club and thread (the server binds a socket to
+  one thread), and the server has sent `turnDone` for its last turn, so that no late frame of an earlier
+  reply can arrive as part of the next. Otherwise the press closes it and opens a new one, and keeps the
+  microphone. The press shows "recording" at once, with no wait for a socket to open.
+- **The window is 30 seconds** (`CAL_PUSH_TO_TALK_IDLE_MS`), counted from the release and again from the end
+  of the reply (the last clip played, or failed to play). Counted from the release alone, a long reply would
+  eat it; counted from the reply alone, the microphone would stay on for the whole of a long wait. When
+  it ends the microphone goes; the socket goes with it once its turn is over, and a reply still playing is
+  never cut off by it. A turn that never ends (the server hung) is given up on `CAL_PUSH_TO_TALK_STUCK_MS`
+  (5 minutes) after the microphone went, and the socket is closed then. 30 seconds covers the gap in which
+  someone reads or thinks and asks again, and a longer pause costs one microphone request, as every press did.
+- It also ends at every exit, as hands-free's microphone does: the panel closed or the hook unmounted, the
+  page hidden or left, a CarPlay connection, `cancel()`, an error from the server or the recorder, the
+  server closing the socket, and starting hands-free (its own request, with its own constraints: it never
+  takes a push-to-talk stream or socket, so a hands-free session always has its own socket and limits;
+  and a push-to-talk press never takes a hands-free stream either). Changing the club or the thread the
+  panel is on, while the session waits for a press, ends it at once as well.
+- The press re-checks that the socket is still open once the microphone is in hand, not only when it begins:
+  the wait for a permission prompt can outlast the socket, and a press on a socket that closed in the
+  meantime would show "recording" and send nothing. A closed one is dropped and a new one opened, keeping the
+  microphone.
+
+**Privacy.** The browser's microphone indicator, which used to go off at each release, now stays on from the
+first press through the answer and the window, and goes off when the window ends or the session does. That is
+the cost of this, the same as D361's in hands-free mode, and it is the reason for a short window. Nothing is
+recorded or sent in it: the recorder is stopped, and the stream is not read (the speak-over listening of D361
+is hands-free only). The panel does not show anything extra, as hands-free shows nothing; the browser's own
+indicator is the signal. A member who does not want the indicator to stay on can close the panel.
+
+**Why not longer, or always.** A longer window is a longer time with the indicator on for nothing; "until
+the panel closes" would leave it on with no one speaking. **Why not keep the socket without the microphone,
+or the other way:** the socket costs a TLS handshake on a real network and the microphone costs a permission
+check, a device open and an indicator flicker; they are the same session, so they share one window. **Why not
+on iOS:** D361's reasons (an input held open can change the audio session and meet the shell's audio), and a
+socket held on iOS dies when the page is backgrounded; it is off until a device check, in the one line of
+`useCalVoice.ts` (`mayKeepMicrophone`) that D361's hands-free also reads.
+
+**Measured** (`e2e/perf/cal-voice-latency.mts`, headless Chromium, a fake microphone and a localhost socket,
+12 sessions of 3 presses, load under 5, nothing paid for): press to "recording" 23.1 ms p50 and 30.4 ms p95
+before, 4.4 ms p50 and 26.6 ms p95 after (first press 24.8 ms p50, unchanged in kind; the second and third
+presses 3.7 and 3.4 ms p50). `getUserMedia` calls and socket opens per session of three presses: 3 and 3
+before, 1 and 1 after. The localhost latency target was met before this; the real saving is on a phone and
+a network, which this harness does not have, and on iOS and in the shell there is no change at all.
+
+**Not verified.** A real device or network, a real microphone's behaviour at the end of a window, or a
+browser other than headless Chromium. That a held microphone does not make a laptop's Bluetooth headphones drop
+to the call profile is not known (it is the same question as D361's, on non-iOS platforms).
+
+**Consequences.** Tests: `useCalVoice.reuse.test.ts` (the counts, the window and where it starts, nothing
+recorded or sent while idle, the window firing with the turn still open, a turn that never ends, a reply
+still playing, a muted or ended track, a socket that closed while idle or while the press waited for the
+microphone, another thread or club, a turn the server has not finished, a barge-in followed at once by a
+press, the one hold on the audiobook, hands-free then push-to-talk, the exits that each have a test (cancel,
+unmount, the page hidden, pagehide, a server error, a recorder fault, a car connecting, the server closing
+the socket, starting hands-free, and the club or thread changing), and the iOS and shell condition). A
+car connecting is tested by reporting it to a page that had already started its session; in the shell
+itself the session is never kept. A push-to-talk session's socket now lives for the window after a reply, so a
+server that wants to bound idle sockets can count on 30 seconds, not on a press.
