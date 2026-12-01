@@ -635,7 +635,7 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
           </p>
           <div className="cal-messages" ref={listRef}>
             {loadingThread && <p className="cal-hint">{threadLoading === 'refresh' ? 'Refreshing saved chat…' : 'Opening this chat…'}</p>}
-            {!loadingThread && messages.length === 0 && !streamed && (
+            {!loadingThread && messages.length === 0 && !streamed && !(voice.busy && voiceThread === conversationId) && (
               <p className="cal-hint" data-testid="cal-hint">
                 Ask Cal anything — about the club's books (he'll search them and cite his sources) or anything else.{' '}
                 {wholeSeries

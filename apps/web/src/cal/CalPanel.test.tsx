@@ -601,6 +601,18 @@ describe('Cal panel threads (D183)', () => {
     expect(screen.queryByRole('button', { name: 'Resume audiobook' })).toBeNull();
   });
 
+  it('takes the first-time hint away once a voice turn has started (F17)', async () => {
+    api.conversations.mockResolvedValue([]);
+    const view = renderPanel();
+    await settle();
+    expect(screen.getByTestId('cal-hint')).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Talk to Cal' })); });
+    await settle();
+    voice.state = { ...voice.state, busy: true, recording: true };
+    view.rerender(<MemoryRouter><CalPanel clubId="club_1" bookId={null} onClose={() => undefined} /></MemoryRouter>);
+    expect(screen.queryByTestId('cal-hint')).toBeNull();
+  });
+
   it('the voice transcript belongs to the thread it was spoken in', async () => {
     renderPanel();
     await settle();
