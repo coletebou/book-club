@@ -105,7 +105,6 @@ function l1Milestones(log: readonly ProbeEntry[], marks: readonly ServerMark[]) 
   const audible = playing?.t ?? null;
   const stop = log.slice(0, endIndex).reverse().find((e) => e.k === 'stopClick');
   const done = after.find((e) => e.k === 'ws.turnDone');
-  const ended = after.find((e) => e.k === 'media.ended');
   const chunks = after.filter((e) => e.k === 'ws.audio');
   return {
     milestonesMs: {
@@ -116,7 +115,6 @@ function l1Milestones(log: readonly ProbeEntry[], marks: readonly ServerMark[]) 
       firstAudible: rel(audible, t0),
       speakingEnd: rel(firstAt(after, 'ws.speakingEnd'), t0),
       turnDone: rel(done?.t ?? null, t0),
-      replyEnded: rel(ended?.t ?? null, t0),
     },
     extra: {
       outcome: done?.d?.outcome ?? null,
@@ -126,7 +124,7 @@ function l1Milestones(log: readonly ProbeEntry[], marks: readonly ServerMark[]) 
       textDeltas: after.filter((e) => e.k === 'ws.textDelta').length,
       audioChunks: chunks.length,
       audioBytes: chunks.reduce((sum, e) => sum + Number(e.d?.bytes ?? 0), 0),
-      replyAudioSeconds: ended?.d?.duration ?? null,
+      replyAudioSeconds: playing?.d?.duration ?? null,
       pageErrors: after.filter((e) => e.k === 'ws.error' || e.k === 'media.error').map((e) => e.k),
     },
     serverMsAfterT0: marks.map((m) => ({ name: m.name, ms: rel(m.at, t0), ...(m.detail ? { detail: m.detail } : {}) })),
