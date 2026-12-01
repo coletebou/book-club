@@ -78,7 +78,8 @@
         },
         {
           "id": "speed",
-          "system": "rate"
+          "system": "rate",
+          "text": "1.75×"
         }
       ],
       "upNext": "Chapters"
@@ -95,9 +96,8 @@
           "title": "Loved that"
         },
         {
-          "id": "react:none",
-          "title": "Cancel",
-          "style": "cancel"
+          "id": "cancel",
+          "title": "Cancel"
         }
       ]
     },

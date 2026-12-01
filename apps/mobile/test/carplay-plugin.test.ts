@@ -6,6 +6,16 @@ import { CARPLAY_ROLE, CARPLAY_SCENE_DELEGATE, withCarPlayAppDelegate, withCarPl
 const PHONE = { UIApplicationSupportsMultipleScenes: false, UISceneConfigurations: { UIWindowSceneSessionRoleApplication: [{ UISceneConfigurationName: 'Default Configuration', UISceneDelegateClassName: '$(PRODUCT_MODULE_NAME).SceneDelegate' }] } };
 
 describe('CarPlay in the app’s Info.plist and config (D221)', () => {
+  it('gives native action lists, alerts and voice statuses a visible exit', () => {
+    // The portable tests exercise the choices. These calls supply the actual CarPlay exit controls.
+    const native = readFileSync(new URL('../modules/book-club-native/ios/CarPlayController.swift', import.meta.url), 'utf8');
+    expect(native).toMatch(/case "message":\s+present\(CPAlertTemplate[^\n]*\n\s*CPAlertAction\(title: "OK", style: \.default\)/);
+    expect(native).toMatch(/case "menu":\s+showMenu\(nav, on: interface\)/);
+    expect(native).toMatch(/private func showMenu\([\s\S]*interface\.pushTemplate\(list,/);
+    expect(native).toMatch(/limitedUserInterfacesChanged[\s\S]*drawMenuPage\(0, pages: nav\.menuPages\(limitedTo: limit\)/);
+    expect(native).toMatch(/leadingNavigationBarButtons = \[CPBarButton\(title: next\.cancel \?\? "Cancel"\)/);
+  });
+
   it('uses the same internal import access in Siri and the CarPlay delegate', () => {
     const delegate = readFileSync(new URL('../plugins/carplay/BookClubCarPlaySceneDelegate.swift', import.meta.url), 'utf8');
     const siri = readFileSync(new URL('../plugins/siri/BookClubSiriIntents.swift', import.meta.url), 'utf8');

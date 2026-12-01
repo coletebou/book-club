@@ -8589,3 +8589,43 @@ session 100 ms later if nothing plays, which a track's natural end already does 
 
 The tests model the real behaviour, players whose `remove()` does not stop them, and assert at
 most one plays after each source change (`NativeAudioEngine.test.ts`, "one audible stream").
+
+## D351. Draw the selected narration speed in Now Playing
+
+Build 11 still showed 0× on the Jeep while playing and paused, even though its binary
+published the chosen MediaPlayer default rate. Build 12 uses a template image with the
+engine's selected speed, sized for the car's display. The JS model changes at the point
+the engine selects a rate, before any AVPlayer status, and preserves the label during pause.
+The phone's rate command also covers a book speed restored by the page. The Book Club watch
+can cycle the same speeds as the car with the same engine command. The wire button still
+includes `system: 'rate'` for older native shells, and build 12 accepts models without text.
+
+**Rejected.** Another Now Playing rate metadata change would still depend on the head unit
+choosing the right field. Reading the playback clock's rate directly would show zero when
+paused and arrives too late to reflect a speed selected before playback.
+
+## D352. Push CarPlay menus with Back and retain all choices at either display limit
+
+The Jeep showed only three action-sheet buttons. Build 12 advertises a native list capability
+and pushes Sleep, React and Ask Cal onto the Now Playing stack so the system supplies Back.
+If the vehicle's list item cap is smaller than the menu, More in the navigation bar replaces
+the rows on that same screen. The CarPlay session delegate repages an open menu when the
+vehicle changes that limit. Selecting an action returns to Now Playing before the action runs.
+A newer navigation takes precedence over an in-flight transition or bookmark confirmation.
+A failed push gives a short, dismissible status. Earlier shells receive action sheets
+with at most three visible actions, each with a regular Cancel. More reaches the remaining
+choices. The one-action alert still dismisses on its timer or through OK, and the final Cal
+voice status has a Done button.
+
+**Rejected.** Putting Cancel last in a longer sheet hides it along with the other choices on
+this head unit. Putting Cancel first without paging still drops choices.
+
+## D353. Ask anything points to Siri from the CarPlay menu
+
+The first Ask Cal choice says “Ask anything” when the app has the D348 Siri bridge. Selecting
+it shows “Say ‘Ask Cal in Book Club’” in a short dismissible message and leaves narration alone.
+The three prepared questions remain below it. D232 and D266 keep the connected audio session
+playback-only. Dictation belongs to Siri.
+
+**Rejected.** Recording in the audio-entitlement app, including in an app-owned voice template,
+would require an audio session and entitlement combination that the CarPlay guide excludes.

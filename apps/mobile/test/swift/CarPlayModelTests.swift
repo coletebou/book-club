@@ -24,7 +24,9 @@ struct CarPlayModelTests {
     check(model.chapters?.rows.allSatisfy { $0.detail == nil && $0.coverBookId == nil } == true, "chapters have no detail or cover")
     check(model.upNext?.rows.map(\.id) == ["chapter:b1:0", "chapter:b1:1"], "active chapters read as Up Next")
     check(model.nav == CarNav(seq: 3, to: "nowPlaying", message: nil), "nav")
-    check(model.controls?.buttons == [CarButton(id: "cal", symbol: "sparkles", system: nil), CarButton(id: "speed", symbol: nil, system: "rate")], "Now Playing's buttons")
+    check(model.controls?.buttons.map(\.content) == [.symbol("sparkles"), .text("1.75×")], "prefer the text to the stock rate button")
+    let oldButton = try JSONDecoder().decode(CarButton.self, from: Data(#"{"id":"speed","system":"rate"}"#.utf8))
+    check(oldButton.content == .systemRate, "an older shell model still decodes")
     check(model.controls?.upNext == "Chapters", "the Up Next button's title")
 
     // The steps a sheet, the voice screen and their dismissal are sent as (D232): each as the model's nav.
@@ -34,7 +36,20 @@ struct CarPlayModelTests {
       return decoded
     }
     check(navs.map(\.to) == ["sheet", "voice", "dismiss"], "the steps")
-    check(navs[0].message == "React" && navs[0].actions == [CarAction(id: "react:heart", title: "Loved that", style: nil), CarAction(id: "react:none", title: "Cancel", style: "cancel")], "a sheet's choices")
+    check(navs[0].message == "React" && navs[0].actions == [CarAction(id: "react:heart", title: "Loved that", style: nil), CarAction(id: "cancel", title: "Cancel", style: nil)], "the legacy sheet's Cancel is an ordinary action")
+    let menu = try JSONDecoder().decode(CarNav.self, from: Data(#"""
+    {"seq":4,"to":"menu","message":"Ask Cal","actions":[
+      {"id":"cal:anything","title":"Ask anything"},{"id":"cal:recap","title":"Recap"},
+      {"id":"cal:scene","title":"Scene"},{"id":"cal:club","title":"Club"}
+    ]}
+    """#.utf8))
+    let menuIDs = ["cal:anything", "cal:recap", "cal:scene", "cal:club"]
+    check(menu.menuPages(limitedTo: 0).isEmpty, "no menu can be pushed with no available items")
+    for limit in 1...4 {
+      let pages = menu.menuPages(limitedTo: limit)
+      check(pages.allSatisfy { $0.count <= limit }, "every list page fits the vehicle's limit")
+      check(pages.flatMap { $0.map(\.id) } == menuIDs, "paging preserves every action in order")
+    }
     check(navs[1].voice == CarVoice(states: [CarVoiceState(id: "listening", title: "Listening…", symbol: "waveform"), CarVoiceState(id: "thinking", title: "Thinking…", symbol: nil)], state: "listening", cancel: "Done"), "the voice screen")
     check(navs[2].actions == nil && navs[2].voice == nil, "a dismissal carries nothing")
 
