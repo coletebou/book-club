@@ -14,7 +14,7 @@ import { elevenLabsCostPerChar } from './elevenlabs';
 import { openAiCostPerChar } from './openai';
 import { narratorVoiceFor } from './narrator';
 import { SpeechSplitter } from './speech-splitter';
-import { CHARACTERS_HAND_OFF, NO_ROOM_HAND_OFF, TOKENS_HAND_OFF, type SpokenCut, capSpoken, wholeSentences } from './spoken-cap';
+import { CHARACTERS_HAND_OFF, NO_ROOM_HAND_OFF, TOKENS_HAND_OFF, type SpokenCut, capSpoken, spokenTokenCap, wholeSentences, withHandOff } from './spoken-cap';
 import { StreamedSpeech } from './streamed-speech';
 import { transcribeAndLog } from './transcription';
 import { CAL_VOICE, type SttProvider, type TtsProvider, type TtsVoice } from './types';
@@ -147,7 +147,7 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
         wholeSeries: input.wholeSeries,
         contextLine: contextLineFor(input.ctx, input.userId, bookId),
         // D357: a spoken turn's every model request is held to a size that fits speech, thinking included.
-        maxRoundTokens: config.CAL_VOICE_MAX_OUTPUT_TOKENS,
+        maxRoundTokens: spokenTokenCap(config),
         history,
         message: transcript,
         onDelta: (text) => {
@@ -165,6 +165,7 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
     const reply = insertMessage(input.ctx.db, { conversationId: input.conversationId, role: 'assistant', content: result.content, wholeSeries: input.wholeSeries, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
 
     let spokenCut: SpokenCut | undefined;
+    let starved = false;
     if (splitter && speech) {
       say(splitter.flush());
       // A model that gave its text without streaming it (the test stand-in) still has its reply spoken: whatever the deltas did not cover.
@@ -175,7 +176,10 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
         const tailSplitter = new SpeechSplitter();
         say([...tailSplitter.push(tail), ...tailSplitter.flush()]);
       }
-      if (result.truncated) speech.append(said.trim() === '' ? NO_ROOM_HAND_OFF : TOKENS_HAND_OFF);
+      if (result.truncated) {
+        starved = said.trim() === '';
+        speech.append(starved ? NO_ROOM_HAND_OFF : TOKENS_HAND_OFF);
+      }
       spokenCut = speech.cut ? 'characters' : result.truncated ? 'tokens' : undefined;
       await speech.finish();
     } else {
@@ -189,10 +193,16 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
         text = capped.text;
         spokenCut = 'characters';
       }
+      starved = spokenCut === 'tokens' && text === '';
       const line = spokenCut === 'characters' ? CHARACTERS_HAND_OFF : spokenCut === 'tokens' ? (text === '' ? NO_ROOM_HAND_OFF : TOKENS_HAND_OFF) : '';
-      await speakCalReply(input, bookId, line ? `${text} ${line}`.trim() : text);
+      await speakCalReply(input, bookId, withHandOff(text, line));
     }
-    if (spokenCut) input.ctx.log.info({ conversationId: input.conversationId, spokenCut }, 'cal voice reply cut short for speech');
+    if (starved) {
+      // Nothing of the reply could be read: the model spent its room (thinking included) before one whole sentence. Its own case, so an operator can see it and raise the cap or lower the effort.
+      input.ctx.log.warn({ conversationId: input.conversationId, spokenCut, effort: config.CAL_EFFORT, maxOutputTokens: spokenTokenCap(config) }, 'cal voice turn ran out of room before one whole sentence');
+    } else if (spokenCut) {
+      input.ctx.log.info({ conversationId: input.conversationId, spokenCut }, 'cal voice reply cut short for speech');
+    }
     return { outcome: 'answered', replyId: reply.id, ...(spokenCut ? { spokenCut } : {}) };
   } finally {
     // A turn that failed or was called off stops its speech too; after a finished reply this does nothing.

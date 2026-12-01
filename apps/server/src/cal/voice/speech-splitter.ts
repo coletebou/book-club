@@ -76,6 +76,14 @@ export function endsSentence(before: string, next: string): boolean {
   return true;
 }
 
+/** Whether `text` ends on the end of a sentence: a mark that ends one, and for a full stop, one an abbreviation or an initial does not claim. */
+function endsWhole(text: string): boolean {
+  const match = ENDS_WHOLE.exec(text);
+  if (!match) return false;
+  if (/[!?؟।。！？｡]/.test(match[0])) return true;
+  return endsSentence(text.slice(0, match.index), '');
+}
+
 export class SpeechSplitter {
   /** Text not yet checked for a marker: it may end in the start of one. */
   private pending = '';
@@ -107,12 +115,14 @@ export class SpeechSplitter {
   /**
    * A round that ended because the model ran out of room (D357): what it wrote is spoken up to its last whole sentence, and
    * the fragment it was in the middle of is dropped, so the listener is not left hanging on half a sentence. A last sentence
-   * that has its stop but no space after it yet is whole. Nothing is left in the splitter for `flush`.
+   * that has its stop but no space after it yet is whole, unless the stop is an abbreviation's or an initial's ("Dr.", "J."): the
+   * same rule the whole-reply cut (`wholeSentences`) applies, so both paths say the same thing. Nothing is left in the splitter
+   * for `flush`.
    */
   endRoundTruncated(): string[] {
     this.settlePending();
     const out = this.take(false);
-    if (ENDS_WHOLE.test(this.buffer.trimEnd())) out.push(...this.take(true));
+    if (endsWhole(this.buffer.trimEnd())) out.push(...this.take(true));
     this.buffer = '';
     return out;
   }

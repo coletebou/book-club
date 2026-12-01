@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { DeterministicFakeChatModel } from '../src/cal/fake-model';
 import { FakeSttProvider, FakeTtsProvider } from '../src/cal/voice/fake';
@@ -551,11 +551,11 @@ describe('Cal voice turns spoken sentence by sentence (D354)', () => {
     });
 
     it('lets the hand-off and the end of the speech reach the listener while the model is still writing, and the turn finish when it does', async () => {
-      // The socket route reads the app's own configuration: a small cap on the live config for this turn.
-      const config = app.ctx.config as { CAL_VOICE_MAX_SPOKEN_CHARS: number };
-      const before = config.CAL_VOICE_MAX_SPOKEN_CHARS;
-      config.CAL_VOICE_MAX_SPOKEN_CHARS = 400;
-      onTestFinished(() => { config.CAL_VOICE_MAX_SPOKEN_CHARS = before; });
+      // The socket route reads the app's own configuration, which a running app does not let a test change: a second app with a small cap.
+      await closeApp(app);
+      app = await makeTestApp({ ANTHROPIC_API_KEY: 'test-key', CAL_TEST_FAKE_MODEL: 'true', CAL_EMBEDDING_PROVIDER: 'fake', CAL_STT_PROVIDER: 'fake', CAL_TTS_PROVIDER: 'fake', CAL_RATE_LIMIT_PER_MINUTE: '1000', CAL_VOICE_MAX_SPOKEN_CHARS: '400' });
+      ({ owner, club: { id: clubId } } = await setupOwner(app));
+      await allowCal(owner);
       const release = gate();
       const model = scriptModel([...SENTENCES.map((text) => `${text} `), release.opened, 'And a last sentence that nobody hears. ']);
       const speak = speakSpy();

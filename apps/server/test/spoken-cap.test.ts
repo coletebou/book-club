@@ -64,7 +64,6 @@ describe('capSpoken', () => {
       expect(cut.cut).toBe(true);
       expect(cut.text.length).toBeLessThanOrEqual(max);
       // Every character is a whole emoji: no lone half of a pair.
-      expect(cut.text).toBe(cut.text.toWellFormed());
       expect(cut.text).toMatch(/^(?:\u{1F600})+$/u);
     }
   });
