@@ -156,7 +156,7 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
       }
       const audio = clip.audio.take();
       if (audio.byteLength === 0) {
-        recordVoiceOutcome(ctx, { clubId, surface: 'turn', outcome: 'silent' });
+        recordVoiceOutcome(ctx, { surface: 'turn', outcome: 'silent' });
         send({ type: 'turnDone', outcome: 'silent' });
         return;
       }
@@ -195,7 +195,7 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
         if (!controller.signal.aborted) send(data, config);
       };
       // D360: how this turn ends is counted, whichever way it does.
-      const recorder = voiceTurnRecorder(ctx, { clubId, stt, tts, signal: controller.signal });
+      const recorder = voiceTurnRecorder(ctx, { stt, tts, signal: controller.signal });
       void runVoiceTurn({
         ctx,
         config,
