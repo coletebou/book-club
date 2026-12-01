@@ -1,6 +1,7 @@
 import { RateLimiter } from '../../auth/ratelimit';
 import { type AppContext } from '../../context';
 import { logCost } from '../store';
+import { logProviderFailure } from './errors';
 import { type SttOptions, type SttProvider } from './types';
 
 const rateLimits = new WeakMap<AppContext, RateLimiter>();
@@ -24,7 +25,7 @@ export async function transcribeAndLog(
   options?: SttOptions,
 ): Promise<string> {
   const recordCost = (costUsd: number, served: { name: string; model: string } = stt) => logCost(ctx.db, { ...who, kind: 'voice_stt', provider: served.name, model: served.model, inputUnits: audio.byteLength, outputUnits: 0, costUsd });
-  const result = await stt.transcribe(audio, mimeType, options).catch((error: unknown) => {
+  const result = await stt.transcribe(audio, mimeType, { onFailure: (error) => logProviderFailure(ctx.log, error), ...options }).catch((error: unknown) => {
     // The provider can charge for a submitted clip even when a reply never reaches us.
     if (options?.durationSeconds !== undefined && stt.estimatedCostUsdPerMinute !== undefined) {
       recordCost(options.durationSeconds / 60 * stt.estimatedCostUsdPerMinute);

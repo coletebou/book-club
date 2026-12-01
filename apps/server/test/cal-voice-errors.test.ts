@@ -57,7 +57,7 @@ describe('what the listener is told when the voice path fails (D358)', () => {
   }
 
   /** One push-to-talk turn: everything the server sends until the turn is done or fails. */
-  async function turn(streamSpeech = false): Promise<{ events: Event[]; audio: number }> {
+  async function turn(streamSpeech = false, endsWithClose = false): Promise<{ events: Event[]; audio: number }> {
     const socket = new WebSocket(`${app.baseUrl.replace(/^http/, 'ws')}/ws/cal/voice?clubId=${clubId}&conversationId=${conversationId}`, { headers: { cookie: owner.cookieHeader, origin: app.baseUrl } });
     sockets.push(socket);
     const events: Event[] = [];
@@ -76,6 +76,8 @@ describe('what the listener is told when the voice path fails (D358)', () => {
           resolve();
         }
       });
+      // A member whose consent is gone is cut off without a word (the socket closes), which is how such a turn ends.
+      if (endsWithClose) socket.on('close', () => { clearTimeout(timer); resolve(); });
     });
     await new Promise<void>((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
     socket.send(JSON.stringify({ type: 'start', mimeType: 'audio/webm', ...(streamSpeech ? { streamSpeech: true } : {}) }));
@@ -137,6 +139,45 @@ describe('what the listener is told when the voice path fails (D358)', () => {
       expect(asked).toEqual([ELEVENLABS_STT, ELEVENLABS_STT, OPENAI_STT]);
       expect(costs().filter((c) => c.kind === 'voice_stt').map((c) => c.provider)).toEqual(['openai']);
       expect(await roles()).toEqual(['user', 'assistant']);
+    });
+  });
+
+  describe('a turn that is no longer allowed, and what the operator sees (D358 review)', () => {
+    const stt = { CAL_STT_PROVIDER: 'elevenlabs', CAL_TTS_PROVIDER: 'fake' };
+    const withdrawConsent = () => app.ctx.db.exec('UPDATE cal_settings SET ai_consent_version = NULL');
+
+    it('does not ask the voice service again when consent is withdrawn between the tries', async () => {
+      let first = true;
+      await start(stt, () => {
+        if (first) withdrawConsent();
+        first = false;
+        return status(503);
+      });
+      expect((await turn(false, true)).events).toEqual([]);
+      expect(asked).toEqual([ELEVENLABS_STT]);
+    });
+
+    it('does not send the recording to the second provider when consent is withdrawn after the first one fails', async () => {
+      await start({ ...stt, CAL_STT_FALLBACK_PROVIDER: 'openai' }, (url) => {
+        if (url === ELEVENLABS_STT) withdrawConsent();
+        return url === OPENAI_STT ? Response.json({ text: 'never asked' }) : status(401);
+      });
+      expect((await turn(false, true)).events).toEqual([]);
+      expect(asked).toEqual([ELEVENLABS_STT]);
+    });
+
+    it('logs a line for the operator when a provider refuses its key, with nothing of what was sent or answered', async () => {
+      await start({ ...stt, CAL_STT_FALLBACK_PROVIDER: 'openai' }, (url) => (url === OPENAI_STT ? Response.json({ text: 'Tell me about chapter one.' }) : status(401)));
+      const warn = vi.spyOn(app.ctx.log, 'warn');
+      await turn();
+      const lines = warn.mock.calls.map((call) => JSON.stringify(call));
+      const refused = lines.filter((line) => line.includes('ElevenLabs STT'));
+      expect(refused).toHaveLength(1);
+      expect(refused[0]).toContain('"status":401');
+      expect(refused[0]).toMatch(/refused/);
+      // The provider's answer ("scripted failure") and the words that were said stay out of it.
+      expect(lines.join('\n')).not.toContain('scripted failure');
+      expect(lines.join('\n')).not.toContain('pretend speech');
     });
   });
 

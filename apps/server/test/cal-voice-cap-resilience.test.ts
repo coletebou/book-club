@@ -174,14 +174,61 @@ describe('the spoken-turn cap with a retry or a second provider pending (D357 wi
     expect(r.events.filter((e) => e === 'end')).toHaveLength(1);
   });
 
-  it('checks access and consent once per clip, the retry of the hand-off line being part of its clip', async () => {
+  // Replaces "checks access and consent once per clip, the retry being part of its clip", which pinned the old behaviour:
+  // a retry is a new request to a recipient, so it is checked like a new clip (review S1, D358).
+  it('checks access and consent before each clip and again before the retry of the hand-off line', async () => {
     const verify = vi.fn();
     const r = run({ verify, el: (text, nth) => (text === FIRST ? mp3(1) : nth === 1 ? status(503) : mp3(9)) });
     r.speech.offer([FIRST, OVER]);
     await r.speech.finish();
-    // One check per clip (the sentence, the line); the retry inside the line's clip is the same clip.
-    expect(verify).toHaveBeenCalledTimes(2);
+    // One check per clip (the sentence, the line) and one before the line's retry.
+    expect(verify).toHaveBeenCalledTimes(3);
     expect(r.requests).toEqual([`el:${FIRST}#1`, 'el:LINE#1', 'el:LINE#2']);
+  });
+
+  it('sends no retry when consent is withdrawn while the sentence waits to be asked again', async () => {
+    let allowed = true;
+    const r = run({ backoffMs: 80, verify: () => { if (!allowed) throw new Error('consent withdrawn'); }, el: (text, nth) => (nth === 1 ? status(503) : mp3(text === FIRST ? 1 : 9)) });
+    r.speech.offer([FIRST]);
+    await vi.waitFor(() => expect(r.requests).toEqual([`el:${FIRST}#1`]));
+    allowed = false;
+    await expect(r.speech.finish()).rejects.toThrow('consent withdrawn');
+    expect(r.requests).toEqual([`el:${FIRST}#1`]);
+  });
+
+  it('sends nothing to the second provider when consent is withdrawn while the first one stalls', async () => {
+    let allowed = true;
+    const r = run({ timeoutMs: 120, verify: () => { if (!allowed) throw new Error('consent withdrawn'); }, el: () => hangs, openai: () => mp3(5) });
+    r.speech.offer([FIRST]);
+    await vi.waitFor(() => expect(r.requests).toEqual([`el:${FIRST}#1`]));
+    allowed = false;
+    await expect(r.speech.finish()).rejects.toThrow('consent withdrawn');
+    expect(r.requests).toEqual([`el:${FIRST}#1`]);
+    expect(r.clips).toEqual([{ seq: 0, audio: [] }]);
+  });
+
+  it('waits for a provider that stalled once in the turn, not on every sentence: one timeout, then the second provider for each', async () => {
+    const r = run({ timeoutMs: 150, el: () => hangs, openai: (text) => mp3(text.length) });
+    const sentences = ['One.', 'Two.', 'Three.', 'Four.', 'Five.'];
+    const started = Date.now();
+    r.speech.offer(sentences);
+    await r.speech.finish();
+    expect(r.requests).toEqual(['el:One.#1', ...sentences.map((text) => `oai:${text}#1`)]);
+    expect(r.clips.map((c) => c.audio)).toEqual(sentences.map((text) => [text.length]));
+    // One wait for the first provider's deadline, not five.
+    expect(Date.now() - started).toBeLessThan(150 * 3);
+  });
+
+  it('forgets the stall when the turn ends: the next turn asks the first provider again', async () => {
+    const first = run({ timeoutMs: 80, el: (text) => (text === 'One.' ? hangs : mp3(1)), openai: () => mp3(5) });
+    first.speech.offer(['One.', 'Two.']);
+    await first.speech.finish();
+    expect(first.requests).toEqual(['el:One.#1', 'oai:One.#1', 'oai:Two.#1']);
+    // A new speaker is a new turn, whatever provider it is given.
+    const next = run({ timeoutMs: 80, el: () => mp3(1), openai: () => mp3(5) });
+    next.speech.offer(['Two.']);
+    await next.speech.finish();
+    expect(next.requests).toEqual(['el:Two.#1']);
   });
 
   it('does not ask for the line when access is withdrawn after the cap is reached', async () => {

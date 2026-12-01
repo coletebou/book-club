@@ -34,7 +34,7 @@ export class OpenAiSttProvider implements SttProvider {
         const res = await this.fetchImpl('https://api.openai.com/v1/audio/transcriptions', { method: 'POST', headers: { authorization: `Bearer ${this.apiKey}` }, body: form, signal: call.signal });
         if (!res.ok) throw statusFailure('stt', 'OpenAI STT', res.status, await res.text());
         return (await res.json()) as { text: string };
-      });
+      }, options?.timeoutMs);
       const minutes = (options?.durationSeconds ?? audio.byteLength / 16_000) / 60;
       return { text: body.text, costUsd: minutes * this.estimatedCostUsdPerMinute };
     } finally {
@@ -65,20 +65,23 @@ export class OpenAiTtsProvider implements TtsProvider {
     return voice.kind === 'cal';
   }
 
-  async *speak(text: string, { signal }: SpeakOptions): AsyncIterable<Uint8Array> {
+  async *speak(text: string, { signal, firstAudioTimeoutMs }: SpeakOptions): AsyncIterable<Uint8Array> {
     const call = new ProviderCall('tts', 'OpenAI TTS', this.timeoutMs, signal);
     try {
-      const res = await call.within(async () => {
-        const answer = await this.fetchImpl('https://api.openai.com/v1/audio/speech', {
-          method: 'POST',
-          signal: call.signal,
-          headers: { authorization: `Bearer ${this.apiKey}`, 'content-type': 'application/json' },
-          body: JSON.stringify({ model: this.model, voice: this.voice, input: text, response_format: 'mp3' }),
-        });
-        if (!answer.ok || !answer.body) throw statusFailure('tts', 'OpenAI TTS', answer.status, answer.ok ? '' : await answer.text());
-        return answer;
-      });
-      yield* streamedWithin(call, res.body as unknown as AsyncIterable<Uint8Array>);
+      yield* streamedWithin(
+        call,
+        async () => {
+          const answer = await this.fetchImpl('https://api.openai.com/v1/audio/speech', {
+            method: 'POST',
+            signal: call.signal,
+            headers: { authorization: `Bearer ${this.apiKey}`, 'content-type': 'application/json' },
+            body: JSON.stringify({ model: this.model, voice: this.voice, input: text, response_format: 'mp3' }),
+          });
+          if (!answer.ok || !answer.body) throw statusFailure('tts', 'OpenAI TTS', answer.status, answer.ok ? '' : await answer.text());
+          return answer.body;
+        },
+        firstAudioTimeoutMs,
+      );
     } finally {
       call.dispose();
     }

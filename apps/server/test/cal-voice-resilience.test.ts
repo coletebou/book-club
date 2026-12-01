@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ElevenLabsSttProvider, ElevenLabsTtsProvider } from '../src/cal/voice/elevenlabs';
 import { VoiceProviderError } from '../src/cal/voice/errors';
 import { OpenAiSttProvider, OpenAiTtsProvider } from '../src/cal/voice/openai';
+import { ResilientSttProvider, ResilientTtsProvider } from '../src/cal/voice/resilient';
 
 type FetchImpl = typeof fetch;
 
@@ -184,5 +185,98 @@ describe('text-to-speech failures say what went wrong', () => {
       expect(error).not.toBeInstanceOf(VoiceProviderError);
       expect(error).toMatchObject({ name: 'AbortError' });
     });
+  });
+});
+
+describe('the stated bounds hold at small deadlines (D358, S3)', () => {
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  /** A synthesis whose headers come after `headersMs` and whose first piece comes `pieceMs` later, as a real fetch ends with the signal. */
+  const slowStart = (headersMs: number, pieceMs: number) => async (init: RequestInit) => {
+    await pause(headersMs);
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          const timer = setTimeout(() => {
+            controller.enqueue(Uint8Array.from([7]));
+            controller.close();
+          }, pieceMs);
+          init.signal?.addEventListener('abort', () => { clearTimeout(timer); controller.error(init.signal!.reason); }, { once: true });
+        },
+      }),
+      { status: 200 },
+    );
+  };
+
+  describe.each([
+    ['ElevenLabs', (impl: FetchImpl, timeoutMs: number) => new ElevenLabsTtsProvider('k', 'voice', impl, timeoutMs)],
+    ['OpenAI', (impl: FetchImpl, timeoutMs: number) => new OpenAiTtsProvider('k', 'alloy', { fetchImpl: impl, timeoutMs })],
+  ] as const)('%s synthesis', (_name, make) => {
+    it('runs one clock from the request to the first piece of audio, not one for each', async () => {
+      // 80 ms to the headers and 80 ms more to the first piece, with 100 ms for the first audio: 160 ms in all is too slow.
+      const { fetch: impl } = scripted(slowStart(80, 80));
+      const error = await failureOf(() => drain(make(impl, 100).speak('Hello.', { signal: new AbortController().signal })));
+      expect(error).toMatchObject({ stage: 'tts', timedOut: true });
+    });
+
+    it('still lets a start that is within the deadline through', async () => {
+      const { fetch: impl } = scripted(slowStart(30, 30));
+      expect(await drain(make(impl, 200).speak('Hello.', { signal: new AbortController().signal }))).toEqual([7]);
+    });
+
+    it('takes the shorter deadline it is handed for the first audio, and keeps its own for the pieces after', async () => {
+      const { fetch: impl } = scripted(slowStart(0, 120));
+      const error = await failureOf(() => drain(make(impl, 5_000).speak('Hello.', { signal: new AbortController().signal, firstAudioTimeoutMs: 40 })));
+      expect(error).toMatchObject({ timedOut: true });
+    });
+  });
+
+  describe.each([
+    ['ElevenLabs', (impl: FetchImpl, timeoutMs: number) => new ElevenLabsSttProvider('k', { fetchImpl: impl, timeoutMs })],
+    ['OpenAI', (impl: FetchImpl, timeoutMs: number) => new OpenAiSttProvider('k', { fetchImpl: impl, timeoutMs })],
+  ] as const)('%s transcription', (_name, make) => {
+    it('takes the shorter deadline it is handed', async () => {
+      const { fetch: impl } = scripted(hangs);
+      const started = Date.now();
+      const error = await failureOf(() => make(impl, 5_000).transcribe(clip, 'audio/wav', { timeoutMs: 40 }));
+      expect(error).toMatchObject({ timedOut: true });
+      expect(Date.now() - started).toBeLessThan(1_000);
+    });
+  });
+
+  /** Answers `status` after `ms`, unless the request is called off first, as a real fetch is. */
+  const after = (ms: number, status: number) => (init: RequestInit) =>
+    new Promise<Response>((resolve, reject) => {
+      const timer = setTimeout(() => resolve(body(status)), ms);
+      init.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(init.signal!.reason as Error); }, { once: true });
+    });
+
+  it('takes at most the deadline for each provider to transcribe, a retry included: two providers, twice the deadline', async () => {
+    // Each answers 503 after 190 ms with a 200 ms deadline. One try each would take 380 ms; asking each twice used to take 760 ms.
+    const first = scripted(after(190, 503), after(190, 503));
+    const second = scripted(after(190, 503), after(190, 503));
+    const stt = new ResilientSttProvider(
+      new ElevenLabsSttProvider('k', { fetchImpl: first.fetch, timeoutMs: 200 }),
+      new OpenAiSttProvider('k', { fetchImpl: second.fetch, timeoutMs: 200 }),
+      { backoffMs: 0, budgetMs: 200 },
+    );
+    const started = Date.now();
+    await failureOf(() => stt.transcribe(clip, 'audio/wav'));
+    expect(Date.now() - started).toBeLessThan(2 * 200 + 150);
+  });
+
+  it('takes at most the first-audio deadline for each provider to start speaking, a retry included', async () => {
+    // The first provider fails at 240 ms of its 300 ms; its retry has the 60 ms left, which it does not meet. The second answers at once.
+    const first = scripted(after(240, 503), hangs);
+    const second = scripted(async () => new Response(Uint8Array.from([5]), { status: 200 }));
+    const tts = new ResilientTtsProvider(
+      new ElevenLabsTtsProvider('k', 'voice', first.fetch, 300),
+      new OpenAiTtsProvider('k', 'alloy', { fetchImpl: second.fetch, timeoutMs: 300 }),
+      { backoffMs: 0, budgetMs: 300 },
+    );
+    const started = Date.now();
+    expect(await drain(tts.speak('Hello.', { signal: new AbortController().signal }))).toEqual([5]);
+    expect(Date.now() - started).toBeLessThan(300 + 100);
+    expect(first.calls).toHaveLength(2);
   });
 });

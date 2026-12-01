@@ -10,6 +10,15 @@ import { CAL_VOICE, type SpeakOptions, type SttOptions, type SttProvider, type S
  * is tried there. A recording that came back unintelligible or too long is the listener's to fix,
  * so it is neither retried nor sent to anyone else. Once any audio has reached the listener a
  * synthesis is never retried or switched: a second voice would speak the sentence again over the first.
+ *
+ * Three limits keep this honest:
+ * - Every new request (the retry, and the switch to the second provider) first asks the turn whether it may go on
+ *   (`beforeAttempt`: consent and access, as the turn checks them before its own first request), because a retry can
+ *   start a whole deadline after that check and the member may have withdrawn consent in between.
+ * - A provider has one budget (`budgetMs`) for the whole of its part of a call, the pause and the retry included: the
+ *   retry is given what is left of it, so a call takes at most the budget for each provider, not twice.
+ * - A synthesis that timed out is remembered for the rest of its turn (`SpeechTurn`): later sentences go straight to the
+ *   second provider instead of each waiting out the first provider's deadline again.
  */
 
 const BACKOFF_MS = 250;
@@ -17,6 +26,11 @@ const BACKOFF_MS = 250;
 export interface ResilienceOptions {
   /** Wait before the one retry. */
   readonly backoffMs?: number;
+  /**
+   * The most one provider may take for one call: for a transcription the whole call, for a synthesis the wait for its first
+   * audio. The retry and the pause before it count against it. Unset: the retry has the provider's own full deadline.
+   */
+  readonly budgetMs?: number;
 }
 
 function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
@@ -32,16 +46,9 @@ function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
   });
 }
 
-/** Runs `attempt`, and once more after a pause when it failed in a way worth asking again. */
-async function withOneRetry<T>(attempt: () => Promise<T>, signal: AbortSignal | undefined, backoffMs: number): Promise<T> {
-  try {
-    return await attempt();
-  } catch (error) {
-    if (!(error instanceof VoiceProviderError) || !error.retryable || signal?.aborted) throw error;
-    await sleep(backoffMs, signal);
-    signal?.throwIfAborted();
-    return attempt();
-  }
+/** What is left of a provider's budget, or undefined when it has none. */
+function remaining(budgetMs: number | undefined, startedAt: number): number | undefined {
+  return budgetMs === undefined ? undefined : budgetMs - (Date.now() - startedAt);
 }
 
 export class ResilientSttProvider implements SttProvider {
@@ -49,6 +56,7 @@ export class ResilientSttProvider implements SttProvider {
   readonly model: string;
   readonly estimatedCostUsdPerMinute?: number;
   private readonly backoffMs: number;
+  private readonly budgetMs: number | undefined;
 
   constructor(
     private readonly primary: SttProvider,
@@ -59,24 +67,51 @@ export class ResilientSttProvider implements SttProvider {
     this.model = primary.model;
     if (primary.estimatedCostUsdPerMinute !== undefined) this.estimatedCostUsdPerMinute = primary.estimatedCostUsdPerMinute;
     this.backoffMs = options.backoffMs ?? BACKOFF_MS;
+    this.budgetMs = options.budgetMs;
   }
 
   async transcribe(audio: Uint8Array, mimeType: string, options?: SttOptions): Promise<SttResult> {
     const signal = options?.signal;
-    const attempt = (provider: SttProvider) => async (): Promise<SttResult> => ({
-      ...(await provider.transcribe(audio, mimeType, options)),
-      servedBy: { name: provider.name, model: provider.model },
-    });
     try {
-      return await withOneRetry(attempt(this.primary), signal, this.backoffMs);
+      return await this.within(this.primary, audio, mimeType, options);
     } catch (first) {
       const fallback = this.fallback;
       if (!fallback || signal?.aborted || !(first instanceof VoiceProviderError) || first.failure !== 'down') throw first;
+      // The second provider is a new recipient of the recording: the turn must still be allowed to send it.
+      options?.beforeAttempt?.();
       try {
-        return await withOneRetry(attempt(fallback), signal, this.backoffMs);
+        return await this.within(fallback, audio, mimeType, options);
       } catch (second) {
-        // The listener leaving is theirs to hear; otherwise the configured provider's failure is the one that is reported.
-        throw signal?.aborted ? second : first;
+        // The listener leaving is theirs to hear, and so is the turn no longer being allowed; otherwise the configured provider's failure is the one that is reported.
+        throw signal?.aborted || !(second instanceof VoiceProviderError) ? second : first;
+      }
+    }
+  }
+
+  /** One provider's part of a call: the request, and one more after a pause when it failed in a way worth asking again and its budget allows. */
+  private async within(provider: SttProvider, audio: Uint8Array, mimeType: string, options: SttOptions | undefined): Promise<SttResult> {
+    const signal = options?.signal;
+    const startedAt = Date.now();
+    const attempt = async (timeoutMs?: number): Promise<SttResult> => ({
+      ...(await provider.transcribe(audio, mimeType, timeoutMs === undefined ? options : { ...options, timeoutMs })),
+      servedBy: { name: provider.name, model: provider.model },
+    });
+    try {
+      return await attempt();
+    } catch (error) {
+      if (!(error instanceof VoiceProviderError)) throw error;
+      options?.onFailure?.(error);
+      if (!error.retryable || signal?.aborted) throw error;
+      await sleep(this.backoffMs, signal);
+      signal?.throwIfAborted();
+      const left = remaining(this.budgetMs, startedAt);
+      if (left !== undefined && left <= 0) throw error;
+      options?.beforeAttempt?.();
+      try {
+        return await attempt(left);
+      } catch (again) {
+        if (again instanceof VoiceProviderError) options?.onFailure?.(again);
+        throw again;
       }
     }
   }
@@ -87,6 +122,7 @@ export class ResilientTtsProvider implements TtsProvider {
   readonly model: string;
   readonly outputMimeType: string;
   private readonly backoffMs: number;
+  private readonly budgetMs: number | undefined;
 
   constructor(
     private readonly primary: TtsProvider,
@@ -97,30 +133,45 @@ export class ResilientTtsProvider implements TtsProvider {
     this.model = primary.model;
     this.outputMimeType = primary.outputMimeType;
     this.backoffMs = options.backoffMs ?? BACKOFF_MS;
+    this.budgetMs = options.budgetMs;
   }
 
   accepts(voice: TtsVoice): boolean {
     return this.primary.accepts(voice);
   }
 
-  /** The providers a reply in `voice` may be spoken by: the second only when it speaks that voice and in the audio format the client was told to expect. */
-  private chain(voice: TtsVoice | undefined): TtsProvider[] {
+  /**
+   * The providers a reply in `voice` may be spoken by: the second only when it speaks that voice and in the audio format the client
+   * was told to expect. A provider that has already stalled in this turn waits its turn behind the others, and is only asked
+   * again when it is all there is.
+   */
+  private chain(voice: TtsVoice | undefined, stalled: ReadonlySet<TtsProvider> | undefined): TtsProvider[] {
     const second = this.fallback;
     const usable = second && second.outputMimeType === this.primary.outputMimeType && second.accepts(voice ?? CAL_VOICE);
-    return usable ? [this.primary, second] : [this.primary];
+    const all = usable ? [this.primary, second] : [this.primary];
+    const willing = all.filter((provider) => !stalled?.has(provider));
+    return willing.length > 0 ? willing : all;
   }
 
   async *speak(text: string, options: SpeakOptions): AsyncIterable<Uint8Array> {
+    const { onProvider, beforeAttempt, firstAudioTimeoutMs: _own, turn, onFailure, ...inner } = options;
     let first: VoiceProviderError | undefined;
-    for (const provider of this.chain(options.voice)) {
+    let requests = 0;
+    for (const provider of this.chain(options.voice, turn?.stalled)) {
+      const startedAt = Date.now();
       for (let attempt = 0; attempt < 2; attempt += 1) {
+        const left = attempt === 0 ? undefined : remaining(this.budgetMs, startedAt);
+        if (left !== undefined && left <= 0) break;
+        // Every request but the turn's first is a new one to a recipient: the turn must still be allowed to send it.
+        if (requests > 0) beforeAttempt?.();
+        requests += 1;
         let delivered = false;
         try {
-          const { onProvider: _own, ...inner } = options;
-          for await (const chunk of provider.speak(text, inner)) {
+          const asked = left === undefined ? inner : { ...inner, firstAudioTimeoutMs: left };
+          for await (const chunk of provider.speak(text, asked)) {
             if (!delivered) {
               delivered = true;
-              options.onProvider?.({ name: provider.name, model: provider.model });
+              onProvider?.({ name: provider.name, model: provider.model });
             }
             yield chunk;
           }
@@ -128,7 +179,10 @@ export class ResilientTtsProvider implements TtsProvider {
         } catch (error) {
           // Once the listener has heard any of it, or has left, or it is not the provider's failure, it ends here.
           if (delivered || options.signal.aborted || !(error instanceof VoiceProviderError)) throw error;
+          onFailure?.(error);
           first ??= error;
+          // A provider that did not answer in time is not waited for again by the turn's later sentences.
+          if (error.timedOut) turn?.stalled.add(provider);
           if (!error.retryable || attempt === 1) break;
           await sleep(this.backoffMs, options.signal);
           options.signal.throwIfAborted();

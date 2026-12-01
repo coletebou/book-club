@@ -11,6 +11,7 @@ import { bookById, bookChapters } from '../../repos/books';
 import { progressFor } from '../../repos/progress';
 import { chapterNameAt, formatPercent } from '@bookclub/shared';
 import { elevenLabsCostPerChar } from './elevenlabs';
+import { logProviderFailure } from './errors';
 import { openAiCostPerChar } from './openai';
 import { narratorVoiceFor } from './narrator';
 import { SpeechSplitter } from './speech-splitter';
@@ -108,7 +109,8 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
     requireClubCalConsent(input.ctx, input.clubId, input.userId, config);
   };
   verifyActive();
-  const transcript = await transcribeAndLog(input.ctx, { clubId: input.clubId, userId: input.userId }, input.stt, input.audio, input.mimeType);
+  // A retry, or the second provider, starts a whole deadline after the check above: ask again before each (D358).
+  const transcript = await transcribeAndLog(input.ctx, { clubId: input.clubId, userId: input.userId }, input.stt, input.audio, input.mimeType, { beforeAttempt: verifyActive });
   // Account for a completed transcription even when the listener interrupted the turn.
   verifyActive();
   // Continuous mode reserves the single spoken word "stop" as a command (D273).
@@ -244,6 +246,7 @@ function streamedSpeech(input: VoiceTurnInput, bookId: string | null, verify: ()
     onSynthesized: (text, fromCache, servedBy) => logSpeechCost(input, voice, text, fromCache, servedBy),
     maxChars: config.CAL_VOICE_MAX_SPOKEN_CHARS,
     cutLine: CHARACTERS_HAND_OFF,
+    onProviderFailure: (error) => logProviderFailure(input.ctx.log, error),
   });
 }
 
@@ -257,7 +260,7 @@ function logSpeechCost(input: Pick<VoiceTurnInput, 'ctx' | 'tts' | 'clubId' | 'u
 
 /** Spoken replies share narrator selection, caching and cost accounting across transports. */
 export async function speakCalReply(
-  input: Pick<VoiceTurnInput, 'ctx' | 'tts' | 'clubId' | 'userId' | 'signal' | 'onSpeakingStart' | 'onAudioChunk' | 'onSpeakingEnd'>,
+  input: Pick<VoiceTurnInput, 'ctx' | 'tts' | 'clubId' | 'userId' | 'signal' | 'verifyAccess' | 'onSpeakingStart' | 'onAudioChunk' | 'onSpeakingEnd'>,
   bookId: string | null,
   speech: string,
 ): Promise<void> {
@@ -268,7 +271,20 @@ export async function speakCalReply(
   let cached = false;
   let servedBy: ProviderIdentity | undefined;
   try {
-    for await (const chunk of input.tts.speak(speech, { signal: input.signal, voice, onCacheHit: () => (cached = true), onProvider: (provider) => (servedBy = provider) })) {
+    const speak = input.tts.speak(speech, {
+      signal: input.signal,
+      voice,
+      onCacheHit: () => (cached = true),
+      onProvider: (provider) => (servedBy = provider),
+      // A retry, or the second provider, is a new request to a recipient: ask again whether the turn may send it (D358).
+      beforeAttempt: () => {
+        input.signal.throwIfAborted();
+        input.verifyAccess?.();
+        requireClubCalConsent(input.ctx, input.clubId, input.userId);
+      },
+      onFailure: (error) => logProviderFailure(input.ctx.log, error),
+    });
+    for await (const chunk of speak) {
       if (input.signal.aborted) break;
       input.onAudioChunk(chunk);
     }

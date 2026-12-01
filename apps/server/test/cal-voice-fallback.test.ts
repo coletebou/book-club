@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { VoiceProviderError, type VoiceFailure, type VoiceStage } from '../src/cal/voice/errors';
 import { ResilientSttProvider, ResilientTtsProvider } from '../src/cal/voice/resilient';
-import { CAL_VOICE, type SpeakOptions, type SttProvider, type SttResult, type TtsProvider, type TtsVoice } from '../src/cal/voice/types';
+import { CAL_VOICE, newSpeechTurn, type SpeakOptions, type SttProvider, type SttResult, type TtsProvider, type TtsVoice } from '../src/cal/voice/types';
 
 /** A provider failure as the providers raise it. */
 function failure(stage: VoiceStage, kind: 'down-retryable' | 'down-final' | 'timeout' | VoiceFailure, label = 'Some provider'): VoiceProviderError {
@@ -226,5 +226,206 @@ describe('text-to-speech retry and fallback (D358)', () => {
     const wrapped = resilient(new ScriptedTts('elevenlabs', [], 'audio/mpeg', true), new ScriptedTts('openai', [], 'audio/mpeg', false));
     expect([wrapped.name, wrapped.model, wrapped.outputMimeType]).toEqual(['elevenlabs', 'scripted', 'audio/mpeg']);
     expect(wrapped.accepts(narrator)).toBe(true);
+  });
+});
+
+/*
+ * Review fixes to D358: a new attempt re-checks the turn, a stalled provider is not waited for twice in a turn, and a
+ * provider's budget covers its retry.
+ */
+
+const withdrawn = new Error('consent withdrawn');
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+describe('a retry or the second provider re-checks the turn first (D358, S1)', () => {
+  describe('speech-to-text', () => {
+    const resilient = (primary: SttProvider, fallback: SttProvider | null = null) => new ResilientSttProvider(primary, fallback, { backoffMs: 0 });
+
+    it('does not ask before the first request, nor when the first request answers', async () => {
+      const beforeAttempt = vi.fn();
+      await resilient(new ScriptedStt('elevenlabs', ['hello'])).transcribe(new Uint8Array(1), 'audio/wav', { beforeAttempt });
+      expect(beforeAttempt).not.toHaveBeenCalled();
+    });
+
+    it('asks before the retry and again before the second provider, and sends both when it allows them', async () => {
+      const beforeAttempt = vi.fn();
+      const primary = new ScriptedStt('elevenlabs', [failure('stt', 'down-retryable'), failure('stt', 'down-retryable')]);
+      const fallback = new ScriptedStt('openai', ['from the backup']);
+      await resilient(primary, fallback).transcribe(new Uint8Array(1), 'audio/wav', { beforeAttempt });
+      expect(beforeAttempt).toHaveBeenCalledTimes(2);
+      expect([primary.calls, fallback.calls]).toEqual([2, 1]);
+    });
+
+    it('sends no retry when the turn is no longer allowed, and ends with what the check threw', async () => {
+      const primary = new ScriptedStt('elevenlabs', [failure('stt', 'down-retryable'), 'never asked']);
+      const fallback = new ScriptedStt('openai', ['never asked']);
+      const beforeAttempt = vi.fn(() => { throw withdrawn; });
+      await expect(resilient(primary, fallback).transcribe(new Uint8Array(1), 'audio/wav', { beforeAttempt })).rejects.toBe(withdrawn);
+      expect([primary.calls, fallback.calls]).toEqual([1, 0]);
+    });
+
+    it('sends nothing to the second provider when the turn is no longer allowed', async () => {
+      const primary = new ScriptedStt('elevenlabs', [failure('stt', 'timeout')]);
+      const fallback = new ScriptedStt('openai', ['never asked']);
+      await expect(resilient(primary, fallback).transcribe(new Uint8Array(1), 'audio/wav', { beforeAttempt: () => { throw withdrawn; } })).rejects.toBe(withdrawn);
+      expect([primary.calls, fallback.calls]).toEqual([1, 0]);
+    });
+
+    it('stops the second provider\'s own retry too, and reports the check, not the first provider\'s failure', async () => {
+      let allowed = true;
+      const primary = new ScriptedStt('elevenlabs', [failure('stt', 'down-final')]);
+      const fallback = new ScriptedStt('openai', [failure('stt', 'down-retryable'), 'never asked']);
+      const beforeAttempt = () => {
+        // The switch is allowed; the retry on the second provider is not.
+        if (primary.calls === 1 && fallback.calls === 1) allowed = false;
+        if (!allowed) throw withdrawn;
+      };
+      await expect(resilient(primary, fallback).transcribe(new Uint8Array(1), 'audio/wav', { beforeAttempt })).rejects.toBe(withdrawn);
+      expect([primary.calls, fallback.calls]).toEqual([1, 1]);
+    });
+  });
+
+  describe('text-to-speech', () => {
+    const resilient = (primary: TtsProvider, fallback: TtsProvider | null = null) => new ResilientTtsProvider(primary, fallback, { backoffMs: 0 });
+
+    it('does not ask before the first request', async () => {
+      const beforeAttempt = vi.fn();
+      await heard(resilient(new ScriptedTts('elevenlabs', [{ pieces: [[1]] }])).speak('Hi.', options({ beforeAttempt })));
+      expect(beforeAttempt).not.toHaveBeenCalled();
+    });
+
+    it('asks before the retry and again before the second provider', async () => {
+      const beforeAttempt = vi.fn();
+      const primary = new ScriptedTts('elevenlabs', [{ error: failure('tts', 'down-retryable') }, { error: failure('tts', 'down-retryable') }]);
+      const fallback = new ScriptedTts('openai', [{ pieces: [[5]] }]);
+      expect(await heard(resilient(primary, fallback).speak('Hi.', options({ beforeAttempt })))).toEqual([5]);
+      expect(beforeAttempt).toHaveBeenCalledTimes(2);
+    });
+
+    it('sends no retry when the turn is no longer allowed', async () => {
+      const primary = new ScriptedTts('elevenlabs', [{ error: failure('tts', 'down-retryable') }, { pieces: [[8]] }]);
+      const fallback = new ScriptedTts('openai', [{ pieces: [[6]] }]);
+      await expect(heard(resilient(primary, fallback).speak('Hi.', options({ beforeAttempt: () => { throw withdrawn; } })))).rejects.toBe(withdrawn);
+      expect([primary.calls, fallback.calls]).toEqual([1, 0]);
+    });
+
+    it('sends nothing to the second provider when the turn is no longer allowed', async () => {
+      const primary = new ScriptedTts('elevenlabs', [{ error: failure('tts', 'timeout') }]);
+      const fallback = new ScriptedTts('openai', [{ pieces: [[6]] }]);
+      await expect(heard(resilient(primary, fallback).speak('Hi.', options({ beforeAttempt: () => { throw withdrawn; } })))).rejects.toBe(withdrawn);
+      expect([primary.calls, fallback.calls]).toEqual([1, 0]);
+    });
+  });
+});
+
+describe('a provider that stalled is not waited for again in the same turn (D358, S2)', () => {
+  const resilient = (primary: TtsProvider, fallback: TtsProvider | null) => new ResilientTtsProvider(primary, fallback, { backoffMs: 0 });
+
+  it('sends the turn\'s later sentences straight to the second provider', async () => {
+    const primary = new ScriptedTts('elevenlabs', [{ error: failure('tts', 'timeout') }, { pieces: [[1]] }, { pieces: [[1]] }]);
+    const fallback = new ScriptedTts('openai', [{ pieces: [[5]] }, { pieces: [[5]] }, { pieces: [[5]] }]);
+    const tts = resilient(primary, fallback);
+    const turn = newSpeechTurn();
+    for (let sentence = 0; sentence < 3; sentence += 1) expect(await heard(tts.speak('Hi.', options({ turn })))).toEqual([5]);
+    expect([primary.calls, fallback.calls]).toEqual([1, 3]);
+  });
+
+  it('forgets it when the turn ends: the next turn starts with the first provider again', async () => {
+    const primary = new ScriptedTts('elevenlabs', [{ error: failure('tts', 'timeout') }, { pieces: [[1]] }]);
+    const fallback = new ScriptedTts('openai', [{ pieces: [[5]] }]);
+    const tts = resilient(primary, fallback);
+    expect(await heard(tts.speak('Hi.', options({ turn: newSpeechTurn() })))).toEqual([5]);
+    expect(await heard(tts.speak('Hi.', options({ turn: newSpeechTurn() })))).toEqual([1]);
+    expect([primary.calls, fallback.calls]).toEqual([2, 1]);
+  });
+
+  it('does not carry over without a turn: a bare call has no memory', async () => {
+    const primary = new ScriptedTts('elevenlabs', [{ error: failure('tts', 'timeout') }, { pieces: [[1]] }]);
+    const fallback = new ScriptedTts('openai', [{ pieces: [[5]] }]);
+    const tts = resilient(primary, fallback);
+    expect(await heard(tts.speak('Hi.', options()))).toEqual([5]);
+    expect(await heard(tts.speak('Hi.', options()))).toEqual([1]);
+  });
+
+  it('is not set by a failure that is not a timeout: a 5xx is asked again by the next sentence', async () => {
+    const primary = new ScriptedTts('elevenlabs', [{ error: failure('tts', 'down-final') }, { pieces: [[1]] }]);
+    const fallback = new ScriptedTts('openai', [{ pieces: [[5]] }]);
+    const tts = resilient(primary, fallback);
+    const turn = newSpeechTurn();
+    expect(await heard(tts.speak('Hi.', options({ turn })))).toEqual([5]);
+    expect(await heard(tts.speak('Hi.', options({ turn })))).toEqual([1]);
+  });
+
+  it('still tries every provider when all of them have stalled in the turn', async () => {
+    const primary = new ScriptedTts('elevenlabs', [{ error: failure('tts', 'timeout') }, { pieces: [[1]] }]);
+    const fallback = new ScriptedTts('openai', [{ error: failure('tts', 'timeout') }]);
+    const tts = resilient(primary, fallback);
+    const turn = newSpeechTurn();
+    await expect(heard(tts.speak('Hi.', options({ turn })))).rejects.toMatchObject({ timedOut: true });
+    expect(await heard(tts.speak('Hi.', options({ turn })))).toEqual([1]);
+  });
+});
+
+describe('a provider\'s budget covers its retry (D358, S3)', () => {
+  /** Answers after a pause, then fails or succeeds; records the deadline it was handed. */
+  class TimedStt implements SttProvider {
+    readonly model = 'timed';
+    readonly offered: (number | undefined)[] = [];
+    constructor(readonly name: string, private readonly steps: { after: number; error?: Error }[]) {}
+    async transcribe(_audio: Uint8Array, _mime: string, options?: { timeoutMs?: number }): Promise<SttResult> {
+      this.offered.push(options?.timeoutMs);
+      const step = this.steps.shift() ?? { after: 0 };
+      await delay(step.after);
+      if (step.error) throw step.error;
+      return { text: 'ok', costUsd: 0 };
+    }
+  }
+  class TimedTts implements TtsProvider {
+    readonly model = 'timed';
+    readonly outputMimeType = 'audio/mpeg';
+    readonly offered: (number | undefined)[] = [];
+    constructor(readonly name: string, private readonly steps: { after: number; error?: Error }[]) {}
+    accepts(): boolean {
+      return true;
+    }
+    async *speak(_text: string, options: SpeakOptions): AsyncIterable<Uint8Array> {
+      this.offered.push(options.firstAudioTimeoutMs);
+      const step = this.steps.shift() ?? { after: 0 };
+      await delay(step.after);
+      if (step.error) throw step.error;
+      yield Uint8Array.from([1]);
+    }
+  }
+
+  it('gives the retry of a transcription what is left of the provider\'s budget, not a new one', async () => {
+    const primary = new TimedStt('elevenlabs', [{ after: 60, error: failure('stt', 'down-retryable') }]);
+    await new ResilientSttProvider(primary, null, { backoffMs: 10, budgetMs: 300 }).transcribe(new Uint8Array(1), 'audio/wav');
+    expect(primary.offered[0]).toBeUndefined();
+    expect(primary.offered[1]).toBeGreaterThan(0);
+    expect(primary.offered[1]).toBeLessThanOrEqual(300 - 60 - 10);
+  });
+
+  it('does not retry once the budget is spent, and turns to the second provider with a budget of its own', async () => {
+    const primary = new TimedStt('elevenlabs', [{ after: 120, error: failure('stt', 'down-retryable') }, { after: 0 }]);
+    const fallback = new TimedStt('openai', [{ after: 0 }]);
+    await new ResilientSttProvider(primary, fallback, { backoffMs: 0, budgetMs: 100 }).transcribe(new Uint8Array(1), 'audio/wav');
+    expect(primary.offered).toHaveLength(1);
+    expect(fallback.offered).toEqual([undefined]);
+  });
+
+  it('gives the retry of a synthesis what is left of the first-audio budget', async () => {
+    const primary = new TimedTts('elevenlabs', [{ after: 60, error: failure('tts', 'down-retryable') }]);
+    await heard(new ResilientTtsProvider(primary, null, { backoffMs: 10, budgetMs: 300 }).speak('Hi.', options()));
+    expect(primary.offered[0]).toBeUndefined();
+    expect(primary.offered[1]).toBeGreaterThan(0);
+    expect(primary.offered[1]).toBeLessThanOrEqual(300 - 60 - 10);
+  });
+
+  it('does not retry a synthesis once the budget is spent', async () => {
+    const primary = new TimedTts('elevenlabs', [{ after: 120, error: failure('tts', 'down-retryable') }, { after: 0 }]);
+    const fallback = new TimedTts('openai', [{ after: 0 }]);
+    await heard(new ResilientTtsProvider(primary, fallback, { backoffMs: 0, budgetMs: 100 }).speak('Hi.', options()));
+    expect(primary.offered).toHaveLength(1);
+    expect(fallback.offered).toEqual([undefined]);
   });
 });

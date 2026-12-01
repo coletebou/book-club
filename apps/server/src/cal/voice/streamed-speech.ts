@@ -1,4 +1,5 @@
-import { type ProviderIdentity, type TtsProvider, type TtsVoice } from './types';
+import { type VoiceProviderError } from './errors';
+import { newSpeechTurn, type ProviderIdentity, type TtsProvider, type TtsVoice } from './types';
 
 /**
  * The speaker of a reply that is spoken while it is still being written (D354): pieces of text go
@@ -34,6 +35,8 @@ export interface StreamedSpeechOptions {
    */
   readonly maxChars?: number;
   readonly cutLine?: string;
+  /** A provider failure the retry and the second provider got past, for the operator's log (D358). */
+  readonly onProviderFailure?: (error: VoiceProviderError) => void;
 }
 
 export class StreamedSpeech {
@@ -47,6 +50,8 @@ export class StreamedSpeech {
   private offered = 0;
   private capped = false;
   private readonly done: Promise<void>;
+  /** What this turn's providers have done so far (D358): this speaker is one turn, so it is dropped with it. */
+  private readonly turn = newSpeechTurn();
 
   constructor(private readonly options: StreamedSpeechOptions) {
     this.signal = AbortSignal.any([options.signal, this.stop.signal]);
@@ -141,7 +146,20 @@ export class StreamedSpeech {
     let fromCache = false;
     let servedBy: ProviderIdentity | undefined;
     try {
-      for await (const chunk of this.options.tts.speak(text, { signal: this.signal, voice: this.options.voice, onCacheHit: () => { fromCache = true; }, onProvider: (provider) => { servedBy = provider; } })) {
+      const speak = this.options.tts.speak(text, {
+        signal: this.signal,
+        voice: this.options.voice,
+        onCacheHit: () => { fromCache = true; },
+        onProvider: (provider) => { servedBy = provider; },
+        // A retry, or the second provider, is a new request to a recipient: the turn is asked again whether it may send it (D358).
+        beforeAttempt: () => {
+          this.options.verify();
+          this.signal.throwIfAborted();
+        },
+        turn: this.turn,
+        ...(this.options.onProviderFailure ? { onFailure: this.options.onProviderFailure } : {}),
+      });
+      for await (const chunk of speak) {
         if (this.signal.aborted) break;
         this.options.onChunk(chunk);
       }

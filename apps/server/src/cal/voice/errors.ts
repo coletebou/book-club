@@ -57,3 +57,18 @@ export function voiceFailureMessage(error: unknown): string | null {
   if (error.failure === 'too_long') return VOICE_TOO_LONG_MESSAGE;
   return VOICE_DOWN_MESSAGE;
 }
+
+/** Statuses a provider answers when it does not accept our credentials or our plan with it: only the operator can fix these. */
+const REFUSED_STATUSES = new Set([401, 402, 403]);
+
+/**
+ * The operator's line for a provider failure the retry and the second provider got past (D358): who failed, at what stage, with
+ * what status, and whether it timed out. A refused key or quota says so, because the listener is only told the service is not
+ * answering and nothing else shows the operator it needs attention. Nothing of the recording, the words, the provider's own answer
+ * or the key goes in it.
+ */
+export function logProviderFailure(log: { warn: (fields: object, message: string) => void }, error: VoiceProviderError): void {
+  const fields = { stage: error.stage, provider: error.provider, status: error.status, timedOut: error.timedOut, failure: error.failure };
+  const refused = error.status !== undefined && REFUSED_STATUSES.has(error.status);
+  log.warn(fields, refused ? 'speech provider refused its key or quota: check the account with the provider' : error.timedOut ? 'speech provider did not answer in time' : 'speech provider failed');
+}

@@ -36,7 +36,7 @@ export class ElevenLabsSttProvider implements SttProvider {
         const res = await this.fetchImpl(`${API}/v1/speech-to-text`, { method: 'POST', headers: { 'xi-api-key': this.apiKey }, body: form, signal: call.signal });
         if (!res.ok) throw statusFailure('stt', 'ElevenLabs STT', res.status, await res.text());
         return (await res.json()) as { text: string };
-      });
+      }, options?.timeoutMs);
       // Estimate from encoded bytes when the caller has no verified duration.
       const minutes = (options?.durationSeconds ?? audio.byteLength / 16_000) / 60;
       return { text: body.text, costUsd: minutes * this.estimatedCostUsdPerMinute };
@@ -85,17 +85,20 @@ export class ElevenLabsTtsProvider implements TtsProvider {
     const { voiceId, body } = this.requestFor(text, options.voice);
     const call = new ProviderCall('tts', 'ElevenLabs TTS', this.timeoutMs, options.signal);
     try {
-      const res = await call.within(async () => {
-        const answer = await this.fetchImpl(`${API}/v1/text-to-speech/${encodeURIComponent(voiceId)}/stream?output_format=mp3_44100_128`, {
-          method: 'POST',
-          signal: call.signal,
-          headers: { 'xi-api-key': this.apiKey, 'content-type': 'application/json' },
-          body: JSON.stringify(body),
-        });
-        if (!answer.ok || !answer.body) throw statusFailure('tts', 'ElevenLabs TTS', answer.status, answer.ok ? '' : await answer.text());
-        return answer;
-      });
-      yield* streamedWithin(call, res.body as unknown as AsyncIterable<Uint8Array>);
+      yield* streamedWithin(
+        call,
+        async () => {
+          const answer = await this.fetchImpl(`${API}/v1/text-to-speech/${encodeURIComponent(voiceId)}/stream?output_format=mp3_44100_128`, {
+            method: 'POST',
+            signal: call.signal,
+            headers: { 'xi-api-key': this.apiKey, 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          if (!answer.ok || !answer.body) throw statusFailure('tts', 'ElevenLabs TTS', answer.status, answer.ok ? '' : await answer.text());
+          return answer.body;
+        },
+        options.firstAudioTimeoutMs,
+      );
     } finally {
       call.dispose();
     }

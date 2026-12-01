@@ -38,6 +38,7 @@ export class ProviderCall {
   readonly signal: AbortSignal;
   private readonly controller = new AbortController();
   private timedOut = false;
+  private limitMs: number;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
@@ -46,15 +47,19 @@ export class ProviderCall {
     private readonly timeoutMs: number,
     private readonly caller?: AbortSignal,
   ) {
+    this.limitMs = timeoutMs;
     this.signal = caller ? AbortSignal.any([caller, this.controller.signal]) : this.controller.signal;
   }
 
-  async within<T>(step: () => Promise<T>): Promise<T> {
+  /** `timeoutMs` shortens this step's deadline (what is left of a provider's budget); it never lengthens the provider's own. */
+  async within<T>(step: () => Promise<T>, timeoutMs?: number): Promise<T> {
+    const limit = Math.min(timeoutMs ?? this.timeoutMs, this.timeoutMs);
+    this.limitMs = limit;
     this.timedOut = false;
     this.timer = setTimeout(() => {
       this.timedOut = true;
-      this.controller.abort(new DOMException(`${this.provider} did not answer in ${this.timeoutMs} ms`, 'TimeoutError'));
-    }, this.timeoutMs);
+      this.controller.abort(new DOMException(`${this.provider} did not answer in ${limit} ms`, 'TimeoutError'));
+    }, limit);
     try {
       return await step();
     } catch (error) {
@@ -74,23 +79,28 @@ export class ProviderCall {
     if (error instanceof VoiceProviderError || this.caller?.aborted) return error;
     const info = { stage: this.stage, provider: this.provider, failure: 'down' as const, timedOut: this.timedOut, retryable: !this.timedOut };
     const reason = error instanceof Error ? error.message : String(error);
-    return new VoiceProviderError(this.timedOut ? `${this.provider} timed out after ${this.timeoutMs} ms` : `${this.provider} failed: ${reason}`, info, { cause: error });
+    return new VoiceProviderError(this.timedOut ? `${this.provider} timed out after ${this.limitMs} ms` : `${this.provider} failed: ${reason}`, info, { cause: error });
   }
 }
 
 /**
- * A synthesis's audio as it arrives, each piece given `call`'s deadline to come. The deadline is not running while the
- * listener holds a piece, and what was yielded before a stall stands. Ending the loop early closes the provider's body.
+ * A synthesis's audio as it arrives. One clock covers the request and its first piece of audio (`firstAudioMs`, or the
+ * call's own deadline), so "the first audio takes at most this long" is the whole of the wait; each piece after it gets
+ * the call's deadline again. The clock is not running while the listener holds a piece, and what was yielded before a stall
+ * stands. `open` makes the request and returns the audio; ending the loop early closes the provider's body.
  */
-export async function* streamedWithin(call: ProviderCall, body: AsyncIterable<Uint8Array>): AsyncGenerator<Uint8Array> {
-  const pieces = body[Symbol.asyncIterator]();
+export async function* streamedWithin(call: ProviderCall, open: () => Promise<AsyncIterable<Uint8Array>>, firstAudioMs?: number): AsyncGenerator<Uint8Array> {
+  const held: { pieces?: AsyncIterator<Uint8Array> } = {};
   try {
-    for (;;) {
-      const next = await call.within(() => pieces.next());
-      if (next.done) return;
+    let next = await call.within(async () => {
+      held.pieces = (await open())[Symbol.asyncIterator]();
+      return held.pieces.next();
+    }, firstAudioMs);
+    while (!next.done) {
       yield next.value;
+      next = await call.within(() => held.pieces!.next());
     }
   } finally {
-    await pieces.return?.().catch(() => undefined);
+    await held.pieces?.return?.().catch(() => undefined);
   }
 }

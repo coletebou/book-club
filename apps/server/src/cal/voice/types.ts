@@ -1,3 +1,5 @@
+import { type VoiceProviderError } from './errors';
+
 /**
  * Voice providers (D160): speech-to-text and text-to-speech, pluggable so the measured choice
  * (docs/DECISIONS.md D167) is not load-bearing — a club can be moved to another provider by one
@@ -22,6 +24,15 @@ export interface SttOptions {
   readonly signal?: AbortSignal;
   /** Supplied when the caller has decoded the audio and knows its duration. */
   readonly durationSeconds?: number;
+  /**
+   * Called before a retry and before the second provider is asked, never before the first request: it throws when the
+   * turn may no longer go on (consent withdrawn, the member gone). What it throws ends the call, with nothing more sent (D358).
+   */
+  readonly beforeAttempt?: () => void;
+  /** Shortens the provider's own deadline for this request (never lengthens it): what is left of its budget when it is asked again (D358). */
+  readonly timeoutMs?: number;
+  /** Called with each provider failure the retry and the second provider got past, so the operator can see them (D358). */
+  readonly onFailure?: (error: VoiceProviderError) => void;
 }
 
 export interface SttProvider {
@@ -66,6 +77,19 @@ export type TtsVoice =
 
 export const CAL_VOICE: TtsVoice = { kind: 'cal' };
 
+/**
+ * What one turn's speech has learned about its providers, made by the turn's speaker and dropped with it (D358): a provider
+ * that did not answer in time is not waited for again by the next sentence of the same turn. Nothing else is shared, and
+ * nothing outlives the turn: the next turn, and every other member, starts with a new one.
+ */
+export interface SpeechTurn {
+  readonly stalled: Set<TtsProvider>;
+}
+
+export function newSpeechTurn(): SpeechTurn {
+  return { stalled: new Set() };
+}
+
 export interface SpeakOptions {
   readonly signal: AbortSignal;
   /** Cal's own voice when absent. A provider that cannot speak `voice` (another provider's id) uses its own. */
@@ -74,6 +98,14 @@ export interface SpeakOptions {
   readonly onCacheHit?: () => void;
   /** Called once, before the first chunk, with the provider that is speaking: the second provider's when the first one failed (D358). */
   readonly onProvider?: (provider: ProviderIdentity) => void;
+  /** Called before a retry and before the second provider is asked, never before the first request (see `SttOptions.beforeAttempt`, D358). */
+  readonly beforeAttempt?: () => void;
+  /** Shortens the provider's deadline for the first audio of this request (never lengthens it): what is left of its budget when it is asked again (D358). */
+  readonly firstAudioTimeoutMs?: number;
+  /** The turn's own memory of stalled providers, when the caller speaks several sentences in a turn (D358). */
+  readonly turn?: SpeechTurn;
+  /** Called with each provider failure the retry and the second provider got past, so the operator can see them (D358). */
+  readonly onFailure?: (error: VoiceProviderError) => void;
 }
 
 export interface TtsProvider {

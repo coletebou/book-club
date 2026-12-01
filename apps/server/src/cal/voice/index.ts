@@ -45,7 +45,7 @@ export function sttProviderFor(config: Config): SttProvider | null {
   const first = sttFor(config, config.CAL_STT_PROVIDER);
   if (!first || config.CAL_STT_PROVIDER === 'fake') return first;
   const second = speechFallbackFor(config, 'stt');
-  return new ResilientSttProvider(first, second ? sttFor(config, second) : null);
+  return new ResilientSttProvider(first, second ? sttFor(config, second) : null, { budgetMs: config.CAL_STT_TIMEOUT_SECONDS * 1000 });
 }
 
 /** One provider's text-to-speech, behind the spoken-reply cache unless CAL_TTS_CACHE_MB is 0 (D223). Each provider keeps its own copies: the key names the provider. */
@@ -76,7 +76,7 @@ export function ttsProviderFor(config: Config): TtsProvider | null {
   const first = ttsFor(config, config.CAL_TTS_PROVIDER);
   const second = speechFallbackFor(config, 'tts');
   // The fake provider never fails, so it is left bare; the real ones are asked again and backed up (D358).
-  const provider = first && config.CAL_TTS_PROVIDER !== 'fake' ? new ResilientTtsProvider(first, second ? ttsFor(config, second) : null) : first;
+  const provider = first && config.CAL_TTS_PROVIDER !== 'fake' ? new ResilientTtsProvider(first, second ? ttsFor(config, second) : null, { budgetMs: config.CAL_TTS_TIMEOUT_SECONDS * 1000 }) : first;
   ttsProviders.set(config, provider);
   return provider;
 }
