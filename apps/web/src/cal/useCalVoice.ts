@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CAL_HANDS_FREE_MAX_MS, CAL_HANDS_FREE_MAX_TURNS } from '@bookclub/shared';
 import { pickVoiceMimeType, stopCaptureOnCarPlay, stopCaptureWhenHidden, supportsVoiceRecording } from '../lib/media-capture';
-import { listeningCaptureAllowed, useListeningCaptureAllowed } from '../player/native-bridge';
+import { isIos } from '../components/InstallHint';
+import { isNativeApp, listeningCaptureAllowed, useListeningCaptureAllowed } from '../player/native-bridge';
 import { usePauseAudiobookWhile } from '../player/pauseWhile';
 import { oneMomentBlob } from './oneMoment';
 
@@ -432,9 +433,10 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     };
     const openMicrophone = async () => {
       if (!current() || !withinTime()) return null;
-      // The microphone held through Cal's reply (D361) is the next question's too, while it is still there.
+      // The microphone held through Cal's reply (D361) is the next question's too, while it is still there and live: a track
+      // that has gone muted or ended (a call, Siri, a route change) records silence, and a new request recovers from it.
       const kept = streamRef.current;
-      if (kept && kept.getTracks().some((track) => track.readyState !== 'ended')) return kept;
+      if (kept && kept.getTracks().some((track) => track.readyState !== 'ended' && !track.muted)) return kept;
       const audio = continuous ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true } : true;
       const stream = await navigator.mediaDevices.getUserMedia({ audio });
       if (!current() || !withinTime()) {
@@ -447,7 +449,11 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
 
     try {
       const watchSpeechEnd = continuous ? (await import('./speech-end')).watchSpeechEnd : undefined;
-      const watchSpeakOver = continuous ? (await import('./speak-over')).watchSpeakOver : undefined;
+      // Keeping the microphone open through the reply, and listening over it, is off where it is not known to be safe (D361): an
+      // open input can change an iPhone's audio session (volume, route, Bluetooth headphones) and the shell's native audio.
+      // There the microphone is let go of after the question and asked for again after the reply, and speaking over Cal does nothing.
+      const holdMicrophone = continuous && !isNativeApp() && !isIos(navigator.userAgent, navigator.maxTouchPoints);
+      const watchSpeakOver = holdMicrophone ? await import('./speak-over').then((module) => module.watchSpeakOver, () => undefined) : undefined;
       const stream = await openMicrophone();
       if (!stream || !current()) return;
       const params = new URLSearchParams({ clubId, conversationId: threadId });
@@ -497,14 +503,17 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
             }
             setTranscript(null);
             bargeIn();
-            record(input, roomLevel);
+            record(input, roomLevel, true);
           });
           speakOver.current = watcher;
         } catch {
-          // No listening over the reply here: it is stopped by the control, and the microphone is let go of as before.
+          // No listening over the reply here: it is stopped by the control, and the microphone is let go of as before. Nothing is
+          // left to keep it open for, so it goes now, and the next question asks for it again.
+          releaseMic();
         }
       };
-      const record = (input: MediaStream, roomLevel?: number) => {
+      /** `afterInterruption`: the listener's voice began this recording over Cal's reply, and it is not a question the member asked for. */
+      const record = (input: MediaStream, roomLevel?: number, afterInterruption = false) => {
         if (!current() || !withinTime()) {
           if (generation.current === turnGeneration && !listeningCaptureAllowed()) resetSession();
           return;
@@ -574,7 +583,12 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           setRecording(true);
           if (watchSpeechEnd) stopMeter.current = watchSpeechEnd(input, (heard) => {
             if (heard) finish();
-            else fail('Cal did not hear a question.');
+            else if (afterInterruption && live()) {
+              // A cough, a door or another voice stopped the reply and then nothing was said: the session goes on listening, with
+              // the full wait of a question that begins now, instead of ending (D361). A silence after that ends it as ever.
+              releaseRecorder();
+              record(input);
+            } else fail('Cal did not hear a question.');
           }, roomLevel);
         } catch {
           fail('Could not start the microphone.');
