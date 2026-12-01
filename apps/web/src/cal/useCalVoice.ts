@@ -444,7 +444,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
         const cue: WaitCue = { timer: undefined, el: null, url: null };
         cueRef.current = cue;
         cue.timer = setTimeout(() => {
-          if (cueRef.current !== cue || !current() || interrupting.current || ws.readyState !== WebSocket.OPEN || clipsRef.current.active) return;
+          if (cueRef.current !== cue || !current() || interrupting.current || ws.readyState !== WebSocket.OPEN || (clipsRef.current.active && !clipsRef.current.finished)) return;
           const el = new Audio();
           cue.el = el;
           cue.url = URL.createObjectURL(oneMomentBlob());

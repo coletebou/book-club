@@ -1048,6 +1048,29 @@ describe('Cal voice wait cue (D355)', () => {
       vi.useRealTimers();
     }
   });
+
+  it('plays on the next turn after a reply that was spoken clip by clip (hands-free)', async () => {
+    vi.useFakeTimers();
+    try {
+      stubCueDevices();
+      const { ws } = await askAndEnd();
+      heard(ws);
+      // The first reply arrives at once, as clips, and plays to its end.
+      act(() => say(ws, { type: 'speakingStart', mimeType: 'audio/wav' }));
+      wholeClip(ws, 0);
+      const reply = cueAudio()!;
+      act(() => say(ws, { type: 'speakingEnd' }));
+      act(() => reply.onended?.());
+      act(() => say(ws, { type: 'turnDone', outcome: 'ok' }));
+      // The next question on the same connection waits as long as the first would have.
+      heard(ws, 'And the next one?');
+      act(() => { vi.advanceTimersByTime(2_000); });
+      expect(cueAudio()).not.toBe(reply);
+      expect(cueAudio()!.play).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('Cal voice holds the audiobook from the question until the reply (D355)', () => {
