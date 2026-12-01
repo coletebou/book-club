@@ -5,6 +5,7 @@ import {
   CreateReplyBodySchema,
   type Locator,
   IdSchema,
+  LIMITS,
   ProgressUpdateBodySchema,
   MAX_PAGE_CHARS,
   type Places,
@@ -24,12 +25,12 @@ import { fromJson, toJson } from '../lib/json';
 import { type BookRow, bookById, editionById, editionTimeline } from '../repos/books';
 import { members } from '../repos/clubs';
 import { blobById, deleteUnusedBlobRow } from '../repos/blobs';
-import { type CommentMediaRow, attachMedia, mediaForComment, mediaForComments, setMediaTranscript, takeMediaForComment } from '../repos/comment-media';
+import { type CommentMediaRow, attachMedia, commentMediaById, mediaForComment, mediaForComments, setMediaTranscript, takeMediaForComment } from '../repos/comment-media';
 import { type CommentRow, type CommentWithAuthor, commentBlocked, commentByClientId, commentById, commentPlaceholder, commentVisibleTo, commentsForBook, insertComment, shareComment, softDeleteComment } from '../repos/comments';
 import { progressFor, readingOf } from '../repos/progress';
 import { toMemberProgress } from '../services/books';
 import { type Gate, gateFor, toCommentView, writerHorizon } from '../services/gating';
-import { transcribeVoiceNote } from '../services/note-media';
+import { PRIVATE_VOICE_NOTE_MAX_MS, retryVoiceTranscode, transcribeVoiceNote } from '../services/note-media';
 import { notifyReached, notifyReply } from '../services/notifications';
 import { applyProgress, bookProgress, readUpTo, tFor } from '../services/progress';
 import { deviceOf, recordHistory } from '../services/history';
@@ -57,7 +58,7 @@ function claimMedia(ctx: AppContext, bookId: string, userId: string, commentId: 
   if (!privateNote) return;
   for (const m of mediaForComment(ctx.db, commentId)) {
     if (m.kind !== 'voice') continue;
-    if ((m.duration_ms ?? 0) > 122_000) throw badRequest('A private voice note can be up to two minutes long.');
+    if ((m.duration_ms ?? 0) > PRIVATE_VOICE_NOTE_MAX_MS) throw badRequest('A private voice note can be up to two minutes long.');
     if (m.transcript_status === 'queued') setMediaTranscript(ctx.db, m.id, null, 'none');
   }
 }
@@ -245,7 +246,7 @@ export function readingRoutes(app: FastifyInstance, ctx: AppContext): void {
         if (existing.book_id !== book.id) throw conflict('That client id belongs to a comment on another book.');
         if (existing.visibility !== (body.visibility ?? 'club')) throw conflict('That client id belongs to a comment with different visibility.');
         if (existing.visibility === 'private') reply.header('Cache-Control', 'private, no-store');
-        return reply.code(200).send(toCommentView(existing, true, null, null, mediaForComment(ctx.db, existing.id)));
+        return reply.code(200).send(toCommentView(existing, true, null, null, mediaForComment(ctx.db, existing.id), user.id));
       }
     }
     // A replay of a committed note succeeds even if background playback has since changed the place.
@@ -349,6 +350,33 @@ export function readingRoutes(app: FastifyInstance, ctx: AppContext): void {
   });
 
   /**
+   * Try a voice note's failed transcode again (D359), from the stored original and with no new
+   * recording. Only its writer may; a note that is fine, or has used its tries, says so (409). Runs
+   * inline, as the upload did (D142): the answer is the note as it now stands.
+   */
+  app.post<{ Params: { mediaId: string } }>('/api/notes-media/:mediaId/retry', async (request, reply): Promise<CommentView> => {
+    reply.header('Cache-Control', 'private, no-store');
+    const user = requireUser(request);
+    const media = commentMediaById(ctx.db, parse(IdSchema, request.params.mediaId));
+    if (!media || media.user_id !== user.id || media.kind !== 'voice' || !media.comment_id) throw notFound('Upload not found.');
+    const { book, comment } = requireComment(ctx.db, media.comment_id, user.id);
+    if (comment.user_id !== user.id) throw notFound('Upload not found.');
+    if (media.transcode_error === null) throw conflict('That recording has nothing to try again.', 'nothing_to_retry');
+    if (media.transcode_retries >= LIMITS.voiceTranscodeRetries) throw conflict('That recording has been tried as often as it can be.', 'retries_spent');
+    const outcome = await retryVoiceTranscode(ctx, media);
+    if (outcome === 'busy') throw conflict('That recording is already being tried again.', 'busy');
+    if (outcome === 'refused') throw conflict('That recording has nothing to try again.', 'nothing_to_retry');
+    const fresh = commentById(ctx.db, comment.id)!;
+    const all = mediaForComment(ctx.db, fresh.id);
+    const gate = gateFor(ctx.db, book);
+    if (outcome === 'healed') {
+      for (const m of all) scheduleVoiceTranscription(ctx, book.id, m);
+      publishComment(ctx, book, gate, fresh, all);
+    }
+    return gate.view(fresh, user.id, readingOf(ctx.db, user.id, book.id), all);
+  });
+
+  /**
    * Answer a note (D48). A reply sits at the note's place, and waits as well for where its writer
    * had read to (D69): a friend far ahead answers an early note without the later chapters
    * reaching those who have read only that far. You can only answer a note you can read, and
@@ -365,7 +393,7 @@ export function readingRoutes(app: FastifyInstance, ctx: AppContext): void {
       if (existing) {
         if (existing.deleted_at !== null) throw conflict('That reply was deleted.');
         if (existing.book_id !== book.id) throw conflict('That client id belongs to a comment on another book.');
-        return reply.code(200).send(toCommentView(existing, true, null, null, mediaForComment(ctx.db, existing.id)));
+        return reply.code(200).send(toCommentView(existing, true, null, null, mediaForComment(ctx.db, existing.id), user.id));
       }
     }
     const root = access.comment.parent_id ? commentById(ctx.db, access.comment.parent_id) : access.comment;
