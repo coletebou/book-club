@@ -229,6 +229,13 @@ describe('speech splitter: a round that stopped for want of room (D357)', () => 
     expect(truncated(['First one is here. Second one is here and then it was cu'])).toEqual(['First one is here.']);
   });
 
+  it('drops a last stop that is an abbreviation or an initial, as the whole-reply cut does, and keeps a number or a name that may end a sentence', () => {
+    expect(truncated(['First one is here. Then he asked Dr.'])).toEqual(['First one is here.']);
+    expect(truncated(['First one is here. Then he asked J.'])).toEqual(['First one is here.']);
+    expect(truncated(['First one is here. It was version 3.'])).toEqual(['First one is here.', 'It was version 3.']);
+    expect(truncated(['First one is here. Then he asked whom?'])).toEqual(['First one is here.', 'Then he asked whom?']);
+  });
+
   it('speaks a last sentence that has its full stop but no space after it yet', () => {
     expect(truncated(['First one is here. Second one is here.'])).toEqual(['First one is here.', 'Second one is here.']);
     expect(truncated(['Yes it is. Ok.'])).toEqual(['Yes it is.', 'Ok.']);

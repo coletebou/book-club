@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import WebSocket from 'ws';
 import { DeterministicFakeChatModel } from '../src/cal/fake-model';
 import { FakeSttProvider, FakeTtsProvider } from '../src/cal/voice/fake';
@@ -425,8 +425,14 @@ describe('Cal voice turns spoken sentence by sentence (D354)', () => {
 
   it.each([
     [{}, 2048],
+    [{ CAL_EFFORT: 'low' }, 2048],
+    [{ CAL_EFFORT: 'medium' }, 4096],
+    [{ CAL_EFFORT: 'high' }, 8192],
+    [{ CAL_EFFORT: 'xhigh' }, 12288],
+    [{ CAL_EFFORT: 'max' }, 16000],
     [{ CAL_VOICE_MAX_OUTPUT_TOKENS: 1024 }, 1024],
-  ] as const)('caps each model request of a spoken turn at the configured output, with thinking kept (D357) (%j)', async (override, expected) => {
+    [{ CAL_EFFORT: 'max', CAL_VOICE_MAX_OUTPUT_TOKENS: 1024 }, 1024],
+  ] as const)('caps each model request of a spoken turn at what the operator set, or else what the effort allows, with thinking kept (D357) (%j)', async (override, expected) => {
     scriptRounds([{ say: 'Let me check the shelf.', tool: true }, { say: 'It is on the second shelf.' }]);
     const stream = vi.spyOn(DeterministicFakeChatModel.prototype, 'stream');
     const ownerId = app.ctx.db.get<{ user_id: string }>("SELECT user_id FROM memberships WHERE club_id = ? AND role = 'owner'", [clubId])!.user_id;
@@ -529,6 +535,49 @@ describe('Cal voice turns spoken sentence by sentence (D354)', () => {
       }
     });
 
+    it('logs a turn that had no room for one whole sentence as its own case, with the effort and the cap', async () => {
+      scriptModel(['It was a dark and stormy'], { stopReason: 'max_tokens' });
+      const warn = vi.spyOn(app.ctx.log, 'warn');
+      const info = vi.spyOn(app.ctx.log, 'info');
+      await turnOf({ CAL_EFFORT: 'high' }, true);
+      expect(warn).toHaveBeenCalledWith(expect.objectContaining({ effort: 'high', maxOutputTokens: 8192, spokenCut: 'tokens' }), expect.stringContaining('ran out of room'));
+      expect(info.mock.calls.some(([, message]) => String(message).includes('cut short'))).toBe(false);
+      // A turn cut after something was read is the ordinary case.
+      vi.restoreAllMocks();
+      scriptModel(['Here is the first part of it. And the second was cu'], { stopReason: 'max_tokens' });
+      const quiet = vi.spyOn(app.ctx.log, 'warn');
+      await turnOf({}, true);
+      expect(quiet).not.toHaveBeenCalledWith(expect.anything(), expect.stringContaining('ran out of room'));
+    });
+
+    it('lets the hand-off and the end of the speech reach the listener while the model is still writing, and the turn finish when it does', async () => {
+      // The socket route reads the app's own configuration: a small cap on the live config for this turn.
+      const config = app.ctx.config as { CAL_VOICE_MAX_SPOKEN_CHARS: number };
+      const before = config.CAL_VOICE_MAX_SPOKEN_CHARS;
+      config.CAL_VOICE_MAX_SPOKEN_CHARS = 400;
+      onTestFinished(() => { config.CAL_VOICE_MAX_SPOKEN_CHARS = before; });
+      const release = gate();
+      const model = scriptModel([...SENTENCES.map((text) => `${text} `), release.opened, 'And a last sentence that nobody hears. ']);
+      const speak = speakSpy();
+      const id = await thread();
+      const turn = await begin(id, true);
+      await turn.until((types) => types.includes('speakingEnd'));
+      // The model has not finished, so the turn is not over, but everything the listener hears is.
+      expect(model.finished).toBe(false);
+      expect(turn.types()).not.toContain('turnDone');
+      expect(spokenTexts(speak).at(-1)).toBe(CHARACTERS_HAND_OFF);
+      const clips = clipsOf(turn.frames);
+      expect(clips.length).toBeGreaterThan(1);
+      expect(clips.every((clip) => clip.ended)).toBe(true);
+      release.open();
+      await turn.until((types) => types.includes('turnDone'));
+      expect(turn.types().filter((type) => type === 'speakingEnd')).toHaveLength(1);
+      expect(turn.frames.find((f) => f.kind === 'json' && f.msg.type === 'turnDone')).toMatchObject({ msg: { outcome: 'answered', spokenCut: 'characters' } });
+      // What the model wrote after the cut is stored and shown in the chat, and was not spoken.
+      expect(squash(await storedText(id))).toBe(squash(`${LONG} And a last sentence that nobody hears.`));
+      expect(spokenTexts(speak).join(' ')).not.toContain('nobody hears');
+    });
+
     it('says one hand-off line when both caps meet', async () => {
       scriptModel(SENTENCES.map((text) => `${text} `), { stopReason: 'max_tokens' });
       const speak = speakSpy();
@@ -569,6 +618,26 @@ describe('Cal voice turns spoken sentence by sentence (D354)', () => {
       expect(events.filter((e) => e.startsWith('said '))).toEqual(['said Twenty five characters.', `said ${CHARACTERS_HAND_OFF}`]);
       expect(verify).toHaveBeenCalledTimes(2);
       expect(speech.cut).toBe(true);
+    });
+
+    it('ends the speech as soon as the hand-off is spoken, without waiting for finish', async () => {
+      const events: string[] = [];
+      const speech = new StreamedSpeech({
+        tts: new FakeTtsProvider(), voice: CAL_VOICE, signal: new AbortController().signal, verify: () => undefined,
+        onStart: () => events.push('start'), onClipStart: (seq) => events.push(`clipStart ${seq}`), onChunk: () => undefined,
+        onClipEnd: (seq) => events.push(`clipEnd ${seq}`), onEnd: () => events.push('end'), onSynthesized: () => undefined,
+        maxChars: 40, cutLine: CHARACTERS_HAND_OFF,
+      });
+      speech.offer(['Twenty five characters.', 'This piece would pass the cap.']);
+      // `finish` is not called: the model is still writing.
+      await vi.waitFor(() => expect(events).toContain('end'));
+      expect(events).toEqual(['start', 'clipStart 0', 'clipEnd 0', 'clipStart 1', 'clipEnd 1', 'end']);
+      // Later pieces and lines are ignored, and finishing afterwards is quiet and does not end it twice.
+      speech.offer(['Another whole sentence here.']);
+      speech.append('A line.');
+      await speech.finish();
+      expect(events.filter((e) => e === 'end')).toHaveLength(1);
+      expect(events.filter((e) => e.startsWith('clipStart'))).toHaveLength(2);
     });
 
     it('lets consent being withdrawn stop the hand-off like any other clip', async () => {

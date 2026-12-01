@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CHARACTERS_HAND_OFF, NO_ROOM_HAND_OFF, TOKENS_HAND_OFF, capSpoken, wholeSentences } from '../src/cal/voice/spoken-cap';
+import { CHARACTERS_HAND_OFF, NO_ROOM_HAND_OFF, TOKENS_HAND_OFF, capSpoken, spokenTokenCap, withHandOff, wholeSentences } from '../src/cal/voice/spoken-cap';
 
 /** Where a spoken reply is cut when it is too long to read aloud, or ran out of room to be written (D357). */
 describe('wholeSentences', () => {
@@ -55,6 +55,50 @@ describe('capSpoken', () => {
     expect(cut.cut).toBe(true);
     expect(cut.text.length).toBeLessThanOrEqual(52);
     expect(cut.text).toMatch(/word$/);
+  });
+
+  it('does not split a surrogate pair when a long run with no space has to be cut', () => {
+    const emoji = '\u{1F600}'.repeat(50);
+    for (let max = 21; max <= 24; max += 1) {
+      const cut = capSpoken(emoji, max);
+      expect(cut.cut).toBe(true);
+      expect(cut.text.length).toBeLessThanOrEqual(max);
+      // Every character is a whole emoji: no lone half of a pair.
+      expect(cut.text).toBe(cut.text.toWellFormed());
+      expect(cut.text).toMatch(/^(?:\u{1F600})+$/u);
+    }
+  });
+});
+
+describe('withHandOff', () => {
+  it('puts a space between whole sentences and the line', () => {
+    expect(withHandOff('One is here.', 'The rest is in the chat.')).toBe('One is here. The rest is in the chat.');
+    expect(withHandOff('Is it so?', 'The rest is in the chat.')).toBe('Is it so? The rest is in the chat.');
+  });
+
+  it('closes a fragment that has no stop before the line, instead of running it into the line', () => {
+    expect(withHandOff('one very long run of words', 'The rest is in the chat.')).toBe('one very long run of words. The rest is in the chat.');
+    expect(withHandOff('words, and more words,', 'The rest is in the chat.')).toBe('words, and more words. The rest is in the chat.');
+  });
+
+  it('is the line alone when nothing was read', () => {
+    expect(withHandOff('', 'The rest is in the chat.')).toBe('The rest is in the chat.');
+    expect(withHandOff('Reply.', '')).toBe('Reply.');
+  });
+});
+
+describe('the token cap of one spoken request (D357)', () => {
+  const efforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+
+  it('is 2048 at effort low, the case that was measured, and grows with the effort up to the model default', () => {
+    const caps = efforts.map((CAL_EFFORT) => spokenTokenCap({ CAL_EFFORT, CAL_VOICE_MAX_OUTPUT_TOKENS: undefined }));
+    expect(caps).toEqual([2048, 4096, 8192, 12288, 16000]);
+    expect(Math.max(...caps)).toBeLessThanOrEqual(16000);
+  });
+
+  it('is always what the operator set when they set it, at any effort', () => {
+    for (const CAL_EFFORT of efforts) expect(spokenTokenCap({ CAL_EFFORT, CAL_VOICE_MAX_OUTPUT_TOKENS: 1024 })).toBe(1024);
+    expect(spokenTokenCap({ CAL_EFFORT: 'max', CAL_VOICE_MAX_OUTPUT_TOKENS: 2048 })).toBe(2048);
   });
 });
 

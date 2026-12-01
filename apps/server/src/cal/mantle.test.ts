@@ -23,8 +23,10 @@ describe('explicit Mantle client configuration', () => {
     expect(loadConfig({ ...BASE, CAL_VOICE_SPEED: 'fast' }).CAL_VOICE_SPEED).toBe('fast');
   });
 
-  it('caps the output of one model request of a spoken turn, thinking included, at a default that leaves room for it (D357)', () => {
-    expect(loadConfig(BASE).CAL_VOICE_MAX_OUTPUT_TOKENS).toBe(2048);
+  it('caps the output of one model request of a spoken turn, thinking included, only when the operator says so; otherwise the effort sets it (D357)', () => {
+    expect(loadConfig(BASE).CAL_VOICE_MAX_OUTPUT_TOKENS).toBeUndefined();
+    // An empty variable (compose passes one when it is not set) is not set.
+    expect(loadConfig({ ...BASE, CAL_VOICE_MAX_OUTPUT_TOKENS: '' }).CAL_VOICE_MAX_OUTPUT_TOKENS).toBeUndefined();
     expect(loadConfig({ ...BASE, CAL_VOICE_MAX_OUTPUT_TOKENS: '4096' }).CAL_VOICE_MAX_OUTPUT_TOKENS).toBe(4096);
     // Too small to hold any thinking and an answer, more than the model's own default, or not a whole number: refused, not clamped.
     for (const bad of ['0', '511', '16001', '2048.5', 'nonsense']) expect(() => loadConfig({ ...BASE, CAL_VOICE_MAX_OUTPUT_TOKENS: bad })).toThrow();
