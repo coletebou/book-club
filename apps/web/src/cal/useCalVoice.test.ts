@@ -802,3 +802,153 @@ describe('Cal voice replies played clip by clip (D354)', () => {
     expect(result.current.replying).toBe(false);
   });
 });
+
+describe('Cal voice wait cue (D355)', () => {
+  /** A recorder whose `stop` ends it at once, so `stop()` on the hook sends the turn's `end`. */
+  function stubCueDevices() {
+    vi.stubGlobal('WebSocket', FakeSocket);
+    vi.stubGlobal('Audio', FakeAudio);
+    vi.stubGlobal('MediaRecorder', Object.assign(class {
+      state = 'recording';
+      mimeType = 'audio/webm';
+      onstop: (() => void) | null = null;
+      start = vi.fn();
+      stop = vi.fn(() => this.onstop?.());
+    }, { isTypeSupported: () => true }));
+    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }) }, configurable: true });
+    const blobs: Blob[] = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => { blobs.push(blob as Blob); return `blob:${blobs.length}`; });
+    vi.spyOn(URL, 'revokeObjectURL').mockReturnValue(undefined);
+    FakeAudio.last = null;
+    return { blobs };
+  }
+
+  const say = (ws: FakeSocket, message: Record<string, unknown>) => ws.onmessage?.({ data: JSON.stringify(message) });
+
+  /** One push-to-talk question, asked and ended: the moment the listener starts to wait. */
+  async function askAndEnd() {
+    const hook = renderHook(() => useCalVoice('club', 'conversation'));
+    await act(async () => { await hook.result.current.start(); });
+    const ws = FakeSocket.last!;
+    act(() => ws.onopen?.());
+    await act(async () => { hook.result.current.stop(); });
+    expect(ws.send.mock.calls.map(([m]) => (typeof m === 'string' ? (JSON.parse(m) as { type: string }).type : 'audio'))).toContain('end');
+    return { ...hook, ws };
+  }
+
+  const cueAudio = () => FakeAudio.last;
+
+  it('plays a short local cue when no reply has begun two seconds after the question ended, and cuts it the moment the reply begins', async () => {
+    vi.useFakeTimers();
+    try {
+      const { blobs } = stubCueDevices();
+      const { result, ws } = await askAndEnd();
+      act(() => { vi.advanceTimersByTime(1_999); });
+      expect(cueAudio()).toBeNull();
+      expect(result.current.replying).toBe(false);
+      act(() => { vi.advanceTimersByTime(1); });
+      const cue = cueAudio()!;
+      expect(cue.play).toHaveBeenCalledTimes(1);
+      expect(cue.src).toBe('blob:1');
+      expect(blobs.map((b) => [b.type, b.size > 1000])).toEqual([['audio/mpeg', true]]);
+      // Held like a reply, so the audiobook stays paused while it plays, and no claim that Cal has begun to answer.
+      expect(result.current.replying).toBe(true);
+      expect(result.current.speaking).toBe(false);
+      // The reply is on its way, not yet audible: the cue goes on until the first clip is whole and plays.
+      act(() => say(ws, { type: 'speakingStart', mimeType: 'audio/wav' }));
+      expect(cue.pause).not.toHaveBeenCalled();
+      act(() => {
+        say(ws, { type: 'clipStart', seq: 0 });
+        ws.onmessage?.({ data: new Uint8Array(3).buffer });
+        say(ws, { type: 'clipEnd', seq: 0 });
+      });
+      expect(cue.pause).toHaveBeenCalledTimes(1);
+      expect(cue.onended).toBeNull();
+      const player = cueAudio()!;
+      expect(player).not.toBe(cue);
+      expect(player.play).toHaveBeenCalledTimes(1);
+      expect(result.current.replying).toBe(true); // the reply's own playing, held without a gap
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('plays no cue when the first words arrive within two seconds, and none after the reply began', async () => {
+    vi.useFakeTimers();
+    try {
+      stubCueDevices();
+      const { ws } = await askAndEnd();
+      act(() => { vi.advanceTimersByTime(1_500); });
+      act(() => say(ws, { type: 'speakingStart', mimeType: 'audio/wav' }));
+      act(() => { vi.advanceTimersByTime(10_000); });
+      expect(cueAudio()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('starts no cue once the reply is on its way, even when two seconds have passed', async () => {
+    vi.useFakeTimers();
+    try {
+      stubCueDevices();
+      const { ws } = await askAndEnd();
+      act(() => { vi.advanceTimersByTime(1_900); });
+      act(() => say(ws, { type: 'speakingStart', mimeType: 'audio/wav' }));
+      act(() => { vi.advanceTimersByTime(1_000); });
+      expect(cueAudio()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['a barge-in', (hook: { bargeIn(): void }) => hook.bargeIn()],
+    ['an error', (_hook: unknown, ws: FakeSocket) => say(ws, { type: 'error', message: 'Cal had trouble with that.' })],
+    ['a turn that heard nothing', (_hook: unknown, ws: FakeSocket) => say(ws, { type: 'turnDone', outcome: 'silent' })],
+    ['leaving the page', (_hook: unknown, _ws: FakeSocket, unmount: () => void) => unmount()],
+  ] as const)('plays no cue after %s', async (_name, end) => {
+    vi.useFakeTimers();
+    try {
+      stubCueDevices();
+      const { result, ws, unmount } = await askAndEnd();
+      act(() => { vi.advanceTimersByTime(1_000); });
+      act(() => end(result.current, ws, unmount));
+      act(() => { vi.advanceTimersByTime(10_000); });
+      expect(cueAudio()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets a cue end on its own when no reply has come, and releases the hold', async () => {
+    vi.useFakeTimers();
+    try {
+      stubCueDevices();
+      const { result, ws } = await askAndEnd();
+      act(() => { vi.advanceTimersByTime(2_000); });
+      const cue = cueAudio()!;
+      expect(result.current.replying).toBe(true);
+      act(() => cue.onended?.());
+      expect(result.current.replying).toBe(false);
+      expect(ws.close).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cuts a cue that is playing when a barge-in comes', async () => {
+    vi.useFakeTimers();
+    try {
+      stubCueDevices();
+      const { result } = await askAndEnd();
+      act(() => { vi.advanceTimersByTime(2_000); });
+      const cue = cueAudio()!;
+      expect(result.current.replying).toBe(true);
+      act(() => result.current.bargeIn());
+      expect(cue.pause).toHaveBeenCalled();
+      expect(result.current.replying).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

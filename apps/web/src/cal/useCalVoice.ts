@@ -2,10 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { CAL_HANDS_FREE_MAX_MS, CAL_HANDS_FREE_MAX_TURNS } from '@bookclub/shared';
 import { pickVoiceMimeType, stopCaptureOnCarPlay, stopCaptureWhenHidden, supportsVoiceRecording } from '../lib/media-capture';
 import { listeningCaptureAllowed, useListeningCaptureAllowed } from '../player/native-bridge';
+import { oneMomentBlob } from './oneMoment';
 
 // The server's WebSocket payload limit applies to each message, even within one voice turn.
 const CAL_VOICE_FRAME_BYTES = 64 * 1024;
 const REPLY_SETTLE_MS = 500;
+/** How long after the question ends, with no reply begun, the short "one moment" cue plays (D355), as it does on CarPlay. */
+const WAIT_CUE_MS = 2_000;
 const HANDS_FREE_LIMIT = 'Hands-free listening ended. Tap Talk hands-free to start again.';
 
 /**
@@ -119,6 +122,24 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   const generation = useRef(0);
   const limitTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const settleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** The wait cue (D355): armed when the question ends, played if no reply has begun by then, cut when it does. */
+  const cueRef = useRef<{ timer: ReturnType<typeof setTimeout> | undefined; el: HTMLAudioElement | null; url: string | null } | null>(null);
+
+  /** Stop the wait cue, or keep it from starting. Safe when there is none. */
+  const cancelCue = useCallback(() => {
+    const cue = cueRef.current;
+    if (!cue) return;
+    cueRef.current = null;
+    clearTimeout(cue.timer);
+    if (cue.url) URL.revokeObjectURL(cue.url);
+    if (cue.el) {
+      cue.el.onended = null;
+      cue.el.onerror = null;
+      cue.el.pause();
+      cue.el.removeAttribute?.('src');
+      if (!disposed.current) setReplying(false);
+    }
+  }, []);
 
   const clearTimers = useCallback(() => {
     clearTimeout(limitTimer.current);
@@ -126,6 +147,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   }, []);
 
   const disposeReply = useCallback(() => {
+    cancelCue();
     const player = playerRef.current;
     if (player) {
       player.onended = null;
@@ -139,7 +161,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     audioQueue.current = [];
     // Late clips of a reply that was dropped find a new, inactive reply and are ignored.
     clipsRef.current = freshClips();
-  }, []);
+  }, [cancelCue]);
 
   const releaseMic = useCallback(() => {
     stopMeter.current?.();
@@ -256,6 +278,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
       if (reply.ended && !reply.open) finishClips(reply, true);
       return;
     }
+    // The reply's first clip is whole and plays now: the wait cue, if it is still playing, is cut (D355).
+    cancelCue();
     const url = URL.createObjectURL(blob);
     const previous = replyUrlRef.current;
     replyUrlRef.current = url;
@@ -282,7 +306,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     el.onerror = failed;
     setReplying(true);
     void el.play().catch(failed);
-  }, [finishClips]);
+  }, [finishClips, cancelCue]);
 
   const start = useCallback(async (inConversation?: string, mode: CalVoiceMode = 'push-to-talk') => {
     if (!listeningCaptureAllowed() || document.hidden) return;
@@ -343,6 +367,27 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
       let serverLimited = false;
       let reopening = false;
 
+      /**
+       * D355: the question is in and the first words are not. After WAIT_CUE_MS with nothing begun, a short local "one moment"
+       * plays, held like a reply so the audiobook stays paused, and is cut the instant the reply's first clip plays (or a barge-in
+       * or an error comes), and never starts once the reply is on its way. It is no provider call and says nothing about the answer: it shortens the silence, not the wait.
+       */
+      const armCue = () => {
+        cancelCue();
+        const cue: NonNullable<typeof cueRef.current> = { timer: undefined, el: null, url: null };
+        cueRef.current = cue;
+        cue.timer = setTimeout(() => {
+          if (cueRef.current !== cue || !current() || interrupting.current || ws.readyState !== WebSocket.OPEN || clipsRef.current.active) return;
+          const el = new Audio();
+          cue.el = el;
+          cue.url = URL.createObjectURL(oneMomentBlob());
+          el.src = cue.url;
+          el.onended = () => { if (cueRef.current === cue) cancelCue(); };
+          el.onerror = () => { if (cueRef.current === cue) cancelCue(); };
+          setReplying(true);
+          void el.play().catch(() => { if (cueRef.current === cue) cancelCue(); });
+        }, WAIT_CUE_MS);
+      };
       const record = (input: MediaStream) => {
         if (!current() || !withinTime()) {
           if (generation.current === turnGeneration && !listeningCaptureAllowed()) resetSession();
@@ -387,6 +432,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
                 for (const chunk of audio) sendAudio(chunk);
               }
               ws.send(JSON.stringify({ type: 'end' }));
+              armCue();
             })().catch(() => fail('Could not save your place before asking Cal. Try again.'));
           };
           const finish = () => {
@@ -454,6 +500,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           setTranscript(msg.text ?? null);
           if (!continuous && !(msg.text ?? '').trim()) setBusy(false);
         } else if (msg.type === 'speakingStart' && !interrupting.current) {
+          // The reply is on its way: no cue starts now, and one already playing goes on until the first clip is whole and plays (D355).
+          if (!cueRef.current?.el) cancelCue();
           const voice: ReplyVoice = msg.voice?.kind === 'narrator' ? msg.voice : { kind: 'cal' };
           clipsRef.current = freshClips();
           replyVoiceRef.current = voice;
@@ -461,6 +509,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           setReplyVoice(voice);
           setSpeakingBoth(true);
         } else if (msg.type === 'clipStart' && !interrupting.current && typeof msg.seq === 'number') {
+          if (!cueRef.current?.el) cancelCue();
           const reply = clipsRef.current;
           reply.active = true;
           reply.onFinished = onReplyFinished;
@@ -484,6 +533,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
             playQueued(onReplyFinished);
           }
         } else if (msg.type === 'turnDone') {
+          cancelCue();
           if (msg.outcome === 'answered' && (continuous || !interrupting.current)) {
             if (typeof msg.replyId === 'string' && msg.replyId) optionsRef.current.onTurnDone?.(threadId, msg.replyId);
             else if (continuous) optionsRef.current.onTurnDone?.(threadId);
@@ -514,6 +564,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
         // A permission result from a pending follow-up must not open a recorder on a closed socket.
         generation.current += 1;
         clearTimers();
+        cancelCue();
         wsRef.current = null;
         releaseMic();
         audioQueue.current = [];
@@ -533,7 +584,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     } catch {
       fail('Could not use the microphone.');
     }
-  }, [clubId, conversationId, setSpeakingBoth, playQueued, pumpClips, resetSession, releaseMic, clearTimers]);
+  }, [clubId, conversationId, setSpeakingBoth, playQueued, pumpClips, resetSession, releaseMic, clearTimers, cancelCue]);
 
   const stop = useCallback(() => {
     if (!listeningCaptureAllowed()) {
