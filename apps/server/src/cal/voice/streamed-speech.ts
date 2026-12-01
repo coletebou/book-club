@@ -25,6 +25,13 @@ export interface StreamedSpeechOptions {
   readonly onEnd: () => void;
   /** One synthesis was requested of the provider (whatever became of its delivery): for the cost log. */
   readonly onSynthesized: (text: string, fromCache: boolean) => void;
+  /**
+   * The most characters of the reply to speak (D357), counted over the pieces as they are joined with a space. The first piece that
+   * would pass it, and every piece after, is dropped, and `cutLine` is spoken instead. Pieces are whole sentences (or at most a
+   * long run of one), so the cut falls between sentences. The line is not counted and goes through the same checks as any clip.
+   */
+  readonly maxChars?: number;
+  readonly cutLine?: string;
 }
 
 export class StreamedSpeech {
@@ -35,6 +42,8 @@ export class StreamedSpeech {
   private closed = false;
   private started = false;
   private failure: { readonly error: unknown } | null = null;
+  private offered = 0;
+  private capped = false;
   private readonly done: Promise<void>;
 
   constructor(private readonly options: StreamedSpeechOptions) {
@@ -42,10 +51,32 @@ export class StreamedSpeech {
     this.done = this.run();
   }
 
-  /** Pieces to speak after those already offered. Ignored once the speaker is stopped. */
+  /** Whether the character cap cut the reply: what is offered after is ignored, and the cut line is spoken. */
+  get cut(): boolean {
+    return this.capped;
+  }
+
+  /** Pieces to speak after those already offered. Ignored once the speaker is stopped or the character cap has cut the reply. */
   offer(pieces: readonly string[]): void {
-    if (this.closed || pieces.length === 0) return;
-    this.queue.push(...pieces);
+    if (this.closed || this.capped || pieces.length === 0) return;
+    const { maxChars, cutLine } = this.options;
+    for (const piece of pieces) {
+      const length = piece.length + (this.offered > 0 ? 1 : 0);
+      if (maxChars !== undefined && this.offered + length > maxChars) {
+        this.capped = true;
+        if (cutLine) this.queue.push(cutLine);
+        break;
+      }
+      this.offered += length;
+      this.queue.push(piece);
+    }
+    this.wake?.();
+  }
+
+  /** A closing line spoken after everything offered (a hand-off, D357). Not counted by the cap; ignored when the cap has already cut the reply, which has its own. */
+  append(line: string): void {
+    if (this.closed || this.capped || line === '') return;
+    this.queue.push(line);
     this.wake?.();
   }
 

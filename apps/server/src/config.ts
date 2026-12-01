@@ -272,6 +272,17 @@ const ConfigSchema = z.object({
    * every other model are unaffected. `standard` (the default) changes nothing.
    */
   CAL_VOICE_SPEED: z.enum(['standard', 'fast']).default('standard'),
+  /**
+   * The most tokens one model request of a spoken turn may write, thinking included (D357). 2048 is three times the largest request
+   * measured (681, effort low), so it cuts none of those and lowers the worst case from the model's 16000. An operator who raises
+   * `CAL_EFFORT` (more thinking) may need to raise this. Not below 512 (no room for thinking and an answer), not above 16000.
+   */
+  CAL_VOICE_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(512).max(16000).default(2048),
+  /**
+   * The most characters of one spoken reply that are read aloud (D357): past it Cal says so and the rest stays in the chat. 2000 is
+   * 1.4 times the longest reply measured (1428), so it cuts none of those; it bounds the text-to-speech cost of one turn.
+   */
+  CAL_VOICE_MAX_SPOKEN_CHARS: z.coerce.number().int().min(400).max(20000).default(2000),
   /** Claude model for Cal's chat and voice brain. docs/claude-api skill: a strong default. */
   CAL_MODEL: z.string().default('claude-opus-5-5'),
   /** Where embeddings come from. `fake` is deterministic and used by tests; needs no key. */

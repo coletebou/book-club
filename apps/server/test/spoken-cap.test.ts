@@ -62,7 +62,7 @@ describe('the hand-off lines', () => {
   it('are plain, short, and say what happened', () => {
     for (const line of [CHARACTERS_HAND_OFF, TOKENS_HAND_OFF, NO_ROOM_HAND_OFF]) {
       expect(line.length).toBeLessThan(100);
-      expect(line).not.toMatch(/[—–\[\]]/);
+      expect(line).not.toMatch(/[—–[\]]/);
       expect(line).toMatch(/[.?!]$/);
     }
     expect(CHARACTERS_HAND_OFF).toMatch(/chat/);

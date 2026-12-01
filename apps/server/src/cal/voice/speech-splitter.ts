@@ -45,11 +45,13 @@ const DROPPED = /\s*(?:\[\[cite:[A-Za-z0-9_-]+\]\]|\[\d+\])/g;
 /** The end of the text that may still turn into a marker or footnote once more arrives: held back, not yet spoken. */
 const MAYBE_DROPPED = /\s*(?:\[(?:\[(?:c(?:i(?:t(?:e(?::[A-Za-z0-9_-]*\]?)?)?)?)?)?)?|\[\d*)?$/;
 /** A sentence end: its marks, what closes after them, then whitespace or the end of the text. */
-const SENTENCE_END = /([.!?…؟।]+)(["'”’)\]]*)(\s+|$)/g;
+export const SENTENCE_END = /([.!?…؟।]+)(["'”’)\]]*)(\s+|$)/g;
 /** A full-width sentence end (Chinese, Japanese), which needs no space after it, with what closes after it. */
-const FULL_WIDTH_END = /[。！？｡]+[」』）〕】》"'”’)\]]*/g;
+export const FULL_WIDTH_END = /[。！？｡]+[」』）〕】》"'”’)\]]*/g;
 /** Marks after which a piece that has grown too long may be cut when there is no space to cut at. */
 const SOFT_BREAKS = new Set(['，', '、', '；', '：', '､']);
+/** Text that ends on a sentence's end mark, with what closes after it. */
+const ENDS_WHOLE = /[.!?…؟।。！？｡]+["'”’)\]」』）〕】》]*$/;
 const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
 const CJK_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu;
 
@@ -63,6 +65,16 @@ function substantial(text: string): boolean {
 }
 
 const tidy = (text: string): string => text.replace(/\s+/g, ' ').trim();
+
+/** A full stop (or ellipsis) ends a sentence unless an abbreviation, an initial or a lower-case word says otherwise. */
+export function endsSentence(before: string, next: string): boolean {
+  if (next !== '' && /\p{Ll}/u.test(next)) return false;
+  const word = /(\S+)$/.exec(before)?.[1]?.replace(/^["'“‘([]+/, '') ?? '';
+  if (ABBREVIATIONS.has(word.toLowerCase())) return false;
+  if (/^[A-Za-z]$/.test(word)) return false;
+  if (/^(?:[A-Za-z]\.)+[A-Za-z]$/.test(word)) return false;
+  return true;
+}
 
 export class SpeechSplitter {
   /** Text not yet checked for a marker: it may end in the start of one. */
@@ -89,6 +101,19 @@ export class SpeechSplitter {
     this.settlePending();
     const out = substantial(this.buffer) ? this.take(true) : this.take(false);
     if (this.buffer !== '' && !/\s$/.test(this.buffer)) this.buffer += ' ';
+    return out;
+  }
+
+  /**
+   * A round that ended because the model ran out of room (D357): what it wrote is spoken up to its last whole sentence, and
+   * the fragment it was in the middle of is dropped, so the listener is not left hanging on half a sentence. A last sentence
+   * that has its stop but no space after it yet is whole. Nothing is left in the splitter for `flush`.
+   */
+  endRoundTruncated(): string[] {
+    this.settlePending();
+    const out = this.take(false);
+    if (ENDS_WHOLE.test(this.buffer.trimEnd())) out.push(...this.take(true));
+    this.buffer = '';
     return out;
   }
 
@@ -182,20 +207,10 @@ export class SpeechSplitter {
       const next = text.slice(end).trimStart().charAt(0);
       if (!strong && next === '' && !atEnd) return -1;
       if (!substantial(text.slice(0, end))) continue;
-      if (!strong && !this.endsSentence(text.slice(0, match.index), next)) continue;
+      if (!strong && !endsSentence(text.slice(0, match.index), next)) continue;
       return end;
     }
     return -1;
-  }
-
-  /** A full stop (or ellipsis) ends a sentence unless an abbreviation, an initial or a lower-case word says otherwise. */
-  private endsSentence(before: string, next: string): boolean {
-    if (next !== '' && /\p{Ll}/u.test(next)) return false;
-    const word = /(\S+)$/.exec(before)?.[1]?.replace(/^["'“‘([]+/, '') ?? '';
-    if (ABBREVIATIONS.has(word.toLowerCase())) return false;
-    if (/^[A-Za-z]$/.test(word)) return false;
-    if (/^(?:[A-Za-z]\.)+[A-Za-z]$/.test(word)) return false;
-    return true;
   }
 
   /** The first clause break at least FIRST_CLAUSE_MIN_CHARS in, as an index just past it, or -1. */

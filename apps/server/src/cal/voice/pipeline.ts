@@ -14,6 +14,7 @@ import { elevenLabsCostPerChar } from './elevenlabs';
 import { openAiCostPerChar } from './openai';
 import { narratorVoiceFor } from './narrator';
 import { SpeechSplitter } from './speech-splitter';
+import { CHARACTERS_HAND_OFF, NO_ROOM_HAND_OFF, TOKENS_HAND_OFF, type SpokenCut, capSpoken, wholeSentences } from './spoken-cap';
 import { StreamedSpeech } from './streamed-speech';
 import { transcribeAndLog } from './transcription';
 import { CAL_VOICE, type SttProvider, type TtsProvider, type TtsVoice } from './types';
@@ -95,7 +96,8 @@ function spoken(voice: TtsVoice): SpokenVoice {
 
 type VoiceTurnResult =
   | { readonly outcome: 'silent' | 'stopped' }
-  | { readonly outcome: 'answered'; readonly replyId: string };
+  /** `spokenCut`: what cut the spoken reply short (D357); absent when all of it was read. The stored and shown reply is whole either way. */
+  | { readonly outcome: 'answered'; readonly replyId: string; readonly spokenCut?: SpokenCut };
 
 export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResult> {
   const config = input.config ?? calBackendConfig(input.ctx);
@@ -124,7 +126,7 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
   const bookId = conversation?.book_id ?? null;
   // D354: the reply is spoken as it is written. What the model writes is never withdrawn once given (runChatTurn's `onDelta`, `onRoundEnd`).
   const splitter = input.streamSpeech ? new SpeechSplitter() : null;
-  const speech = splitter ? streamedSpeech(input, bookId, verifyActive) : null;
+  const speech = splitter ? streamedSpeech(input, bookId, verifyActive, config) : null;
   // What has been handed to the speaker, to compare with the finished reply.
   let said = '';
   const say = (pieces: readonly string[]) => {
@@ -144,33 +146,54 @@ export async function runVoiceTurn(input: VoiceTurnInput): Promise<VoiceTurnResu
         ...(fastModeFor(config) ? { fast: true as const } : {}),
         wholeSeries: input.wholeSeries,
         contextLine: contextLineFor(input.ctx, input.userId, bookId),
+        // D357: a spoken turn's every model request is held to a size that fits speech, thinking included.
+        maxRoundTokens: config.CAL_VOICE_MAX_OUTPUT_TOKENS,
         history,
         message: transcript,
         onDelta: (text) => {
           input.onTextDelta?.(text);
           if (splitter) say(splitter.push(text));
         },
-        onRoundEnd: () => {
-          if (splitter) say(splitter.endRound());
+        onRoundEnd: (stopReason) => {
+          if (!splitter) return;
+          // A round that ran out of room ends mid-sentence: speak what is whole and leave the fragment unsaid (D357).
+          say(stopReason === 'max_tokens' ? splitter.endRoundTruncated() : splitter.endRound());
         },
       },
     );
     verifyActive();
     const reply = insertMessage(input.ctx.db, { conversationId: input.conversationId, role: 'assistant', content: result.content, wholeSeries: input.wholeSeries, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
 
+    let spokenCut: SpokenCut | undefined;
     if (splitter && speech) {
       say(splitter.flush());
       // A model that gave its text without streaming it (the test stand-in) still has its reply spoken: whatever the deltas did not cover.
       const rest = unsaid(said, textForSpeech(result.content));
-      if (rest) {
-        const tail = new SpeechSplitter();
-        say([...tail.push(rest), ...tail.flush()]);
+      // A reply that ran out of room ends in a fragment: only whole sentences of it are spoken (D357).
+      const tail = result.truncated ? wholeSentences(rest) : rest;
+      if (tail) {
+        const tailSplitter = new SpeechSplitter();
+        say([...tailSplitter.push(tail), ...tailSplitter.flush()]);
       }
+      if (result.truncated) speech.append(said.trim() === '' ? NO_ROOM_HAND_OFF : TOKENS_HAND_OFF);
+      spokenCut = speech.cut ? 'characters' : result.truncated ? 'tokens' : undefined;
       await speech.finish();
     } else {
-      await speakCalReply(input, bookId, textForSpeech(result.content));
+      let text = textForSpeech(result.content);
+      if (result.truncated) {
+        text = wholeSentences(text);
+        spokenCut = 'tokens';
+      }
+      const capped = capSpoken(text, config.CAL_VOICE_MAX_SPOKEN_CHARS);
+      if (capped.cut) {
+        text = capped.text;
+        spokenCut = 'characters';
+      }
+      const line = spokenCut === 'characters' ? CHARACTERS_HAND_OFF : spokenCut === 'tokens' ? (text === '' ? NO_ROOM_HAND_OFF : TOKENS_HAND_OFF) : '';
+      await speakCalReply(input, bookId, line ? `${text} ${line}`.trim() : text);
     }
-    return { outcome: 'answered', replyId: reply.id };
+    if (spokenCut) input.ctx.log.info({ conversationId: input.conversationId, spokenCut }, 'cal voice reply cut short for speech');
+    return { outcome: 'answered', replyId: reply.id, ...(spokenCut ? { spokenCut } : {}) };
   } finally {
     // A turn that failed or was called off stops its speech too; after a finished reply this does nothing.
     await speech?.cancel();
@@ -196,7 +219,7 @@ function unsaid(said: string, reply: string): string {
 }
 
 /** The speaker of a reply spoken while it is written (D354): the same voice choice, cost log and consent check as `speakCalReply`, per clip. */
-function streamedSpeech(input: VoiceTurnInput, bookId: string | null, verify: () => void): StreamedSpeech {
+function streamedSpeech(input: VoiceTurnInput, bookId: string | null, verify: () => void, config: Config): StreamedSpeech {
   const voice = replyVoiceFor(input.ctx, input.tts, bookId);
   return new StreamedSpeech({
     tts: input.tts,
@@ -209,6 +232,8 @@ function streamedSpeech(input: VoiceTurnInput, bookId: string | null, verify: ()
     onClipEnd: (seq) => input.onClipEnd?.(seq),
     onEnd: () => input.onSpeakingEnd?.(),
     onSynthesized: (text, fromCache) => logSpeechCost(input, voice, text, fromCache),
+    maxChars: config.CAL_VOICE_MAX_SPOKEN_CHARS,
+    cutLine: CHARACTERS_HAND_OFF,
   });
 }
 

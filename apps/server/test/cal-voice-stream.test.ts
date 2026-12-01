@@ -435,7 +435,7 @@ describe('Cal voice turns spoken sentence by sentence (D354)', () => {
       audio: new Uint8Array([1, 2, 3]), mimeType: 'audio/webm', streamSpeech: true, signal: new AbortController().signal,
       onAudioChunk: () => undefined,
     });
-    const requests = stream.mock.calls.map(([params]) => params as { max_tokens: number; thinking?: unknown });
+    const requests = stream.mock.calls.map(([params]) => params as unknown as { max_tokens: number; thinking?: unknown });
     expect(requests.map((r) => r.max_tokens)).toEqual([expected, expected]);
     expect(requests.every((r) => (r.thinking as { type?: string } | undefined)?.type === 'adaptive')).toBe(true);
   });
@@ -479,7 +479,8 @@ describe('Cal voice turns spoken sentence by sentence (D354)', () => {
       const speak = speakSpy();
       const { result } = await turnOf({ CAL_VOICE_MAX_SPOKEN_CHARS: 400 }, true);
       expect(spokenTexts(speak).join(' ')).toBe(SENTENCES.slice(0, 2).join(' '));
-      expect(result).toEqual({ outcome: 'answered', replyId: expect.any(String) });
+      expect(result).toMatchObject({ outcome: 'answered' });
+      expect(result).not.toHaveProperty('spokenCut');
     });
 
     it('cuts the whole-reply path at the last whole sentence that fits, with the hand-off in the same synthesis', async () => {
@@ -541,7 +542,9 @@ describe('Cal voice turns spoken sentence by sentence (D354)', () => {
       scriptModel(['Short and whole. ']);
       const whole = await begin(await thread(), true);
       await whole.until((types) => types.includes('turnDone'));
-      expect(whole.frames.find((f) => f.kind === 'json' && f.msg.type === 'turnDone')).toMatchObject({ raw: expect.not.stringContaining('spokenCut') });
+      const done = whole.frames.find((f) => f.kind === 'json' && f.msg.type === 'turnDone');
+      expect(done).toMatchObject({ msg: { outcome: 'answered' } });
+      expect(done?.kind === 'json' && done.raw).not.toContain('spokenCut');
       vi.restoreAllMocks();
       scriptModel(['Half of this one was cu'], { stopReason: 'max_tokens' });
       const cut = await begin(await thread(), true);
