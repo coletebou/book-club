@@ -4,7 +4,8 @@ import { newSpeechTurn, type ProviderIdentity, type TtsProvider, type TtsVoice }
 /**
  * The speaker of a reply that is spoken while it is still being written (D354): pieces of text go
  * in as they are cut (`offer`), and one at a time, in order, each is synthesised and sent as a clip
- * of its own: `onClipStart(seq)`, its audio chunks, `onClipEnd(seq)`. At most one synthesis is
+ * of its own: `onClipStart(seq, text)`, its audio chunks, `onClipEnd(seq)`. `text` is exactly what that clip is synthesised from, so a client
+ * can show the words as the clip plays. At most one synthesis is
  * under way at any moment, so a long reply never opens a crowd of provider calls, and a piece
  * waits its turn while the one before it is spoken.
  *
@@ -20,7 +21,7 @@ export interface StreamedSpeechOptions {
   /** Throws when the turn may not go on (aborted, access or consent gone). Checked before each synthesis, as the reply's own provider calls are. */
   readonly verify: () => void;
   readonly onStart: () => void;
-  readonly onClipStart: (seq: number) => void;
+  readonly onClipStart: (seq: number, text: string) => void;
   readonly onChunk: (chunk: Uint8Array) => void;
   readonly onClipEnd: (seq: number) => void;
   readonly onEnd: () => void;
@@ -150,7 +151,7 @@ export class StreamedSpeech {
       this.started = true;
       this.options.onStart();
     }
-    this.options.onClipStart(seq);
+    this.options.onClipStart(seq, text);
     let fromCache = false;
     let servedBy: ProviderIdentity | undefined;
     try {

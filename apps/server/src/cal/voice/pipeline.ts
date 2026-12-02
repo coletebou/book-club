@@ -49,7 +49,8 @@ export interface VoiceTurnInput {
   readonly onTextDelta?: (text: string) => void;
   /** Who is speaking: Cal, or the book's narrator (D223), so the client can say so and match the listener's speed. */
   readonly onSpeakingStart?: (voice: SpokenVoice) => void;
-  readonly onClipStart?: (seq: number) => void;
+  /** `text` is what the clip is synthesised from: the words the listener is about to hear. */
+  readonly onClipStart?: (seq: number, text: string) => void;
   readonly onAudioChunk: (chunk: Uint8Array) => void;
   readonly onClipEnd?: (seq: number) => void;
   readonly onSpeakingEnd?: () => void;
@@ -261,7 +262,7 @@ function streamedSpeech(input: VoiceTurnInput, bookId: string | null, verify: ()
     signal: speechSignal(input),
     verify,
     onStart: () => input.onSpeakingStart?.(spoken(voice)),
-    onClipStart: (seq) => input.onClipStart?.(seq),
+    onClipStart: (seq, text) => input.onClipStart?.(seq, text),
     onChunk: input.onAudioChunk,
     onClipEnd: (seq) => input.onClipEnd?.(seq),
     onEnd: () => input.onSpeakingEnd?.(),

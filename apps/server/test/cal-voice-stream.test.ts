@@ -171,7 +171,10 @@ describe('Cal voice turns spoken sentence by sentence (D354)', () => {
     expect(squeezed.filter((t) => t !== 'textDelta')).toEqual(['transcript', 'speakingStart', ...[0, 1, 2, 3].flatMap(() => ['clipStart', 'audio', 'clipEnd']), 'speakingEnd', 'turnDone']);
     const first = turn.frames.find((f) => f.kind === 'json' && f.msg.type === 'speakingStart');
     expect(first).toMatchObject({ raw: JSON.stringify({ type: 'speakingStart', voice: { kind: 'cal' }, mimeType: 'audio/wav' }) });
-    expect(turn.frames.filter((f) => f.kind === 'json' && f.msg.type === 'clipStart').map((f) => (f as { raw: string }).raw)).toEqual([0, 1, 2, 3].map((seq) => JSON.stringify({ type: 'clipStart', seq })));
+    // Each clip's start carries the words it is spoken from (D364).
+    expect(turn.frames.filter((f) => f.kind === 'json' && f.msg.type === 'clipStart').map((f) => (f as { raw: string }).raw)).toEqual(
+      ['That chapter opens with a quiet morning,', 'and the narrator waits.', 'Our heroine is bored and restless today.', 'By the end she has decided to follow it.'].map((text, seq) => JSON.stringify({ type: 'clipStart', seq, text })),
+    );
     expect(turn.frames.filter((f) => f.kind === 'json' && f.msg.type === 'clipEnd').map((f) => (f as { raw: string }).raw)).toEqual([0, 1, 2, 3].map((seq) => JSON.stringify({ type: 'clipEnd', seq })));
     // Each clip is one complete file: a RIFF header whose length is the bytes the clip holds.
     const clips = clipsOf(turn.frames);
@@ -181,6 +184,18 @@ describe('Cal voice turns spoken sentence by sentence (D354)', () => {
       expect(clip.bytes.subarray(0, 4).toString()).toBe('RIFF');
       expect(clip.bytes.readUInt32LE(4) + 8).toBe(clip.bytes.length);
     }
+  });
+
+  it('puts on each clip’s start exactly the text it is synthesised from, and nothing the listener is not read (D364)', async () => {
+    scriptModel(['The shelf has it [[cite:c-1]], and it opens quietly [1]. ', 'Dr. Who is 3.5 years old [2]. ', 'It ends here.']);
+    const speak = speakSpy();
+    const turn = await begin(await thread(), true);
+    await turn.until((types) => types.includes('turnDone'));
+    const shown = turn.frames.flatMap((f) => (f.kind === 'json' && f.msg.type === 'clipStart' ? [f.msg.text] : []));
+    expect(shown).toEqual(spokenTexts(speak));
+    expect(shown.join(' ')).toBe('The shelf has it, and it opens quietly. Dr. Who is 3.5 years old. It ends here.');
+    // The raw model text (marker and all) goes only in the text deltas the client ignores for display; no clip carries it.
+    expect(shown.join(' ')).not.toMatch(/\[|cite/);
   });
 
   it('speaks what the finished reply says: no citation marker, no footnote, nothing else', async () => {
@@ -571,6 +586,10 @@ describe('Cal voice turns spoken sentence by sentence (D354)', () => {
       expect(model.finished).toBe(false);
       expect(turn.types()).not.toContain('turnDone');
       expect(spokenTexts(speak).at(-1)).toBe(CHARACTERS_HAND_OFF);
+      // What a client with the sound off is shown is what is read, the hand-off line included, and not a word the model wrote after the cut (D364).
+      const shown = turn.frames.flatMap((f) => (f.kind === 'json' && f.msg.type === 'clipStart' ? [f.msg.text] : []));
+      expect(shown).toEqual(spokenTexts(speak));
+      expect(shown.at(-1)).toBe(CHARACTERS_HAND_OFF);
       const clips = clipsOf(turn.frames);
       expect(clips.length).toBeGreaterThan(1);
       expect(clips.every((clip) => clip.ended)).toBe(true);
