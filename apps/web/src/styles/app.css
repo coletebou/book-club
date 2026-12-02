@@ -1273,7 +1273,7 @@
 /* A look's chip (D170) takes the header's middle; Ask Cal, the newest of its buttons, steps out
    for the moment rather than crowd "Back to reading"/"Read from here" on a narrow phone — it is
    back the instant the look ends. Chat (D173), added since and always in the header otherwise
-   (never a floating launcher, unlike Cal), joins it there for the same reason: a phone has no
+   (never a floating launcher, and since D365 Cal has none on the reader either), joins it there for the same reason: a phone has no
    room left of "Read from here" for a fifth button's width, not even with Cal already gone. */
 .reader:has(.look-chip, .follow-chip) [data-testid='cal-launcher'],
 .reader:has(.look-chip, .follow-chip) .chat-sheet-btn {

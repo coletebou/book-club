@@ -88,17 +88,28 @@ export function CalHost() {
   const isOpen = open !== null;
   const consent = useCalConsent(userId, isOpen);
   const audio = useAudioMaybe();
-  const [dialogs, setDialogs] = useState<CalDialogs | 'failed'>();
-  // Start loading dialog code alongside the consent check (D303).
+  const [dialogs, setDialogs] = useState<CalDialogs>();
+  // 'loading' is the first ask, 'retrying' a later one the member started with Try again. Both
+  // run `import('./CalDialogs')`; the failure sheet stays on screen through a retry so the
+  // button, and the keyboard focus on it, are not unmounted under the member (U2 F22).
+  const [load, setLoad] = useState<'loading' | 'failed' | 'retrying'>('loading');
+  const [attempt, setAttempt] = useState(0);
+  // Start loading dialog code alongside the consent check (D303). Each open of Cal with no code
+  // yet asks again, and so does each press of Try again (`attempt`): a new import(), never the
+  // rejected promise of the last one.
   useEffect(() => {
     if (!isOpen || dialogs) return;
     let active = true;
     void import('./CalDialogs').then(
       (loaded) => { if (active) setDialogs(loaded); },
-      () => { if (active) setDialogs('failed'); },
+      () => { if (active) setLoad('failed'); },
     );
     return () => { active = false; };
-  }, [isOpen, dialogs]);
+  }, [isOpen, dialogs, attempt]);
+  // Closing Cal forgets a failure: the next open shows "Opening Cal…" and asks for the code again.
+  useEffect(() => {
+    if (!isOpen) setLoad('loading');
+  }, [isOpen]);
   useEffect(() => {
     if (!open?.voice) return;
     const stopWatchingCar = stopCaptureOnCarPlay(cancelCalVoiceLaunch);
@@ -118,13 +129,26 @@ export function CalHost() {
     );
   }
   if (!consent.data.enabled) return <Modal title="Ask Cal" onClose={closeCal}><p>Cal is unavailable.</p></Modal>;
-  if (!dialogs) return <Modal title="Ask Cal" onClose={closeCal}><p role="status">Opening Cal…</p></Modal>;
-  if (dialogs === 'failed') {
-    // Clearing the failure makes the effect above ask for the code again: a new import(), not the rejected promise (U2 F22).
+  if (!dialogs && load === 'loading') return <Modal title="Ask Cal" onClose={closeCal}><p role="status">Opening Cal…</p></Modal>;
+  if (!dialogs) {
+    const retrying = load === 'retrying';
+    // The button stays mounted while the code is asked for again, `aria-disabled` rather than
+    // `disabled` so it keeps the focus (a disabled button drops it to the page behind).
     return (
       <Modal title="Ask Cal" onClose={closeCal}>
         <p role="alert">Cal failed to load. Check your connection and try again.</p>
-        <button type="button" className="btn" onClick={() => setDialogs(undefined)}>Try again</button>
+        <button
+          type="button"
+          className="btn"
+          aria-disabled={retrying || undefined}
+          onClick={() => {
+            if (retrying) return;
+            setLoad('retrying');
+            setAttempt((n) => n + 1);
+          }}
+        >
+          {retrying ? 'Trying again…' : 'Try again'}
+        </button>
       </Modal>
     );
   }

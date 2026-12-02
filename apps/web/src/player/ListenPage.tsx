@@ -75,8 +75,8 @@ export default function ListenPage() {
   const listeningRef = useRef({ userId: session.data?.user?.id, settings: listeningSettings.data });
   listeningRef.current = { userId: session.data?.user?.id, settings: listeningSettings.data };
   const presence = useClubPresence(book.data?.clubId);
-  // Ask Cal from the player's own header (D170): no floating button here, where it would sit over
-  // Play or the scrubber.
+  // Ask Cal from the player's own header (D170), or among its tools on a portrait phone (D365): no
+  // floating button here, where it would sit over Play, the scrubber or the Sleep selector.
   const cal = useClubCalContext();
   const askByVoice = useCanAskCalByVoice();
   // A portrait phone's header has no room left for Chat beside Track list (app.css, D170, D173):

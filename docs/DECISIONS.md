@@ -7436,7 +7436,7 @@ question or receive new audio. Revoking AI consent (D272) ends the connection be
 provider step or reply frame.
 
 The player and the reader's listening dock label the hands-free action "Ask Cal by voice" when
-capture is allowed. This includes the player's floating button in portrait.
+capture is allowed. This includes the player's button among its tools on a portrait phone (D365).
 When that book is loaded for listening, each spoken question waits for a confirmed place save
 before it is submitted. A reported CarPlay connection leaves the typed composer available.
 
@@ -9442,10 +9442,10 @@ Three leftovers of the voice-page audit (F18, F21, F22), none of which needed mo
    float on a portrait phone's player (under 500 px) because the header had no room for it. Driving the page found it over the
    "Sleep: off" selector at 390 px, over Next chapter at 360 px, over Note here at 500 px (and at 320 px once the page is scrolled to
    its end), and over a chapter of the open track list at 320 px: a button fixed to the screen's corner lands wherever a short or tall phone puts the player's own controls, and no
-   offset is right for all of them. The player now has no floating button at any width. Under 500 px (`NARROW_PLAYER_PX`) Ask Cal is
+   offset is right for all of them. The player now has no floating button at any width. At 500 px and under (`NARROW_PLAYER_PX`) Ask Cal is
    a button among the player's tools (`.listen-tools`, with Chat, Speed, Sleep and Note here), the same place D173 gave Chat, with the
-   same `cal-launcher` test id and the same behaviour as the header button (voice when the device can, typed otherwise). At 500 px
-   and up it stays in the header as before. Every other page keeps the floating button: measured on the club home, chat, settings,
+   same `cal-launcher` test id and the same behaviour as the header button (voice when the device can, typed otherwise). From 501 px
+   up it stays in the header as before; one place or the other at any width, never both. Every other page keeps the floating button: measured on the club home, chat, settings,
    next-book, book, history and settings pages at 320, 390, 768 and 1280 px, it covers no control at the top or the end of any page
    except a form's first fields on a 320 or 390 px phone when the page has not been scrolled (club settings, next book), which is
    what any floating button does and which the page's bottom padding already clears at its end. D310's extra bottom padding for the
@@ -9455,8 +9455,11 @@ Three leftovers of the voice-page audit (F18, F21, F22), none of which needed mo
    moved by 103 px at 1280 (a centred dialog), 326 px on a 390 px phone and 223 px at 320 px (a bottom sheet growing upward) as the
    hint, the status line and the answer came and went.
 3. **A failed load (F22).** If the Cal panel's code fails to download, the sheet says so and has a "Try again" button, the same
-   `btn` as "Check AI access again" beside it. It clears the failure, and the loading effect then calls `import('./CalDialogs')`
-   again: a new call each time, never the rejected promise.
+   `btn` as "Check AI access again" beside it. Pressing it asks for `import('./CalDialogs')` again: a new call each time, never the
+   rejected promise. The sheet and the button stay on screen while that is out (the button reads "Trying again…" and is
+   `aria-disabled`, not `disabled`), because the button holds the keyboard focus and a button taken away drops it to the page
+   behind the dialog, where Enter does nothing and Tab leaves the dialog. Closing Cal after a failure and opening it again starts
+   from "Opening Cal…" and asks for the code again, rather than showing the old failure.
 
 **Rejected.** *Moving the floating button up on the player* (the audit's first suggestion): the controls row sits at a different
 height on every screen size, so it only moves the overlap to another width. *Moving it into the player's header on a phone*: D170's
@@ -9464,7 +9467,10 @@ toast-room arithmetic is why it was never there. *`min-height` on the message li
 grew once the answer was longer than the minimum, which is the common case. *A Retry that reloads the page*: it would also stop the
 audiobook that is playing under the sheet and lose any draft.
 
-**Consequences.** `CalHost.test.tsx` (a load that fails twice, then opens: three asks), `CalLauncher.test.tsx` (no floating button on
-the player or the reader at 320 to 1280 px), `cal-css.test.ts` (the panel's height). `e2e/tests/player-chapters.spec.ts` no longer
-asserts that the chapter list ends above the floating button (there is none) and checks that the player has the in-flow one;
-`cal-consent.spec.ts` expects the new failure sentence and the button.
+**Consequences.** `CalHost.test.tsx` (a load that fails twice, then opens: three asks, with the focus on the button throughout; a
+reopen after a failure asks again), `CalLauncher.test.tsx` (no floating button on the player or the reader, one on the book page),
+`cal-css.test.ts` (the panel's height). `e2e/tests/player-launcher.spec.ts` walks the player across 501 and 500 px and checks that
+Ask Cal is in the header at one and among the tools at the other, never both and never floating. `e2e/tests/player-chapters.spec.ts`
+no longer asserts that the chapter list ends above the floating button (there is none) and checks that the player has the in-flow
+one; `cal-consent.spec.ts` expects the new failure sentence and the button. Not yet seen on WebKit or in the iOS shell: that the
+browser asks again after a failed `import()`. Chromium does (one request per ask against a server that fails the first).
