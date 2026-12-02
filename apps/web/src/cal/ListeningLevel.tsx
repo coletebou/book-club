@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { ListenLevel } from './listen-level';
 
 const LEVEL_BARS = 5;
-/** The meter changes at most this often: about 15 times a second, though the analyser is read 20 times. */
+/** The meter changes at most this often. The analyser is read every 50 ms, so in practice a write waits for every second reading: about 10 a second. */
 const FRAME_MS = 66;
 /** Under "reduce motion" it changes a few times a second, holding the loudest reading in between, so it never flickers. */
 const REDUCED_MS = 250;
@@ -31,6 +31,9 @@ export function ListeningLevel({ source }: { source: ListenLevel }) {
     };
     show(source.value);
     return source.subscribe((level) => {
+      // A reset (the end of a listening turn, or the restart after an interruption) is shown as it is: a loud reading held back by
+      // the throttle must not light the bars again after it.
+      if (level === 0) peak = 0;
       peak = Math.max(peak, level);
       const now = performance.now();
       if (level > 0 && now - lastWrite < every) return;

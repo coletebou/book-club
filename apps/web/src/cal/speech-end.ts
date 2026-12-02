@@ -36,7 +36,12 @@ export function watchSpeechEnd(stream: MediaStream, finish: (heard: boolean) => 
     let energy = 0;
     for (const sample of samples) energy += sample * sample;
     const rms = Math.sqrt(energy / samples.length);
-    onLevel?.(rms);
+    // The meter is decoration: a reader that throws must not stop the question from ever ending.
+    try {
+      onLevel?.(rms);
+    } catch {
+      // ignored on purpose
+    }
     if (roomLevel === undefined && (now - began <= CALIBRATION_MS || noiseFloor === Infinity)) {
       noiseFloor = Math.min(noiseFloor, rms);
       return;

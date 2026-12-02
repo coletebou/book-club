@@ -56,6 +56,15 @@ describe('watchSpeechEnd level reading (D374)', () => {
     expect(seen[3]).toBeCloseTo(0.2, 6);
   });
 
+  it('still ends the turn when the level reader throws', () => {
+    const throwing = turn(() => {
+      throw new Error('meter broke');
+    });
+    throwing.stop();
+    expect(throwing.finish).toHaveBeenCalledExactlyOnceWith(true);
+    expect(throwing.waited).toBeLessThanOrEqual(1100);
+  });
+
   it('ends the turn at the same moment with a meter as without: reading the level changes no threshold or timing', () => {
     const without = turn();
     without.stop();

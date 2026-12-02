@@ -144,6 +144,14 @@
   opacity: 1;
 }
 
+/* High contrast: a forced background would match the page and hide the bars, so they draw in the text colour. */
+@media (forced-colors: active) {
+  .cal-level i {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .cal-level i {
     transition: none;

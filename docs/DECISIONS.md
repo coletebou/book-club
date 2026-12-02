@@ -9550,8 +9550,8 @@ distant microphone found out only when the question timed out 12 seconds (or, fo
 3. **A subscribable level, not state.** `useCalVoice` owns one `ListenLevel` for its life (`listen-level.ts`): `push` takes a reading
    (rises at once, falls to 0.7 of itself per reading), `reset` returns it to silence, `subscribe` tells a listener. The hook returns
    that object, so a reading is never React state and never re-renders the panel. The meter component subscribes and writes one
-   `data-lit` attribute on its own element, only when the number of lit bars changes, at most every 66 ms (about 15 a second, the
-   skipped readings kept as a peak). It has no timer or animation frame of its own: it runs on the analyser's existing timer, so there
+   `data-lit` attribute on its own element, only when the number of lit bars changes, at most every 66 ms (about 10 a second on the
+   analyser's 50 ms readings, the skipped readings kept as a peak, and a reset clearing the peak). It has no timer or animation frame of its own: it runs on the analyser's existing timer, so there
    is nothing to cancel.
 4. **Where it stops.** The hook's meter stopper now also resets the level, and every end of a listening turn already goes through that
    stopper: the end of the question, Stop, cancel, an error, barge-in, a hidden page and unmount. The component is rendered only

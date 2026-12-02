@@ -47,7 +47,7 @@ describe('ListeningLevel', () => {
     expect(lit(container)).toBe('5');
   });
 
-  it('changes at most about 15 times a second, keeping the loudest reading of the ones it skipped', () => {
+  it('changes at most every 66 ms (about 10 a second on 50 ms readings), keeping the loudest reading of the ones it skipped', () => {
     const source = createListenLevel();
     const { container } = render(<ListeningLevel source={source} />);
     clock += 100;
@@ -62,6 +62,20 @@ describe('ListeningLevel', () => {
     clock += 30; // 70 ms since the write: the held peak shows
     act(() => source.push(0));
     expect(lit(container)).toBe('5');
+  });
+
+  it('goes dark on a reset even when a loud reading was held back by the throttle', () => {
+    const source = createListenLevel();
+    const { container } = render(<ListeningLevel source={source} />);
+    clock += 100;
+    act(() => source.push(0.02)); // written: two bars
+    clock += 20;
+    act(() => source.push(0.15)); // too soon: held as the peak
+    expect(lit(container)).toBe('2');
+    clock += 20;
+    act(() => source.reset());
+    expect(source.value).toBe(0);
+    expect(lit(container)).toBe('0');
   });
 
   it('under reduced motion changes only a few times a second, and never animates', () => {
