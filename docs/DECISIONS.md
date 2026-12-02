@@ -9487,7 +9487,7 @@ before the microphone is granted, a hidden tab ending a playing reply, or a defa
 written after the cut); web `useCalVoice.words.test.ts` (words as clips play, the id before and after the first words, barge-in and the next
 answer, an error after the clip, the bound on a clip that never ends, a pause that is not the listener's, an error shown when Cal is
 stopped, a clip with failed synthesis, no audio or a refused `play()`), `CalPanel.test.tsx` (the live region, the swap and the scroll at
-the swap, never two copies, another thread, the glyphs), `ListenPage.test.tsx` and `ListeningActions.test.tsx` (the glyph), `cal-css.test.ts`
+the swap, never two copies, another thread, the glyphs), `ListeningActions.test.tsx` and `e2e/tests/player-launcher.spec.ts` (the glyph), `cal-css.test.ts`
 (the words' bubble is laid out as the saved answer's). The cost is bytes: one
 sentence per clip on a socket that already carries its audio.
 
