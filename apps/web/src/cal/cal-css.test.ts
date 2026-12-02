@@ -34,4 +34,12 @@ describe('Cal panel styles', () => {
     expect(ruleFor('.cal-words:not(:empty)')).toMatch(/flex-direction:\s*column/);
     expect(ruleFor('.cal-msg-assistant')).toMatch(/align-self:\s*flex-start/);
   });
+
+  it('gives the listening level a fixed box shorter than the status line, and no transition under reduced motion (F20, D374)', () => {
+    // The status line sits under a fixed-height panel and must not change height when the bars come and go; the bars change by their
+    // lit count only, and a member who asks for less motion gets the change without the fade.
+    expect(ruleFor('.cal-level')).toMatch(/width:\s*24px/);
+    expect(ruleFor('.cal-level')).toMatch(/height:\s*0\.9em/);
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.cal-level i\s*\{[^}]*transition:\s*none/);
+  });
 });

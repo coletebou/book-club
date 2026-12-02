@@ -14,6 +14,7 @@ import { listeningCaptureAllowed } from '../player/native-bridge';
 import { type CalContentPart, type CalConversationSummary, type CalMessage, calApi } from '../lib/cal-api';
 import { draftStorageKey, readStoredDraft, writeStoredDraft } from '../lib/composer-drafts';
 import { streamCalMessage } from './text-reply';
+import { ListeningLevel } from './ListeningLevel';
 import { type CalVoiceMode, type CalVoiceState, type ReplyVoice, useCalVoice } from './useCalVoice';
 import './cal.css';
 
@@ -731,7 +732,11 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
           ) : null}
           <div className="cal-hint cal-voice-status" role="status" data-testid="cal-voice-status">
             {voiceThread === conversationId && voice.error ? <span className="cal-error">{voice.error}</span>
-              : voiceStatus(voice)}
+              : <>
+                {voiceStatus(voice)}
+                {/* D374: the bars rise with the listener's voice while the microphone is being heard (hands-free). */}
+                {voice.recording && voice.handsFree && <ListeningLevel source={voice.listenLevel} />}
+              </>}
           </div>
           <form
             className="cal-input"

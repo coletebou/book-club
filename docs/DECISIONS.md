@@ -9532,3 +9532,41 @@ Ask Cal is in the header at one and among the tools at the other, never both and
 no longer asserts that the chapter list ends above the floating button (there is none) and checks that the player has the in-flow
 one; `cal-consent.spec.ts` expects the new failure sentence and the button. Not yet seen on WebKit or in the iOS shell: that the
 browser asks again after a failed `import()`. Chromium does (one request per ask against a server that fails the first).
+
+## D374. A small level meter beside "Listening…" shows that the microphone hears the member
+
+Hands-free listening was a muted line of text, "Listening…", and nothing else moved: a member who spoke into a muted, wrong or
+distant microphone found out only when the question timed out 12 seconds (or, for the first listen, 30) later (U2 F20).
+
+1. **Five bars beside the status text.** While a hands-free question is being heard the status line reads "Listening…" followed by five
+   small bars that rise with the member's voice. Silence leaves them dim, not gone, so a quiet room reads as a meter at rest rather
+   than a missing control. The bars are `aria-hidden`: the line already says "Listening" to a screen reader, and a meter that
+   changed twenty times a second would be noise there.
+2. **The one analyser.** `watchSpeechEnd` already reads the microphone's level every 50 ms on the level tap it opens for the turn. It
+   takes an optional `onLevel` and reports each root-mean-square reading, before any decision. Nothing else about it changed: the
+   thresholds, the calibration, the silence that ends a question and the idle wait are the same, and a test runs one turn with and
+   without a listener and finds the same end. There is no second audio context and no second `getUserMedia`; the microphone request
+   and its refusal messages are untouched.
+3. **A subscribable level, not state.** `useCalVoice` owns one `ListenLevel` for its life (`listen-level.ts`): `push` takes a reading
+   (rises at once, falls to 0.7 of itself per reading), `reset` returns it to silence, `subscribe` tells a listener. The hook returns
+   that object, so a reading is never React state and never re-renders the panel. The meter component subscribes and writes one
+   `data-lit` attribute on its own element, only when the number of lit bars changes, at most every 66 ms (about 15 a second, the
+   skipped readings kept as a peak). It has no timer or animation frame of its own: it runs on the analyser's existing timer, so there
+   is nothing to cancel.
+4. **Where it stops.** The hook's meter stopper now also resets the level, and every end of a listening turn already goes through that
+   stopper: the end of the question, Stop, cancel, an error, barge-in, a hidden page and unmount. The component is rendered only
+   while `recording && handsFree`, so it also leaves the screen with the status, and its subscription goes with it.
+5. **Reduced motion.** Under `prefers-reduced-motion` the bars change at most four times a second, showing the loudest reading of the
+   quarter second, and have no fade (a `transition: none`). The bars never move the layout: the box is 24 px by 0.9 em, inside the
+   line the status text already has, under the panel's fixed height (D365).
+
+**Rejected.** *A meter for push-to-talk too*: the push-to-talk recording has no analyser, and giving it one is a second audio context
+on the microphone that D361 and D362 went out of their way to keep to one; the Talk button already turns red and says "Stop talking
+to Cal". *Driving the bars from `requestAnimationFrame`*: a second loop beside the analyser's timer, to repaint a value that changes
+twenty times a second at most. *A React state per reading*: a render of the panel (its message list included) every 50 ms for a
+decoration. *A continuous bar scaled by the level*: it needs a per-frame style write; five steps cost a write only when a step changes.
+
+**Consequences.** `listen-level.test.ts`, `speech-end.test.ts` (new: the readings, the same ending with or without a listener, no timer
+or context left), `useCalVoice.listen-level.test.ts` (one context, one request, quiet on stop, on the end of the question and on
+unmount), `ListeningLevel.test.tsx` (lit bars, throttle, reduced motion, no re-render, unsubscribe), `CalPanel.test.tsx` and
+`cal-css.test.ts`. Seen in Chromium with a fake microphone at 1280 and 390 px; not seen with a real microphone or on WebKit.

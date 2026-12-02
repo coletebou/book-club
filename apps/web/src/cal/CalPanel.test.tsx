@@ -45,7 +45,7 @@ vi.mock('../player/AudioProvider', async (importOriginal) => ({
 
 /** A stand-in for push-to-talk (jsdom has no microphone): a turn's state is set by each test. */
 const voice = vi.hoisted(() => ({
-  state: { supported: true, handsFree: false, handsFreeSupported: false, recording: false, speaking: false, replying: false, connecting: false, waiting: false, stillThinking: false, transcript: null as string | null, words: null as { sentences: string[]; replyId: string | null } | null, error: null as string | null, busy: false },
+  state: { supported: true, handsFree: false, handsFreeSupported: false, recording: false, speaking: false, replying: false, connecting: false, waiting: false, stillThinking: false, listenLevel: null as unknown as ListenLevel, transcript: null as string | null, words: null as { sentences: string[]; replyId: string | null } | null, error: null as string | null, busy: false },
   start: vi.fn((_inConversation?: string) => Promise.resolve()),
   stop: vi.fn(),
   cancel: vi.fn(),
@@ -62,6 +62,7 @@ vi.mock('./useCalVoice', () => ({
 }));
 
 import { Icon } from '../components/Icon';
+import { createListenLevel, type ListenLevel } from './listen-level';
 import { CalPanel, replyVoiceLine } from './CalPanel';
 
 const now = Date.now();
@@ -110,7 +111,7 @@ beforeEach(() => {
     handlers.onDone?.(message(`reply-${text}`, 'assistant', `Answer to ${text}`));
   });
   vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => setTimeout(() => cb(0), 0));
-  voice.state = { supported: true, handsFree: false, handsFreeSupported: false, recording: false, speaking: false, replying: false, connecting: false, waiting: false, stillThinking: false, transcript: null, words: null, error: null, busy: false };
+  voice.state = { supported: true, handsFree: false, handsFreeSupported: false, recording: false, speaking: false, replying: false, connecting: false, waiting: false, stillThinking: false, listenLevel: createListenLevel(), transcript: null, words: null, error: null, busy: false };
   player.state = { book: null, playing: false, speed: 1 };
   // jsdom lays nothing out, so it has no scrollTo for the panel's keep-the-latest-in-view effect.
   Element.prototype.scrollTo = vi.fn();
@@ -590,6 +591,33 @@ describe('Cal panel threads (D183)', () => {
     expect(status()).toBe('Cal is speaking…');
     show({ busy: false, speaking: false, replying: false });
     expect(status()).toBe('');
+  });
+
+  it('shows the listening level beside "Listening…" while a hands-free question is being heard, hidden from screen readers (U2 F20, D374)', async () => {
+    voice.state = { ...voice.state, handsFree: true, handsFreeSupported: true, busy: true, recording: true };
+    const view = renderPanel();
+    await settle();
+    const status = screen.getByTestId('cal-voice-status');
+    expect(status.textContent).toBe('Listening…');
+    const meter = within(status).getByTestId('cal-level');
+    expect(meter.getAttribute('aria-hidden')).toBe('true');
+    act(() => voice.state.listenLevel.push(0.15));
+    expect(meter.getAttribute('data-lit')).toBe('5');
+    // The same element goes on being the status line's content: the line says what it said and its own box did not change.
+    expect(screen.getByTestId('cal-voice-status')).toBe(status);
+    // Waiting for Cal: no meter, only the words.
+    voice.state = { ...voice.state, recording: false, waiting: true };
+    view.rerender(<MemoryRouter><CalPanel clubId="club_1" bookId={null} onClose={() => undefined} /></MemoryRouter>);
+    expect(screen.getByTestId('cal-voice-status').textContent).toBe('Waiting for Cal…');
+    expect(screen.queryByTestId('cal-level')).toBeNull();
+  });
+
+  it('has no listening level in a push-to-talk recording: there is no analyser on it, and the bars would sit still', async () => {
+    voice.state = { ...voice.state, busy: true, recording: true };
+    renderPanel();
+    await settle();
+    expect(screen.getByTestId('cal-voice-status').textContent).toBe('Recording…');
+    expect(screen.queryByTestId('cal-level')).toBeNull();
   });
 
   it('says Still thinking in the status line for as long as the reply has not begun, in both modes (F10)', async () => {
