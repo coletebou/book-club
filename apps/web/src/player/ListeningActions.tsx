@@ -52,7 +52,7 @@ export function AskListeningCal({ book, compact = false }: { book: BookDetail; c
         });
       }}
     >
-      <Icon name={askByVoice ? 'mic' : 'sparkle'} size={compact ? 20 : 16} />{compact ? null : label}
+      <Icon name={askByVoice ? 'talk' : 'sparkle'} size={compact ? 20 : 16} />{compact ? null : label}
     </button>
   );
 }
