@@ -9,7 +9,8 @@
 # does (docs/RUNBOOK.md); DEV_TRANSCRIBE=0 turns that off, DEV_TRANSCRIBE_MODEL=small.en picks
 # another model, and a TRANSCRIBE_COMMAND of your own is used as it is. OPEN_SIGNUP=0 turns off
 # "start a club" with no invite (D211), which this stack otherwise demos. Paid providers' keys in the shell
-# (any *_API_KEY but LiveKit's, ANTHROPIC_AUTH_TOKEN) are not passed to the server unless DEV_REAL_PROVIDERS=1.
+# (any *_API_KEY but LiveKit's, ANTHROPIC_AUTH_TOKEN, the remote recogniser's address and token) are not passed
+# to the server unless DEV_REAL_PROVIDERS=1.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 if [[ "${1:-}" == "stop" ]]; then
