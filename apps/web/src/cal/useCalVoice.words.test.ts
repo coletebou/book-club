@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useCalVoice } from './useCalVoice';
 
 /**
- * Cal's words while his voice reads them (U2 audit F9, D364): the socket here is one a test opens and speaks on, with a player whose
- * clips end when the test says so.
+ * Cal's words while his voice reads them (U2 audit F9, D364), and what an error does to the clip that is being said (F5): the socket
+ * here is one a test opens and speaks on, with a player whose clips end when the test says so.
  */
 const player = vi.hoisted(() => ({ controller: null as { hold: (options?: { resumeAlone?: boolean | (() => boolean) }) => () => void } | null }));
 vi.mock('../player/AudioProvider', () => ({ useAudioMaybe: () => player.controller }));
@@ -144,5 +144,68 @@ describe('Cal’s words while his voice reads them (F9)', () => {
     expect(result.current.words).toBeNull();
     clip(ws, 0, 'Second answer.');
     expect(result.current.words).toEqual({ sentences: ['Second answer.'], replyId: null });
+  });
+});
+
+describe('an error while Cal is saying a sentence (F5)', () => {
+  const failure = { type: 'error', message: 'Cal’s answer is saved in this conversation. Read it there.', replyId: 'm_7' };
+
+  it('lets the clip being said, and the whole ones waiting, finish, and then says the error', async () => {
+    const { result, ws } = await question({ onTurnDone: () => undefined });
+    clip(ws, 0, 'He is late.');
+    clip(ws, 1, 'He is very late.');
+    const said = Player.last!;
+    act(() => { ws.say({ type: 'speakingEnd' }); ws.say(failure); });
+    // Cut off mid-word was the old behaviour: the player is not paused, and nothing is said yet.
+    expect(said.pause).not.toHaveBeenCalled();
+    expect(result.current.error).toBeNull();
+    expect(result.current.replying).toBe(true);
+    act(() => said.onended?.());
+    expect(said.pause).not.toHaveBeenCalled();
+    expect(result.current.words?.sentences).toEqual(['He is late.', 'He is very late.']);
+    expect(result.current.error).toBeNull();
+    act(() => said.onended?.());
+    expect(result.current.error).toBe(failure.message);
+    expect(result.current.replying).toBe(false);
+    expect(result.current.busy).toBe(false);
+  });
+
+  it('says an error that saved no answer after the clip too, and one with nothing playing at once', async () => {
+    const { result, ws } = await question();
+    clip(ws, 0, 'He is late.');
+    act(() => { ws.say({ type: 'speakingEnd' }); ws.say({ type: 'error', message: 'Cal had trouble with that. Try again.' }); });
+    expect(result.current.error).toBeNull();
+    act(() => Player.last!.onended?.());
+    expect(result.current.error).toBe('Cal had trouble with that. Try again.');
+    const quiet = await question();
+    act(() => quiet.ws.say({ type: 'error', message: 'You have asked Cal a lot in the last minute.' }));
+    expect(quiet.result.current.error).toBe('You have asked Cal a lot in the last minute.');
+  });
+
+  it('waits for the saved answer to be fetched and for the clip, whichever is last', async () => {
+    let fetched!: () => void;
+    const { result, ws } = await question({ onTurnDone: () => new Promise<void>((resolve) => { fetched = resolve; }) });
+    clip(ws, 0, 'He is late.');
+    act(() => { ws.say({ type: 'speakingEnd' }); ws.say(failure); });
+    await act(async () => { fetched(); await Promise.resolve(); });
+    expect(result.current.error).toBeNull();
+    act(() => Player.last!.onended?.());
+    expect(result.current.error).toBe(failure.message);
+  });
+
+  it('says the error at once when the listener has stopped Cal', async () => {
+    const { result, ws } = await question();
+    clip(ws, 0, 'He is late.');
+    act(() => result.current.bargeIn());
+    act(() => ws.say(failure));
+    expect(result.current.error).toBe(failure.message);
+  });
+
+  it('says the error when the clip cannot play to its end', async () => {
+    const { result, ws } = await question();
+    clip(ws, 0, 'He is late.');
+    act(() => { ws.say({ type: 'speakingEnd' }); ws.say({ type: 'error', message: 'Cal had trouble with that. Try again.' }); });
+    act(() => Player.last!.onerror?.());
+    expect(result.current.error).toBe('Cal had trouble with that. Try again.');
   });
 });

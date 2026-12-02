@@ -617,6 +617,22 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     };
     /** The server has saved this turn's answer: the words read so far are that answer's, for the panel to swap when it is in the chat. */
     const noteSavedReply = (replyId: string) => setSpoken((before) => ({ sentences: before?.sentences ?? [], replyId }));
+    /**
+     * An error from the server, said once the reply that is playing has finished (F5): a clip being said, and the whole ones waiting their
+     * turn, are let play out as a closing socket lets them. A clip still arriving is lost, and nothing more will come after an error.
+     * With no reply playing, it is said at once.
+     */
+    const failAfterReply = (message: string) => {
+      const reply = clipsRef.current;
+      if (!reply.active || reply.finished || !(reply.playing || reply.ready.size > 0)) {
+        fail(message);
+        return;
+      }
+      reply.open = null;
+      reply.ended = true;
+      reply.onFinished = () => fail(message);
+      pumpClips(reply);
+    };
     if (continuous) limitTimer.current = setTimeout(() => fail(HANDS_FREE_LIMIT), CAL_HANDS_FREE_MAX_MS);
     const withinTime = () => {
       if (!continuous || Date.now() < deadline) return true;
@@ -953,9 +969,9 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
             if (typeof msg.replyId === 'string' && msg.replyId) noteSavedReply(msg.replyId);
             const refreshing = typeof msg.replyId === 'string' && msg.replyId ? optionsRef.current.onTurnDone?.(threadId, msg.replyId) : undefined;
             if (typeof (refreshing as PromiseLike<unknown> | undefined)?.then === 'function') {
-              const shown = () => fail(message);
+              const shown = () => failAfterReply(message);
               void Promise.race([refreshing as PromiseLike<unknown>, new Promise((resolve) => setTimeout(resolve, SAVED_REFRESH_WAIT_MS))]).then(shown, shown);
-            } else fail(message);
+            } else failAfterReply(message);
           }
         };
         socket.onerror = () => fail('Lost the connection to Cal.');
