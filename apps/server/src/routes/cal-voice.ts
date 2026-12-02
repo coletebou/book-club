@@ -65,9 +65,10 @@ function parseControl(raw: string): ControlMessage | null {
  * so the client can bring the answer into the open chat before it says where the answer is.
  *
  * A client whose `start` says `streamSpeech: true` is spoken to while Cal is still writing (D354):
- * after `speakingStart`, each sentence is a clip, `{type:"clipStart",seq}` (seq counts from 0), the
+ * after `speakingStart`, each sentence is a clip, `{type:"clipStart",seq,text}` (seq counts from 0), the
  * clip's binary audio chunks, `{type:"clipEnd",seq}`, each clip a complete file; `speakingEnd` follows
- * the last. Without the field the reply is one stream of audio between `speakingStart` and `speakingEnd`.
+ * the last. `text` is exactly the string the clip is synthesised from, so it carries nothing the listener does not hear (D364): a client
+ * with the sound off reads along from it. Without the field the reply is one stream of audio between `speakingStart` and `speakingEnd`.
  */
 export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
   const rateLimiter = voiceRateLimiterFor(ctx);
@@ -243,7 +244,7 @@ export function calVoiceRoutes(app: FastifyInstance, ctx: AppContext): void {
           speaking = controller;
           sendTurn({ type: 'speakingStart', voice, mimeType: tts.outputMimeType });
         },
-        onClipStart: (seq) => sendTurn({ type: 'clipStart', seq }),
+        onClipStart: (seq, text) => sendTurn({ type: 'clipStart', seq, text }),
         onAudioChunk: (chunk) => {
           if (!controller.signal.aborted && canSend(config)) socket.send(chunk);
         },

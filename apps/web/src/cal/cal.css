@@ -68,6 +68,17 @@
   opacity: 0.85;
 }
 
+/* The live region Cal's words are read out from while he speaks (F9). Empty, it takes no room. With words in it, it is a column like the
+   list it sits in, so that their bubble is laid out as the saved answer's is: as wide as its text, to the left, up to the same width. */
+.cal-words:empty {
+  position: absolute;
+}
+
+.cal-words:not(:empty) {
+  display: flex;
+  flex-direction: column;
+}
+
 .cal-citations {
   margin: 8px 0 0;
   padding-left: 18px;

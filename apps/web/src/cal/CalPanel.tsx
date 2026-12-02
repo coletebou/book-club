@@ -357,9 +357,18 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
     })();
   }, [status, threadSelection, bookId, refreshThreads, openThread]);
 
+  /** Cal is talking, or his voice is being prepared (F8): the one button then stops him, and starts nothing. */
+  const calTalking = voice.speaking || voice.replying;
+  // Cal's words while his voice reads them (F9): shown as each sentence starts, and kept until the reading is over and the saved answer is
+  // in the chat, so the answer replaces the words in one render (it is hidden in the list while they show), never twice and never neither.
+  const words = voice.words;
+  const reading = words && voiceThread === conversationId && (words.replyId === null || calTalking || !messages.some((m) => m.id === words.replyId)) ? words : null;
+  // Counted from the words that are shown, not the ones the hook holds: when the saved answer takes their place the count falls to zero, which
+  // scrolls once more (the answer can be the longer), where the hook's own count would not move at the swap.
+  const wordCount = reading?.sentences.length ?? 0;
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
-  }, [messages, streamed, view]);
+  }, [messages, streamed, view, wordCount]);
   useEffect(() => {
     const list = listRef.current;
     if (list) return keepBottomVisibleOnResize(list);
@@ -514,8 +523,6 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
     });
   };
 
-  /** Cal is talking, or his voice is being prepared (F8): the one button then stops him, and starts nothing. */
-  const calTalking = voice.speaking || voice.replying;
   const talk = async (mode: CalVoiceMode = 'push-to-talk') => {
     if (voice.handsFree) return voice.cancel();
     if (voice.recording) return voice.stop();
@@ -664,9 +671,20 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
                   : "He won't spoil anything past where you've read. To let him use the whole series, open his settings (the gear above)."}
               </p>
             )}
-            {messages.map((m) => (
-              <MessageBubble key={m.id} message={m} />
-            ))}
+            {messages.map((m) => (m.id === reading?.replyId ? null : <MessageBubble key={m.id} message={m} />))}
+            {/* A polite live region that is always there (a region added with its text is not read out): each sentence is added as Cal's voice
+                reaches it, and read once. The saved answer comes in below this, outside any live region, so it is not read again (U2 F9). */}
+            <div className="cal-words" aria-live="polite" data-testid="cal-words">
+              {reading && (
+                <div className="cal-msg cal-msg-assistant cal-msg-reading" data-testid="cal-message-reading">
+                  <p>
+                    {reading.sentences.map((sentence, i) => (
+                      <span key={i}>{i > 0 ? ' ' : ''}{sentence}</span>
+                    ))}
+                  </p>
+                </div>
+              )}
+            </div>
             {streamed && (
               <div className="cal-msg cal-msg-assistant cal-msg-streaming">
                 <p>{streamed}</p>
@@ -761,7 +779,7 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
                 disabled={(busy || loadingThread) && !voice.recording && !voice.connecting && !calTalking}
                 onClick={() => void talk()}
               >
-                <Icon name={voice.recording || calTalking ? 'stop' : 'headphones'} size={18} />
+                <Icon name={voice.recording || calTalking ? 'stop' : 'talk'} size={18} />
               </button>
             )}
             <button type="submit" className="icon-btn" aria-label="Send" data-testid="cal-send" disabled={busy || loadingThread || !draft.trim()}>
