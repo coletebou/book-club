@@ -17,9 +17,10 @@ const MAX_TURN_MS = 25_000;
 /**
  * D273: decide the turn locally. Silences and room audio between turns stay on the device. `roomLevel`, when the caller
  * has been listening already (D361: the listener spoke over Cal), is the room's level and stands in for the first
- * 300 ms of calibration, which a voice already speaking would otherwise be taken for.
+ * 300 ms of calibration, which a voice already speaking would otherwise be taken for. `onLevel`, when given, is told the
+ * root-mean-square of every reading (D374), for a meter beside "Listening…": it only watches, and does not change when the turn ends.
  */
-export function watchSpeechEnd(stream: MediaStream, finish: (heard: boolean) => void, roomLevel?: number, idleMs = IDLE_MS): () => void {
+export function watchSpeechEnd(stream: MediaStream, finish: (heard: boolean) => void, roomLevel?: number, idleMs = IDLE_MS, onLevel?: (rms: number) => void): () => void {
   const tap = openLevelTap(stream, 512, { resume: true });
   const { analyser } = tap;
 
@@ -35,6 +36,7 @@ export function watchSpeechEnd(stream: MediaStream, finish: (heard: boolean) => 
     let energy = 0;
     for (const sample of samples) energy += sample * sample;
     const rms = Math.sqrt(energy / samples.length);
+    onLevel?.(rms);
     if (roomLevel === undefined && (now - began <= CALIBRATION_MS || noiseFloor === Infinity)) {
       noiseFloor = Math.min(noiseFloor, rms);
       return;

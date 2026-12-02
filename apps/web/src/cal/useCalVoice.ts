@@ -4,6 +4,7 @@ import { microphoneErrorMessage, pickVoiceMimeType, stopCaptureOnCarPlay, suppor
 import { isIos } from '../lib/ios';
 import { isNativeApp, listeningCaptureAllowed, useListeningCaptureAllowed } from '../player/native-bridge';
 import { usePauseAudiobookWhile } from '../player/pauseWhile';
+import { createListenLevel, type ListenLevel } from './listen-level';
 import { oneMomentBlob } from './oneMoment';
 import type { watchSpeakOver as WatchSpeakOver } from './speak-over';
 import type { watchSpeechEnd as WatchSpeechEnd } from './speech-end';
@@ -188,6 +189,8 @@ export interface CalVoiceState {
   readonly waiting: boolean;
   /** The reply has taken more than a few seconds to begin: shown until its first audio or text, with no further sound (F10). */
   readonly stillThinking: boolean;
+  /** How loud the listener is while a hands-free question is being heard (D374). One object for the hook's life, so reading it never re-renders. */
+  readonly listenLevel: ListenLevel;
   /** Start a turn; `inConversation` names the thread when it was only just created (D183), before a re-render has passed it in. */
   start(inConversation?: string, mode?: CalVoiceMode): Promise<void>;
   stop(): void;
@@ -225,6 +228,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   const interrupting = useRef(false);
   const finishRecording = useRef<(() => void) | null>(null);
   const stopMeter = useRef<(() => void) | null>(null);
+  const [listenLevel] = useState(createListenLevel);
   /** Listening for the listener over Cal's reply (D361), from the end of the question until the reply is over or interrupted. */
   const speakOver = useRef<{ stop(): void; noiseFloor(): number } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -903,15 +907,22 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
           turnInFlight.current = false;
           setRecording(true);
           setConnecting(false);
-          if (watchSpeechEnd) stopMeter.current = watchSpeechEnd(input, (heard) => {
-            if (heard) finish();
-            else if (afterInterruption && live()) {
-              // A cough, a door or another voice stopped the reply and then nothing was said: the session goes on listening, with
-              // the full wait of a question that begins now, instead of ending (D361). A silence after that ends it as ever.
-              releaseRecorder();
-              record(input);
-            } else fail('Cal did not hear a question.');
-          }, roomLevel, firstListen ? firstListenIdleMs : undefined);
+          if (watchSpeechEnd) {
+            const stopWatching = watchSpeechEnd(input, (heard) => {
+              if (heard) finish();
+              else if (afterInterruption && live()) {
+                // A cough, a door or another voice stopped the reply and then nothing was said: the session goes on listening, with
+                // the full wait of a question that begins now, instead of ending (D361). A silence after that ends it as ever.
+                releaseRecorder();
+                record(input);
+              } else fail('Cal did not hear a question.');
+            }, roomLevel, firstListen ? firstListenIdleMs : undefined, (rms) => listenLevel.push(rms));
+            // The level goes back to silence with the meter, wherever the listening ends (D374).
+            stopMeter.current = () => {
+              stopWatching();
+              listenLevel.reset();
+            };
+          }
         } catch (err) {
           fail(microphoneFailure(err, 'Could not start the microphone.'));
         }
@@ -1155,7 +1166,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     } catch (err) {
       fail(microphoneFailure(err, 'Could not use the microphone.'));
     }
-  }, [clubId, conversationId, setSpeakingBoth, playQueued, pumpClips, boundClips, resetSession, endSession, holdIdle, releaseMic, releaseRecorder, stopListeningOver, bargeIn, clearTimers, cancelCue, endThinking]);
+  }, [clubId, conversationId, setSpeakingBoth, playQueued, pumpClips, boundClips, resetSession, endSession, holdIdle, releaseMic, releaseRecorder, stopListeningOver, bargeIn, clearTimers, cancelCue, endThinking, listenLevel]);
 
   const stop = useCallback(() => {
     if (!listeningCaptureAllowed()) {
@@ -1180,5 +1191,5 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   const captureAllowed = useListeningCaptureAllowed();
   const supported = captureAllowed && supportsVoiceRecording();
   const handsFreeSupported = supported && typeof AudioContext === 'function';
-  return { supported, handsFreeSupported, handsFree, recording, speaking, replying, transcript, words, replyVoice, error, busy, connecting, waiting, stillThinking, start, stop, cancel: resetSession, bargeIn };
+  return { supported, handsFreeSupported, handsFree, recording, speaking, replying, transcript, words, replyVoice, error, busy, connecting, waiting, stillThinking, listenLevel, start, stop, cancel: resetSession, bargeIn };
 }
