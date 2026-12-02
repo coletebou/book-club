@@ -420,7 +420,7 @@ export default function ListenPage() {
         ) : null}
         {cal.enabled && cal.clubId && !narrowPlayer ? (
           <button type="button" className="icon-btn" aria-label={askByVoice ? 'Ask Cal by voice' : 'Ask Cal'} title={askByVoice ? 'Ask Cal by voice' : 'Ask Cal'} data-testid="cal-launcher" onClick={() => openCal(cal.clubId!, b.id, { voice: askByVoice })}>
-            <Icon name={askByVoice ? 'mic' : 'sparkle'} />
+            <Icon name={askByVoice ? 'talk' : 'sparkle'} />
           </button>
         ) : null}
       </header>
@@ -542,7 +542,7 @@ export default function ListenPage() {
               (D365): his button is one of the tools here, the way Chat's is. */}
           {narrowPlayer && cal.enabled && cal.clubId ? (
             <button type="button" className="btn btn-small" aria-label={askByVoice ? 'Ask Cal by voice' : 'Ask Cal'} data-testid="cal-launcher" onClick={() => openCal(cal.clubId!, b.id, { voice: askByVoice })}>
-              <Icon name={askByVoice ? 'mic' : 'sparkle'} size={16} /> Ask Cal
+              <Icon name={askByVoice ? 'talk' : 'sparkle'} size={16} /> Ask Cal
             </button>
           ) : null}
           {/* Only once this book is in the player (D195): a speed chosen sooner would be the book

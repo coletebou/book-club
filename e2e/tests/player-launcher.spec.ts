@@ -15,19 +15,24 @@ test('Ask Cal is in the player header from 501px wide and among its tools at 500
     const player = page.getByTestId('listen-page');
     const header = player.locator('header.reader-header').getByTestId('cal-launcher');
     const tools = player.locator('.listen-tools').getByTestId('cal-launcher');
+    // Talking to Cal is the speech-bubble-with-a-wave glyph (D364), the same one the panel draws, and not the microphone, which is
+    // dictation's. Its path ends in the wave; the microphone's and the plain speech bubble's do not.
+    const glyph = async (button: typeof header) => (await button.locator('svg path').first().getAttribute('d')) ?? '';
     const placement = async () => ({ header: await header.count(), tools: await tools.count(), all: await page.getByTestId('cal-launcher').count(), floating: await page.locator('button.cal-launcher').count() });
 
     await expect(header).toBeVisible();
     expect(await placement()).toEqual({ header: 1, tools: 0, all: 1, floating: 0 });
     // The header's button has no visible text: the name is its label.
-    await expect(header).toHaveAccessibleName(/^Ask Cal/);
+    await expect(header).toHaveAccessibleName('Ask Cal by voice');
+    expect(await glyph(header)).toContain('M12 8.5v5');
 
     await page.setViewportSize({ width: 500, height: 800 });
     await expect(tools).toBeVisible();
     expect(await placement()).toEqual({ header: 0, tools: 1, all: 1, floating: 0 });
     // The in-flow button says its name aloud, the way Chat's does beside it (WCAG 2.5.3: the name has the visible words).
     await expect(tools).toHaveText(/Ask Cal/);
-    await expect(tools).toHaveAccessibleName(/^Ask Cal/);
+    await expect(tools).toHaveAccessibleName('Ask Cal by voice');
+    expect(await glyph(tools)).toContain('M12 8.5v5');
 
     // Back across the line the other way: the header's again, and the tools' is gone.
     await page.setViewportSize({ width: 501, height: 800 });
