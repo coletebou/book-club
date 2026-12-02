@@ -1599,15 +1599,19 @@
   left: 50%;
   transform: translateX(-50%);
   max-width: calc(100vw - 16px - var(--safe-left) - var(--safe-right));
-  padding: 4px 6px;
+  /* 44 px in all: the height of the shortest footer (page arrows alone, no home indicator), so it
+     is never over the last line of the page. */
+  padding: 3px 6px;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
 }
 .selection-menu.is-docked .reaction-btn {
   flex: 0 1 40px;
   min-width: 30px;
+  height: 36px;
 }
 .selection-menu.is-docked .btn {
   flex: none;
+  min-height: 34px;
 }
 .reader-footer > * {
   transition: opacity 0.15s ease;

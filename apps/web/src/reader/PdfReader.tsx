@@ -37,7 +37,7 @@ import { keys, mergeComment, removeComment, useChatUnread } from '../lib/queries
 import { useSheetComments } from '../lib/threads';
 import { useBookPresence } from '../lib/realtime';
 import { ChatSheet } from '../live/ChatSheet';
-import { QuickVoiceMemo } from '../components/QuickVoiceMemo';
+import { ReaderVoiceMemo } from '../components/QuickVoiceMemo';
 import { type ReaderProps } from './EpubReader';
 import { type ChapterEndInfo, FinishedCard, LookChip, MarkerSheet, NoteComposer, SelectionMenu, StopOrChapterEndCard, TocPanel, chapterEndInfo, firstTimeAtEnd } from './panels';
 import { commentLocatorIn, tOf, translatePlace } from './position';
@@ -660,7 +660,7 @@ export default function PdfReader({ book, edition, start, startSource, startAt =
         <button type="button" className="icon-btn" aria-label="Zoom and theme" aria-expanded={viewPanel} onClick={() => setViewPanel((v) => !v)} data-testid="pdf-view">
           <Icon name="type" />
         </button>
-        <QuickVoiceMemo bookId={book.id} testId="quick-voice-memo-reader" anchor={() => ({ editionId: edition.id, locator: { kind: 'pdf', page, y: 0 } })} onSaved={(id) => setSheet([id])} />
+        <ReaderVoiceMemo bookId={book.id} testId="quick-voice-memo-reader" page={() => ({ editionId: edition.id, locator: { kind: 'pdf', page, y: 0 } })} onSaved={(id) => setSheet([id])} />
         <button type="button" className="icon-btn" aria-label="Leave a note on this page" onClick={() => setComposer({ locator: { kind: 'pdf', page, y: 0 }, quote: null })} data-testid="add-note">
           <Icon name="quill" />
         </button>

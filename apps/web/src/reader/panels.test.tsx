@@ -480,10 +480,13 @@ describe('the menu of a selected passage (D372)', () => {
     expect(menu.style.left).not.toBe('');
   });
 
-  it('starts just inside the footer, and is held on screen by a footer shorter than itself', () => {
-    expect(dockedTop({ top: 700, bottom: 844 }, 50)).toBe(706);
-    // No audiobook and no home indicator: a 46 px footer under a 50 px menu.
-    expect(dockedTop({ top: 798, bottom: 844 }, 50)).toBe(790);
+  it('starts just inside the footer, and fills a footer with no room to spare without reaching the text', () => {
+    // The docked audiobook's footer: room for it under the scrubber's edge.
+    expect(dockedTop({ top: 700, bottom: 844 }, 44)).toBe(706);
+    // Page arrows alone and no home indicator: a 44 px footer, the menu's own height.
+    expect(dockedTop({ top: 800, bottom: 844 }, 44)).toBe(800);
+    // With a home indicator under the arrows there is room again.
+    expect(dockedTop({ top: 766, bottom: 844 }, 44)).toBe(772);
   });
 
   it('offers the six reactions and Note wherever it is', () => {

@@ -8920,15 +8920,18 @@ question (the dock, Now in this book, the full player's header, the floating lau
 button's name still says "by voice". The reader shows one microphone, the header's one-tap memo
 (D347). The docked player has none: its second row is the speed, back 15 s, Play, forward 30 s and
 Cal by name, with Play in the middle whatever is beside it, and its first row is Stop, the page
-numbers and Now in this book. While the pages follow the narrator the header's memo is pinned to
-the sentence being read; otherwise to the top of the page.
+numbers and Now in this book. While this book's audiobook is playing, the header's memo is pinned
+to the narrator's moment in the audiobook, as the dock's own button pinned it (`ReaderVoiceMemo`);
+otherwise to the top of the page.
 
 **Context.** The dock showed two microphones side by side: Ask Cal by voice (D236, its icon
 swapped for a microphone when capture was possible) and the audiobook's one-tap memo (D347), with
 a third in the header. Two actions, one glyph, no words.
 
-**Rejected.** *A memo microphone in the dock as well as the header*: the same action twice, a
-page apart only when the pages are not following. *Removing the header's Ask Cal while the dock
+**Rejected.** *A memo microphone in the dock as well as the header*: the same action twice, and
+two glyphs to tell apart. *The one microphone always pinned to the page*: a listener's memo is of
+what they are hearing, and a page is a coarser place than a moment (and the only place there is in
+a book whose audiobook is not lined up with its text). *Removing the header's Ask Cal while the dock
 has one*: the header's is the typed way in on every reader and what the Cal tests open.
 *Captions under bare icons in the dock*: two rows of text in a bar meant to be small.
 

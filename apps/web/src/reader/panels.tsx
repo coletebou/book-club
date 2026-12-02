@@ -211,11 +211,11 @@ export function TocPanel({ items, onClose, onReadUpToHere }: { items: readonly T
  * footer, on the screen's own coordinates (the menu is fixed there, so a zoomed PDF page scrolling
  * under it does not carry it off; the stylesheet centres it and keeps it inside the safe area).
  * `foot` is the footer's box, the menu `height` tall. It starts just inside the footer's top edge;
- * a footer shorter than the menu (no audiobook, no home indicator) holds it by its bottom edge
- * instead, so it stays on screen.
+ * in a footer with no room to spare (no audiobook, no home indicator: 44 px, the menu's own
+ * height docked) it fills it, held by the footer's bottom edge, on screen and still off the text.
  */
 export function dockedTop(foot: { top: number; bottom: number }, height: number): number {
-  return Math.max(0, Math.min(foot.top + 6, foot.bottom - height - 4));
+  return Math.max(0, Math.min(foot.top + 6, foot.bottom - height));
 }
 
 /**
@@ -247,7 +247,9 @@ export function SelectionMenu({
     // (app.css), never over the text and never under the system's menu.
     const foot = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches ? el.closest('.reader')?.querySelector('.reader-footer') : null;
     if (foot) {
-      setPlace({ top: dockedTop(foot.getBoundingClientRect(), height), docked: true });
+      // Measured as it will be drawn: docked, it is shorter than it is floating (app.css).
+      el.classList.add('is-docked');
+      setPlace({ top: dockedTop(foot.getBoundingClientRect(), el.offsetHeight), docked: true });
       return;
     }
     // Within the part of the area on screen: a zoomed-in PDF page scrolls inside it.

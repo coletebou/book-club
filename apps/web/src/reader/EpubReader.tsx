@@ -49,7 +49,7 @@ import { keys, mergeComment, mergeRevealed, removeComment, useChatUnread, useRea
 import { useSheetComments } from '../lib/threads';
 import { useBookPresence } from '../lib/realtime';
 import { ChatSheet } from '../live/ChatSheet';
-import { QuickVoiceMemo } from '../components/QuickVoiceMemo';
+import { ReaderVoiceMemo } from '../components/QuickVoiceMemo';
 import { MARKER_TARGET, type PageGeometry, type ReaderSettings, THEMES, layoutSignature, pageGeometry } from './epub/layout';
 import { type BookPage, type PageCounts, PageCounter, bookPage, tocPageNumbers } from './epub/pagecount';
 import { type Relocation, type SelectionInfo, EpubView, handleKey } from './epub/view';
@@ -989,19 +989,9 @@ export function EpubReader({ book, edition, publication, start, startSource, sta
         >
           <Icon name="quill" />
         </button>
-        {/* The reader's one microphone (D369): your own voice note, at the sentence the narrator is
-            reading while the pages follow them, else at the top of the page. */}
-        {reloc ? (
-          <QuickVoiceMemo
-            bookId={book.id}
-            testId="quick-voice-memo-reader"
-            anchor={() => ({
-              editionId: edition.id,
-              locator: playing && following && !looking.current && narrated && narrated.section === reloc.section ? { kind: 'epub', section: narrated.section, offset: narrated.offset } : reloc.start,
-            })}
-            onSaved={(id) => setSheet([id])}
-          />
-        ) : null}
+        {/* The reader's one microphone (D369): your own voice note, at the narrator's moment while the
+            audiobook plays, else at the top of the page. */}
+        {reloc ? <ReaderVoiceMemo bookId={book.id} testId="quick-voice-memo-reader" page={() => ({ editionId: edition.id, locator: reloc.start })} onSaved={(id) => setSheet([id])} /> : null}
         <button type="button" className="icon-btn chat-sheet-btn" aria-label="Open the club's chat and voice" data-testid="open-chat-sheet" onClick={() => setChatOpen(true)}>
           <Icon name="comment" />
           {chatUnread.data && chatUnread.data.unread > 0 ? (

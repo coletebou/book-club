@@ -35,6 +35,20 @@ export function AudioVoiceMemo({ bookId, onSaved, testId }: { bookId: string; on
   }} />;
 }
 
+/**
+ * The readers' one microphone (D369). While this book's audiobook is playing, a memo is of what is
+ * being heard: it is pinned to the narrator's moment in the audiobook, as the dock's own button
+ * pinned it before the two became one. Otherwise it is pinned to the page (`page`).
+ */
+export function ReaderVoiceMemo({ bookId, page, onSaved, testId }: { bookId: string; page: () => Anchor | null; onSaved: (id: string) => void; testId: string }) {
+  const audio = useAudio();
+  return <QuickVoiceMemo bookId={bookId} testId={testId} onSaved={onSaved} anchor={() => {
+    const { book, edition, playing } = audio.state;
+    const heard = playing && book?.id === bookId && edition ? audio.locator() : null;
+    return heard && edition ? { editionId: edition.id, locator: heard } : page();
+  }} />;
+}
+
 /** D347: Record directly at the captured place, then save an author-only note without a composer. */
 export function QuickVoiceMemo({ bookId, anchor, onSaved, testId }: {
   bookId: string;
