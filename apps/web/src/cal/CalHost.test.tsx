@@ -66,6 +66,9 @@ it('offers Try again when Cal fails to load, asks for his code afresh each time,
   // again, with the same button (named for what is going on, and not pressable twice) still holding the focus ...
   const dialog = screen.getByRole('dialog', { name: 'Ask Cal' });
   const tryAgain = screen.getByRole('button', { name: 'Try again' });
+  // A polite live region is already in the dialog, empty, so that the retry's text is announced when it arrives.
+  const announce = screen.getByRole('status');
+  expect(announce.textContent).toBe('');
   tryAgain.focus();
   let release!: () => void;
   chunk.gate = new Promise<void>((resolve) => { release = resolve; });
@@ -74,6 +77,8 @@ it('offers Try again when Cal fails to load, asks for his code afresh each time,
   expect(trying).toBe(tryAgain);
   expect(trying.getAttribute('aria-disabled')).toBe('true');
   expect(document.activeElement).toBe(trying);
+  expect(screen.getByRole('status')).toBe(announce);
+  expect(announce.textContent).toBe('Trying again…');
   fireEvent.click(trying);
   await vi.waitFor(() => expect(chunk.asked).toBe(2));
   expect(chunk.asked).toBe(2);
@@ -85,6 +90,7 @@ it('offers Try again when Cal fails to load, asks for his code afresh each time,
   const again = await screen.findByRole('button', { name: 'Try again' });
   expect(again).toBe(tryAgain);
   expect(again.getAttribute('aria-disabled')).toBeNull();
+  expect(announce.textContent).toBe('');
   expect(screen.getByRole('alert').textContent).toBe(FAILED);
   expect(document.activeElement).toBe(again);
   expect(dialog.contains(document.activeElement)).toBe(true);

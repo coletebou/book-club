@@ -149,6 +149,9 @@ export function CalHost() {
         >
           {retrying ? 'Trying again…' : 'Try again'}
         </button>
+        {/* Part of the first failure render and empty until a retry, so a screen reader hears the text arrive: the
+            button's own name changing is not reliably announced while it holds the focus and is `aria-disabled`. */}
+        <span role="status" className="visually-hidden">{retrying ? 'Trying again…' : ''}</span>
       </Modal>
     );
   }
