@@ -122,7 +122,15 @@ export function CalHost() {
   }
   if (!consent.data.enabled) return <Modal title="Ask Cal" onClose={closeCal}><p>Cal is unavailable.</p></Modal>;
   if (!dialogs) return <Modal title="Ask Cal" onClose={closeCal}><p role="status">Opening Cal…</p></Modal>;
-  if (dialogs === 'failed') return <Modal title="Ask Cal" onClose={closeCal}><p role="alert">Cal failed to load. Close and reopen Book Club to try again.</p></Modal>;
+  if (dialogs === 'failed') {
+    // Clearing the failure makes the effect above ask for the code again: a new import(), not the rejected promise (U2 F22).
+    return (
+      <Modal title="Ask Cal" onClose={closeCal}>
+        <p role="alert">Cal failed to load. Check your connection and try again.</p>
+        <button type="button" className="btn" onClick={() => setDialogs(undefined)}>Try again</button>
+      </Modal>
+    );
+  }
   const { CalConsentDialog, CalPanel } = dialogs;
   if (!consent.data.allowed) return <CalConsentDialog userId={userId} consent={consent.data} onClose={closeCal} />;
   return (
