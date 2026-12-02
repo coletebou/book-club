@@ -9,15 +9,15 @@ import { listeningCaptureAllowed } from '../player/native-bridge';
 import { stopCaptureOnCarPlay, stopCaptureWhenHidden } from '../lib/media-capture';
 import { useBook, useClubs, useSession } from '../lib/queries';
 import { calApi } from '../lib/cal-api';
-import { cancelCalVoiceLaunch, closeCal, openCal, useCalOpen, useCanAskCalByVoice } from './calStore';
+import { cancelCalVoiceLaunch, closeCal, openCal, useCalOpen } from './calStore';
 import './cal-launcher.css';
 import './cal.css';
 
 type CalDialogs = typeof import('./CalDialogs');
 
 /** A portrait phone's player header has no room left for a third button (app.css, D170) — nor,
- * since D173, for the fourth Chat would make it (ListenPage moves it into the player's own
- * content there instead, the way this file's floating launcher already takes Cal's place). */
+ * since D173, for the fourth Chat would make it. ListenPage moves both into the player's own
+ * content there, beside Speed and Sleep (D365: Cal's used to float over those). */
 export const NARROW_PLAYER_PX = 500;
 
 export function useNarrow(maxWidth: number): boolean {
@@ -53,27 +53,24 @@ export function useClubCalContext(): { clubId: string | undefined; bookId: strin
 /**
  * Cal, reachable from anywhere (D160): a floating button on every signed-in page except the
  * reader and the player (D170) — there it would either sit over the page's own controls (the
- * scrubber, Play) or cover the text itself, so those two pages offer "Ask Cal" from their own
- * header instead (EpubReader, PdfReader, ListenPage), opening this very same panel. Hidden
- * entirely, not just disabled, when the server has no ANTHROPIC_API_KEY (D160: "graceful
- * absence") or the page itself is a reader/player.
+ * scrubber, Play, the Sleep selector) or cover the text itself, so those two pages offer "Ask Cal"
+ * from their own header instead (EpubReader, PdfReader, ListenPage; a portrait phone's player puts
+ * it with its other tools, D365), opening this very same panel. Hidden entirely, not just
+ * disabled, when the server has no ANTHROPIC_API_KEY (D160: "graceful absence") or the page itself
+ * is a reader/player.
  */
 export function CalLauncher() {
   const location = useLocation();
   const { clubId, bookId, enabled } = useClubCalContext();
-  const narrowPlayer = useNarrow(NARROW_PLAYER_PX);
-  const canAskByVoice = useCanAskCalByVoice();
-  // The reader (/books/:id/read) and the player (/books/:id/listen) have their own header button
-  // — except a portrait phone's player, too narrow for a third header button (app.css, D170):
-  // there this floating one takes over instead, as it does everywhere outside the two readers.
+  // The reader (/books/:id/read) and the player (/books/:id/listen) have their own button, in the
+  // header or, on a portrait phone, with the player's tools (D365): never a floating one, which sat
+  // over the Sleep selector at 390px wide.
   const onReader = /^\/books\/[^/]+\/read(\/|$)/.test(location.pathname);
   const onPlayer = /^\/books\/[^/]+\/listen(\/|$)/.test(location.pathname);
-  if ((onReader || (onPlayer && !narrowPlayer)) || !clubId || !enabled) return null;
-  const askByVoice = onPlayer && canAskByVoice;
-  const label = askByVoice ? 'Ask Cal by voice' : 'Ask Cal';
+  if (onReader || onPlayer || !clubId || !enabled) return null;
   return (
-    <button type="button" className="cal-launcher" aria-label={label} title={onPlayer ? label : undefined} data-testid="cal-launcher" onClick={() => openCal(clubId, bookId, { voice: askByVoice })}>
-      <Icon name={askByVoice ? 'mic' : 'sparkle'} size={24} />
+    <button type="button" className="cal-launcher" aria-label="Ask Cal" data-testid="cal-launcher" onClick={() => openCal(clubId, bookId)}>
+      <Icon name="sparkle" size={24} />
     </button>
   );
 }
