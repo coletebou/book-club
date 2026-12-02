@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CAL_HANDS_FREE_MAX_MS, CAL_HANDS_FREE_MAX_TURNS } from '@bookclub/shared';
-import { microphoneErrorMessage, pickVoiceMimeType, stopCaptureOnCarPlay, supportsVoiceRecording } from '../lib/media-capture';
+import { microphoneErrorMessage, stopCaptureOnCarPlay, supportsVoiceRecording } from '../lib/media-capture';
+import { openVoiceRecorder } from '../lib/voice-recorder';
 import { isIos } from '../lib/ios';
 import { isNativeApp, listeningCaptureAllowed, useListeningCaptureAllowed } from '../player/native-bridge';
 import { usePauseAudiobookWhile } from '../player/pauseWhile';
@@ -838,10 +839,12 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
         }
         stopListeningOver();
         try {
-          const mimeType = pickVoiceMimeType();
-          const recorder = new MediaRecorder(input, mimeType ? { mimeType } : undefined);
+          // The recorder and its label come from the shared recorder module (push-to-talk and hands-free both record here). The
+          // microphone itself is still asked for above, in this hook, with its own permission messages.
+          const voice = openVoiceRecorder(input, 'recorder-first');
+          const recorder = voice.recorder;
           recorderRef.current = recorder;
-          const type = recorder.mimeType || mimeType || 'audio/webm';
+          const type = voice.blobType();
           // streamSpeech: the server may speak the reply clip by clip while it is written (D354); a server that does not know it sends one file.
           const startMessage = JSON.stringify({ type: 'start', mimeType: type, handsFree: continuous, streamSpeech: true });
           const audio: Blob[] = [];
