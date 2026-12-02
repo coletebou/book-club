@@ -1,0 +1,187 @@
+{
+ "rate": 8000,
+ "cal": [
+  {
+   "id": "cal01",
+   "voice": "en-us+m3",
+   "wordsPerMinute": 150,
+   "pitch": 45,
+   "level": 0.15,
+   "text": "The narrator never says who wrote the letter. She only says it arrived on a Tuesday, in the rain. You are right that the stranger on the road feels familiar.",
+   "durationMs": 9257
+  },
+  {
+   "id": "cal02",
+   "voice": "en-gb",
+   "wordsPerMinute": 155,
+   "pitch": 50,
+   "level": 0.15,
+   "text": "Chapter four ends with the captain reading the map aloud. Nobody on the boat answers him. The silence is where the book turns.",
+   "durationMs": 7895
+  },
+  {
+   "id": "cal03",
+   "voice": "en-us+f3",
+   "wordsPerMinute": 150,
+   "pitch": 55,
+   "level": 0.15,
+   "text": "The lighthouse keeper is the only one who knew about the storm. He tells the girl to go home, and she does not. That choice is what the rest of the book follows.",
+   "durationMs": 10083
+  },
+  {
+   "id": "cal04",
+   "voice": "en-gb-x-rp",
+   "wordsPerMinute": 145,
+   "pitch": 40,
+   "level": 0.15,
+   "text": "So far the brothers have not met. Their paths cross twice, once at the market and once at the church, and neither of them notices.",
+   "durationMs": 8712
+  },
+  {
+   "id": "cal05",
+   "voice": "en-us",
+   "wordsPerMinute": 155,
+   "pitch": 50,
+   "level": 0.15,
+   "text": "The doctor is working for the family, not for the town. That is why he keeps visiting the house at the top of the hill. I will not say more than that, since you have not reached it.",
+   "durationMs": 10773
+  },
+  {
+   "id": "cal06",
+   "voice": "en-gb+f2",
+   "wordsPerMinute": 150,
+   "pitch": 60,
+   "level": 0.15,
+   "text": "The ship that sank is named in chapter two. Its name comes back at the very end, painted on a small wooden boat. It is a quiet echo and easy to miss.",
+   "durationMs": 10237
+  },
+  {
+   "id": "cal07",
+   "voice": "en-us+m3",
+   "wordsPerMinute": 145,
+   "pitch": 35,
+   "level": 0.15,
+   "text": "She leaves before the wedding because of what she read in the garden. The book lets you guess what it was. By chapter nine, you will not have to.",
+   "durationMs": 9222
+  },
+  {
+   "id": "cal08",
+   "voice": "en-gb-scotland",
+   "wordsPerMinute": 155,
+   "pitch": 50,
+   "level": 0.15,
+   "text": "The old man means that a promise made to a dead person cannot be released. It is a line about duty, and about how long a family can carry one.",
+   "durationMs": 8175
+  },
+  {
+   "id": "cal09",
+   "voice": "en-us+f4",
+   "wordsPerMinute": 150,
+   "pitch": 65,
+   "level": 0.15,
+   "text": "They were on the bridge when the bell started to ring. Everyone ran toward the sound except the two of them. That tells you what they already knew.",
+   "durationMs": 8835
+  },
+  {
+   "id": "cal10",
+   "voice": "en-gb+m7",
+   "wordsPerMinute": 150,
+   "pitch": 40,
+   "level": 0.15,
+   "text": "The book ends on forgiveness, but not an easy one. The girl with the red coat takes the key back and leaves the door open. What she does next is left to you.",
+   "durationMs": 9979
+  }
+ ],
+ "listener": [
+  {
+   "id": "you01",
+   "voice": "en-us",
+   "wordsPerMinute": 150,
+   "pitch": 50,
+   "level": 0.09,
+   "text": "Wait",
+   "durationMs": 431
+  },
+  {
+   "id": "you02",
+   "voice": "en-gb",
+   "wordsPerMinute": 160,
+   "pitch": 45,
+   "level": 0.07,
+   "text": "Stop",
+   "durationMs": 384
+  },
+  {
+   "id": "you03",
+   "voice": "en-us+f3",
+   "wordsPerMinute": 155,
+   "pitch": 55,
+   "level": 0.12,
+   "text": "Hold on a second",
+   "durationMs": 1117
+  },
+  {
+   "id": "you04",
+   "voice": "en-gb-x-rp",
+   "wordsPerMinute": 145,
+   "pitch": 40,
+   "level": 0.08,
+   "text": "Actually, who is the narrator",
+   "durationMs": 1966
+  },
+  {
+   "id": "you05",
+   "voice": "en-us+m3",
+   "wordsPerMinute": 150,
+   "pitch": 50,
+   "level": 0.14,
+   "text": "No, I meant chapter two",
+   "durationMs": 1940
+  },
+  {
+   "id": "you06",
+   "voice": "en-gb+f2",
+   "wordsPerMinute": 165,
+   "pitch": 60,
+   "level": 0.06,
+   "text": "Cal, stop talking",
+   "durationMs": 1391
+  },
+  {
+   "id": "you07",
+   "voice": "en-us+f4",
+   "wordsPerMinute": 150,
+   "pitch": 65,
+   "level": 0.05,
+   "text": "Sorry, can you say that again",
+   "durationMs": 2213
+  },
+  {
+   "id": "you08",
+   "voice": "en-gb-scotland",
+   "wordsPerMinute": 155,
+   "pitch": 50,
+   "level": 0.09,
+   "text": "That is not what I asked",
+   "durationMs": 1357
+  },
+  {
+   "id": "you09",
+   "voice": "en-us",
+   "wordsPerMinute": 145,
+   "pitch": 50,
+   "level": 0.16,
+   "text": "Wait, go back",
+   "durationMs": 1275
+  },
+  {
+   "id": "you10",
+   "voice": "en-gb",
+   "wordsPerMinute": 150,
+   "pitch": 45,
+   "level": 0.1,
+   "text": "Skip that, what happened next",
+   "durationMs": 2120
+  }
+ ]
+}

@@ -13,7 +13,7 @@ import { newFlight, openFlight, sameState, sealFlight } from '../src/auth/upstre
 import { loadConfig } from '../src/config';
 import { type AppContext } from '../src/context';
 import { Db, loadMigrations, migrate, openDb } from '../src/db/db';
-import { MAX_CHAPTERS_PER_TRACK, TrackReader, looksLikeAudio, looksLikeImage, looksLikePdf, looksLikeZip, readLimitMs } from '../src/ingest/audio';
+import { MAX_CHAPTERS_PER_TRACK, TrackReader, audioMimeFromHead, looksLikeAudio, looksLikeImage, looksLikePdf, looksLikeZip, readLimitMs } from '../src/ingest/audio';
 import { COVER_DRAWING, coverThumbnail, generatedCoverSvg, generatedCoverWebp, normaliseCover, pickCoverWidth, wrapTitle } from '../src/ingest/covers';
 import { placeOnTimeline } from '../src/ingest/pipeline';
 import { cleanTitle } from '../src/ingest/text';
@@ -829,6 +829,25 @@ describe('ingest/audio and content sniffing', () => {
     expect(looksLikeAudio(bytes('RIFF', 0, 0, 0, 0, 'WEBP'))).toBe(false);
     expect(looksLikeAudio(bytes('Hello, world'))).toBe(false);
     expect(looksLikeAudio(new Uint8Array())).toBe(false);
+  });
+
+  it('names a concrete audio type for exactly the heads looksLikeAudio accepts', () => {
+    const heads: [Uint8Array, string][] = [
+      [bytes('ID3', 3, 0, 0), 'audio/mpeg'],
+      [bytes(0xff, 0xfb, 0x90, 0x64), 'audio/mpeg'],
+      [bytes(0, 0, 0, 0x20, 'ftypM4B '), 'audio/mp4'],
+      [bytes('OggS', 0), 'audio/ogg'],
+      [bytes('fLaC', 0), 'audio/flac'],
+      [bytes('RIFF', 0, 0, 0, 0, 'WAVE'), 'audio/wav'],
+      [bytes(0x1a, 0x45, 0xdf, 0xa3), 'audio/webm'],
+    ];
+    for (const [head, mime] of heads) {
+      expect(audioMimeFromHead(head)).toBe(mime);
+      expect(mime.endsWith('/*')).toBe(false);
+    }
+    expect(audioMimeFromHead(bytes('RIFF', 0, 0, 0, 0, 'WEBP'))).toBeNull();
+    expect(audioMimeFromHead(bytes('Hello, world'))).toBeNull();
+    expect(audioMimeFromHead(new Uint8Array())).toBeNull();
   });
 
   it('recognises PDFs (even after a little junk), ZIPs and images', () => {

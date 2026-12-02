@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
+import { CAL_TEXT_TURN_DEADLINE_MS } from '../src/cal/reply-lifetime';
 import { FakeSttProvider, FakeTtsProvider } from '../src/cal/voice/fake';
 import { pauseFakeCalReply } from './cal-test-support';
 import { type Client, type TestApp, allowCal, closeApp, joinClub, makeTestApp, setupOwner } from './helpers';
@@ -35,8 +36,8 @@ function nextEvents(socket: WebSocket, final: (event: VoiceEvent) => boolean): P
   });
 }
 
-function sendTurn(socket: WebSocket, { handsFree = true, silent = false } = {}) {
-  socket.send(JSON.stringify({ type: 'start', mimeType: 'audio/mp4', handsFree }));
+function sendTurn(socket: WebSocket, { handsFree = true, silent = false, streamSpeech = false } = {}) {
+  socket.send(JSON.stringify({ type: 'start', mimeType: 'audio/mp4', handsFree, ...(streamSpeech ? { streamSpeech } : {}) }));
   if (!silent) socket.send(Buffer.from('test recording'));
   socket.send(JSON.stringify({ type: 'end' }));
 }
@@ -287,5 +288,163 @@ describe('Cal voice turns', () => {
     sendTurn(socket);
     expect(await closed).toBe(4003);
     expect(app.ctx.db.all("SELECT kind FROM cal_cost_log WHERE kind = 'voice_stt'")).toHaveLength(1);
+  });
+
+  describe('a turn whose client went away (U2 F12)', () => {
+    const roles = (id: string) => () => app.ctx.db.all<{ role: string }>('SELECT role FROM cal_messages WHERE conversation_id = ? ORDER BY rowid', [id]).map((m) => m.role);
+    const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 150));
+
+    it.each([false, true])('finishes and saves the answer, as a typed question\'s does, and speaks none of it (streamed speech: %s)', async (streamSpeech) => {
+      const speak = vi.spyOn(FakeTtsProvider.prototype, 'speak');
+      const { started, release } = pauseFakeCalReply();
+      const { socket, id } = await open(owner);
+      sendTurn(socket, { handsFree: false, streamSpeech });
+      await started;
+      socket.terminate();
+      await settle();
+      expect(roles(id)()).toEqual(['user']);
+      release();
+      await expect.poll(roles(id)).toEqual(['user', 'assistant']);
+      // Nobody is listening: no speech was asked for, and the saved answer is whole.
+      expect(speak).not.toHaveBeenCalled();
+      const detail = await owner.json<{ messages: { role: string; content: { type: string; text?: string }[] }[] }>(owner.get(`/api/cal/conversations/${id}`), 200);
+      expect(detail.messages.at(-1)!.content.find((part) => part.type === 'text')?.text).toBeTruthy();
+    });
+
+    it('does not finish it for a member removed in the meantime', async () => {
+      const member = await joinClub(app, club, 'Cleo');
+      const { started, release } = pauseFakeCalReply();
+      const { socket, id } = await open(member);
+      sendTurn(socket, { handsFree: false });
+      await started;
+      socket.terminate();
+      await settle();
+      const { user } = await member.json<{ user: { id: string } }>(member.get('/api/me'), 200);
+      expect((await owner.delete(`/api/clubs/${club.id}/members/${user.id}`)).statusCode).toBe(204);
+      release();
+      await settle();
+      expect(roles(id)()).toEqual(['user']);
+    });
+
+    /** The server's own end of the connection, which is what a failing network or a closing browser ends. */
+    const serverSideSocket = () => {
+      const [server] = [...app.app.websocketServer.clients];
+      return server!;
+    };
+    const deadlines = (timeout: { mock: { calls: unknown[][] } }) => timeout.mock.calls.map(([ms]) => ms as number).filter((ms) => ms > CAL_TEXT_TURN_DEADLINE_MS - 120_000 && ms <= CAL_TEXT_TURN_DEADLINE_MS);
+
+    it('hands the departed turn to the server\'s agents, so a stopping server waits for it', async () => {
+      const { started, release } = pauseFakeCalReply();
+      const { socket, id } = await open(owner);
+      sendTurn(socket, { handsFree: false });
+      await started;
+      expect(app.ctx.agents.pending).toBe(1);
+      socket.terminate();
+      await settle();
+      expect(app.ctx.agents.pending).toBe(1);
+      let idle = false;
+      void app.ctx.agents.idle().then(() => { idle = true; });
+      await settle();
+      expect(idle).toBe(false);
+      release();
+      await expect.poll(roles(id)).toEqual(['user', 'assistant']);
+      await expect.poll(() => idle).toBe(true);
+      expect(app.ctx.agents.pending).toBe(0);
+    });
+
+    it('stops at the server\'s shutdown, and the server waits for it to unwind', async () => {
+      const { started, release } = pauseFakeCalReply();
+      const { socket, id } = await open(owner);
+      sendTurn(socket, { handsFree: false });
+      await started;
+      socket.terminate();
+      await settle();
+      expect(app.ctx.agents.pending).toBe(1);
+      app.ctx.agents.stop();
+      release();
+      await app.ctx.agents.idle();
+      expect(app.ctx.agents.pending).toBe(0);
+      await settle();
+      expect(roles(id)()).toEqual(['user']);
+    });
+
+    it('stops a turn whose client leaves after the server was already told to stop', async () => {
+      const { started, release } = pauseFakeCalReply();
+      const { socket, id } = await open(owner);
+      sendTurn(socket, { handsFree: false });
+      await started;
+      app.ctx.agents.stop();
+      socket.terminate();
+      await settle();
+      release();
+      await app.ctx.agents.idle();
+      await settle();
+      expect(roles(id)()).toEqual(['user']);
+    });
+
+    it('counts one failed connection once: an error and then a close add one deadline, not two', async () => {
+      const timeout = vi.spyOn(AbortSignal, 'timeout');
+      const { started, release } = pauseFakeCalReply();
+      const { socket, id } = await open(owner);
+      sendTurn(socket, { handsFree: false });
+      await started;
+      const server = serverSideSocket();
+      server.emit('error', new Error('connection reset'));
+      server.emit('close');
+      socket.terminate();
+      await settle();
+      expect(deadlines(timeout)).toHaveLength(1);
+      release();
+      await expect.poll(roles(id)).toEqual(['user', 'assistant']);
+    });
+
+    it('counts the deadline from the start of the turn, as the text chat does, not from the close', async () => {
+      const timeout = vi.spyOn(AbortSignal, 'timeout');
+      const { started, release } = pauseFakeCalReply();
+      const { socket, id } = await open(owner);
+      sendTurn(socket, { handsFree: false });
+      await started;
+      const now = Date.now();
+      vi.spyOn(Date, 'now').mockReturnValue(now + 90_000);
+      socket.terminate();
+      await settle();
+      const [ms] = deadlines(timeout);
+      expect(ms).toBeLessThanOrEqual(CAL_TEXT_TURN_DEADLINE_MS - 89_000);
+      expect(ms).toBeGreaterThan(CAL_TEXT_TURN_DEADLINE_MS - 91_000);
+      vi.mocked(Date.now).mockRestore();
+      release();
+      await expect.poll(roles(id)).toEqual(['user', 'assistant']);
+    });
+
+    it('does not log a failure for a whole-reply turn whose client left while its speech was being made', async () => {
+      const logged = vi.spyOn(app.ctx.log, 'error');
+      let speaking!: () => void;
+      const inSpeech = new Promise<void>((resolve) => { speaking = resolve; });
+      vi.spyOn(FakeTtsProvider.prototype, 'speak').mockImplementationOnce(async function* (_text, options) {
+        speaking();
+        await new Promise<void>((_resolve, reject) => options.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
+        yield new Uint8Array(0);
+      });
+      const { socket, id } = await open(owner);
+      sendTurn(socket, { handsFree: false, streamSpeech: false });
+      await inSpeech;
+      socket.terminate();
+      await app.ctx.agents.idle();
+      expect(roles(id)()).toEqual(['user', 'assistant']);
+      expect(logged).not.toHaveBeenCalledWith(expect.anything(), 'cal voice turn failed');
+    });
+
+    it('still stops at a barge-in: only a client that went away lets the turn run on', async () => {
+      const { started, release } = pauseFakeCalReply();
+      const { socket, id } = await open(owner);
+      sendTurn(socket, { handsFree: false });
+      await started;
+      const stopped = nextEvents(socket, (e) => e.type === 'turnDone');
+      socket.send(JSON.stringify({ type: 'bargeIn' }));
+      expect((await stopped).at(-1)).toEqual({ type: 'turnDone', outcome: 'aborted' });
+      release();
+      await settle();
+      expect(roles(id)()).toEqual(['user']);
+    });
   });
 });

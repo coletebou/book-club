@@ -7,7 +7,7 @@ import { calConsentProviders, calDisclosureDetails } from '../services/privacy-p
 import { calEnabled } from '../services/chat-agents';
 import { settingsFor } from './store';
 import { calBackendConfig } from './backend';
-import { speechProviderAvailable } from './voice';
+import { speechFallbackFor, speechProviderAvailable } from './voice';
 
 type ConsentContext = Pick<AppContext, 'config' | 'db' | 'log'>;
 
@@ -31,6 +31,9 @@ export function upgradeCalConsent(ctx: ConsentContext): void {
   const active = calBackendConfig(ctx);
   const current = calDisclosure(active);
   if (!current.enabled) return;
+  // A version-2 grant never named a second speech provider (D358): where one is in use, the grant does not cover it, even
+  // when that provider already receives something else (OpenAI for embeddings keeps the list of recipients the same).
+  if (speechFallbackFor(active, 'stt') || speechFallbackFor(active, 'tts')) return;
   const baseline = calDisclosure(ctx.config);
   const env = baseline.enabled && baseline.version === current.version ? legacyVersion(ctx.config, baseline.providers) : null;
   ctx.db.exec('UPDATE cal_settings SET ai_consent_version = ? WHERE ai_consent_version IN (?, ?)', [

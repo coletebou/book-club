@@ -40,6 +40,9 @@ const PATHS = {
   pin: 'M12 21s-6-5.6-6-11a6 6 0 0112 0c0 5.4-6 11-6 11zM12 12a2 2 0 100-4 2 2 0 000 4z',
   share: 'M12 15V3m0 0L8 7m4-4l4 4M8 10H6v11h12V10h-2',
   sparkle: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3zM19 15l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7.7-2z',
+  // Talking with Cal (U2 F19, D364): a speech bubble with a sound wave in it. The microphone is for putting words into a box (dictation, a
+  // voice note); headphones are for listening to a book. Talking with Cal is neither, and one glyph says it wherever it is offered.
+  talk: 'M5 5h14a2 2 0 012 2v8a2 2 0 01-2 2h-7l-5 4v-4H5a2 2 0 01-2-2V7a2 2 0 012-2zM8.5 10v2M12 8.5v5M15.5 10v2',
   mic: 'M12 15a3 3 0 003-3V6a3 3 0 10-6 0v6a3 3 0 003 3zM19 11a7 7 0 01-14 0M12 18v3',
   send: 'M4 12l16-8-6 16-3-7-7-1z',
   reply: 'M9 14l-5-5 5-5M4 9h11a5 5 0 015 5v5',

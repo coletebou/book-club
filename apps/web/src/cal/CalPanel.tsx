@@ -9,12 +9,13 @@ import { useToast } from '../components/Toasts';
 import { browserOffline, getPageUser, getPageUserGeneration } from '../lib/api';
 import { appendDictation, stopCaptureOnCarPlay, stopCaptureWhenHidden } from '../lib/media-capture';
 import { keepBottomVisibleOnResize } from '../lib/scroll-viewport';
-import { useAudioState } from '../player/AudioProvider';
+import { useAudioMaybe, useAudioState } from '../player/AudioProvider';
 import { listeningCaptureAllowed } from '../player/native-bridge';
 import { type CalContentPart, type CalConversationSummary, type CalMessage, calApi } from '../lib/cal-api';
 import { draftStorageKey, readStoredDraft, writeStoredDraft } from '../lib/composer-drafts';
 import { streamCalMessage } from './text-reply';
-import { type CalVoiceMode, type ReplyVoice, useCalVoice } from './useCalVoice';
+import { ListeningLevel } from './ListeningLevel';
+import { type CalVoiceMode, type CalVoiceState, type ReplyVoice, useCalVoice } from './useCalVoice';
 import './cal.css';
 
 const restoredCalDrafts = new EventTarget();
@@ -35,12 +36,30 @@ function citationLink(part: Extract<CalContentPart, { type: 'citation' }>) {
   return `/books/${part.bookId}/read?at=${part.t}`;
 }
 
+/**
+ * Where the voice stopped in a spoken reply the character cap cut (D357, U2 F11), by reply id: told by `turnDone`, kept for as long as
+ * the page lives (the stored reply has no field for it), so the panel closed and opened again still shows it.
+ */
+const spokenMarks = new Map<string, number>();
+
 function MessageBubble({ message }: { message: CalMessage }) {
   const text = message.content.find((p): p is Extract<CalContentPart, { type: 'text' }> => p.type === 'text');
   const citations = message.content.filter((p): p is Extract<CalContentPart, { type: 'citation' }> => p.type === 'citation');
+  const end = spokenMarks.get(message.id);
+  const body = text?.text ?? '';
+  // A mark outside the text, or after its last word, has nothing to say: the whole reply was read.
+  const cutAt = end !== undefined && end > 0 && body.slice(end).trim() !== '' ? end : undefined;
   return (
     <div className={`cal-msg cal-msg-${message.role}`} data-testid={`cal-message-${message.role}`}>
-      <p>{text?.text}</p>
+      {cutAt === undefined ? (
+        <p>{text?.text}</p>
+      ) : (
+        <>
+          <p>{body.slice(0, cutAt)}</p>
+          <p className="cal-voice-cut" data-testid="cal-voice-cut">The voice stopped here. The rest is in the text below.</p>
+          <p>{body.slice(cutAt).trimStart()}</p>
+        </>
+      )}
       {citations.length > 0 && (
         <ol className="cal-citations">
           {citations.map((c, i) => (
@@ -145,6 +164,16 @@ export function narratorReplyRate(v: ReplyVoice, listenerSpeed: number): number 
   return v.kind === 'narrator' ? listenerSpeed * (v.rate ?? 1) : 1;
 }
 
+/** What the status line says of a voice turn, push-to-talk or hands-free, in the phase it is in (F1, F6). Empty when nothing is under way. */
+function voiceStatus(voice: Pick<CalVoiceState, 'connecting' | 'recording' | 'replying' | 'speaking' | 'waiting' | 'stillThinking' | 'handsFree'>): string {
+  if (voice.connecting) return 'Connecting…';
+  if (voice.recording) return voice.handsFree ? 'Listening…' : 'Recording…';
+  if (voice.replying) return 'Cal is speaking…';
+  if (voice.stillThinking) return 'Still thinking…';
+  if (voice.handsFree || voice.waiting || voice.speaking) return 'Waiting for Cal…';
+  return '';
+}
+
 export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeVoiceTurn, onClose }: CalPanelProps) {
   const toast = useToast();
   const [status, setStatus] = useState<{ enabled: boolean } | null>(null);
@@ -224,6 +253,7 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
   // D223: a reply in the narrator's voice plays at the speed the listener hears that audiobook at,
   // so stepping out of the narration keeps its pace; Cal's own voice plays as spoken.
   const audio = useAudioState();
+  const audioController = useAudioMaybe();
   const threadBookId = current ? current.bookId : bookId ?? null;
   const listenerSpeed = useRef(1);
   listenerSpeed.current = threadBookId && audio.book?.id === threadBookId ? audio.speed : 1;
@@ -231,7 +261,8 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
   const voice = useCalVoice(clubId, conversationId, undefined, {
     replyRate,
     ...(beforeVoiceTurn ? { beforeTurn: () => beforeVoiceTurn(threadBookId) } : {}),
-    onTurnDone: (id, replyId) => {
+    onTurnDone: (id, replyId, info) => {
+      if (replyId && info) spokenMarks.set(replyId, info.spokenEnd);
       const accountGeneration = getPageUserGeneration();
       const pending = calApi.conversation(id).then((detail) => {
         if (shownThread.current !== id || voiceHistory.current?.pending !== pending || getPageUserGeneration() !== accountGeneration) return;
@@ -240,10 +271,11 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
         setMessages(detail.messages);
       }, () => undefined);
       voiceHistory.current = { threadId: id, pending };
-      void pending.then(() => {
+      const cleared = pending.then(() => {
         if (voiceHistory.current?.pending === pending) voiceHistory.current = null;
       });
       void refreshThreads();
+      return cleared;
     },
   });
   /** A reply is on its way, typed or spoken, into the thread shown: it stays fixed (no switching, new chat or delete) until the reply is in. */
@@ -326,9 +358,18 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
     })();
   }, [status, threadSelection, bookId, refreshThreads, openThread]);
 
+  /** Cal is talking, or his voice is being prepared (F8): the one button then stops him, and starts nothing. */
+  const calTalking = voice.speaking || voice.replying;
+  // Cal's words while his voice reads them (F9): shown as each sentence starts, and kept until the reading is over and the saved answer is
+  // in the chat, so the answer replaces the words in one render (it is hidden in the list while they show), never twice and never neither.
+  const words = voice.words;
+  const reading = words && voiceThread === conversationId && (words.replyId === null || calTalking || !messages.some((m) => m.id === words.replyId)) ? words : null;
+  // Counted from the words that are shown, not the ones the hook holds: when the saved answer takes their place the count falls to zero, which
+  // scrolls once more (the answer can be the longer), where the hook's own count would not move at the swap.
+  const wordCount = reading?.sentences.length ?? 0;
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
-  }, [messages, streamed, view]);
+  }, [messages, streamed, view, wordCount]);
   useEffect(() => {
     const list = listRef.current;
     if (list) return keepBottomVisibleOnResize(list);
@@ -486,7 +527,8 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
   const talk = async (mode: CalVoiceMode = 'push-to-talk') => {
     if (voice.handsFree) return voice.cancel();
     if (voice.recording) return voice.stop();
-    if (voice.speaking) return voice.bargeIn();
+    if (voice.connecting) return voice.cancel();
+    if (calTalking) return voice.bargeIn();
     if (busy || loadingThread || voiceStart.current || !listeningCaptureAllowed() || document.hidden) return;
     const attempt = Symbol();
     voiceStart.current = attempt;
@@ -567,6 +609,11 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
   }
 
   const showingThreads = view === 'threads';
+  // A spoken turn about the audiobook that is loaded has ended, and the book is paused: Cal's hold leaves a solo player paused after
+  // an answer (D169), so the way back is here, not only in the player.
+  const resumable = !!audioController && !!audio.book && audio.book.id === threadBookId && !audio.playing && !voice.busy && voiceThread === conversationId && !!voice.transcript;
+  // One meaning for the button at a time (F8): stop the recording, cancel the connecting, stop Cal, or talk.
+  const micLabel = voice.recording ? 'Stop talking to Cal' : voice.connecting ? 'Cancel' : calTalking ? 'Stop Cal' : 'Talk to Cal';
 
   return (
     <Modal
@@ -617,7 +664,7 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
           </p>
           <div className="cal-messages" ref={listRef}>
             {loadingThread && <p className="cal-hint">{threadLoading === 'refresh' ? 'Refreshing saved chat…' : 'Opening this chat…'}</p>}
-            {!loadingThread && messages.length === 0 && !streamed && (
+            {!loadingThread && messages.length === 0 && !streamed && !(voice.busy && voiceThread === conversationId) && (
               <p className="cal-hint" data-testid="cal-hint">
                 Ask Cal anything — about the club's books (he'll search them and cite his sources) or anything else.{' '}
                 {wholeSeries
@@ -625,9 +672,20 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
                   : "He won't spoil anything past where you've read. To let him use the whole series, open his settings (the gear above)."}
               </p>
             )}
-            {messages.map((m) => (
-              <MessageBubble key={m.id} message={m} />
-            ))}
+            {messages.map((m) => (m.id === reading?.replyId ? null : <MessageBubble key={m.id} message={m} />))}
+            {/* A polite live region that is always there (a region added with its text is not read out): each sentence is added as Cal's voice
+                reaches it, and read once. The saved answer comes in below this, outside any live region, so it is not read again (U2 F9). */}
+            <div className="cal-words" aria-live="polite" data-testid="cal-words">
+              {reading && (
+                <div className="cal-msg cal-msg-assistant cal-msg-reading" data-testid="cal-message-reading">
+                  <p>
+                    {reading.sentences.map((sentence, i) => (
+                      <span key={i}>{i > 0 ? ' ' : ''}{sentence}</span>
+                    ))}
+                  </p>
+                </div>
+              )}
+            </div>
             {streamed && (
               <div className="cal-msg cal-msg-assistant cal-msg-streaming">
                 <p>{streamed}</p>
@@ -640,6 +698,14 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
               </p>
             )}
           </div>
+          {resumable && (
+            <div className="cal-voice-controls">
+              {/* D169: Cal's answer leaves the book paused; this is the way back to it (U2 F14). */}
+              <button type="button" className="btn btn-small btn-ghost" data-testid="cal-resume-book" onClick={() => void audioController?.play()}>
+                Resume audiobook
+              </button>
+            </div>
+          )}
           {canRefreshHistory && conversationId && (
             <div className="cal-voice-controls">
               {/* D344: a broken connection can lose the confirmation for a saved answer. */}
@@ -666,7 +732,11 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
           ) : null}
           <div className="cal-hint cal-voice-status" role="status" data-testid="cal-voice-status">
             {voiceThread === conversationId && voice.error ? <span className="cal-error">{voice.error}</span>
-              : voice.handsFree ? (voice.recording ? 'Listening…' : voice.replying ? 'Cal is speaking…' : 'Waiting for Cal…') : ''}
+              : <>
+                {voiceStatus(voice)}
+                {/* D374: the bars rise with the listener's voice while the microphone is being heard (hands-free). */}
+                {voice.recording && voice.handsFree && <ListeningLevel source={voice.listenLevel} />}
+              </>}
           </div>
           <form
             className="cal-input"
@@ -707,13 +777,14 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
               <button
                 type="button"
                 className={`icon-btn cal-mic${voice.recording ? ' is-recording' : ''}`}
-                aria-label={voice.recording ? 'Stop talking to Cal' : 'Talk to Cal'}
-                title={voice.recording ? 'Stop talking to Cal' : 'Talk to Cal'}
-                // Never off while recording or Cal is talking: this same button is how either is stopped.
-                disabled={(busy || loadingThread) && !voice.recording && !voice.speaking}
+                aria-label={micLabel}
+                title={micLabel}
+                aria-busy={voice.connecting || undefined}
+                // Never off while recording, connecting or Cal is talking: this same button is how each is stopped.
+                disabled={(busy || loadingThread) && !voice.recording && !voice.connecting && !calTalking}
                 onClick={() => void talk()}
               >
-                <Icon name={voice.recording ? 'stop' : 'headphones'} size={18} />
+                <Icon name={voice.recording || calTalking ? 'stop' : 'talk'} size={18} />
               </button>
             )}
             <button type="submit" className="icon-btn" aria-label="Send" data-testid="cal-send" disabled={busy || loadingThread || !draft.trim()}>
