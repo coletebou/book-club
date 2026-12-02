@@ -771,7 +771,8 @@
 }
 .club-bar-comment {
   position: absolute;
-  bottom: 15px;
+  /* Clear of your own marker and its ring (22 px on a 4 px line), which the lane met at 15 px. */
+  bottom: 18px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1245,7 +1246,7 @@
   padding: 0 calc(14px + var(--safe-right)) 0 calc(14px + var(--safe-left));
 }
 .reader-bar .club-bar {
-  padding: 32px 12px 13px;
+  padding: 35px 12px 13px;
 }
 .back-chip {
   position: absolute;
@@ -1267,8 +1268,45 @@
 .reader .reader-bar {
   position: static;
 }
-.reader:has(.look-chip, .follow-chip) .reader-title {
-  visibility: hidden;
+/* The header's middle (D368): the title, or in its place a look's buttons or the way back to the
+   narrator, laid out in the header's own row. Whatever is there shares the row with the header's
+   buttons, however many there are, and is shortened before it would reach one: where it was placed
+   over the header by a width worked out for three buttons, the fourth went under it. The header is
+   not what a look's way back is placed against (a phone puts that in the footer, below). */
+.reader > .reader-header {
+  position: static;
+}
+.reader-middle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.reader:has(.reader-middle) .reader-title {
+  display: none;
+}
+/* A phone's header holds six buttons beside the title: a little narrower each (the full 44 px
+   tall), the title has room for more than three letters of the book's name. */
+@media (max-width: 430px) {
+  .reader > .reader-header {
+    gap: 2px;
+  }
+  .reader > .reader-header > .icon-btn {
+    width: 40px;
+  }
+}
+/* The narrowest phones (a small one with its display zoomed) have room for a letter of the title
+   beside the buttons: it is left to a screen reader there, and the buttons keep their size. */
+@media (max-width: 350px) {
+  .reader > .reader-header .reader-title > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
 }
 /* A look's chip (D170) takes the header's middle; Ask Cal, the newest of its buttons, steps out
    for the moment rather than crowd "Back to reading"/"Read from here" on a narrow phone — it is
@@ -1298,17 +1336,20 @@
 }
 .reader .look-chip,
 .reader .follow-chip {
-  position: absolute;
-  top: calc(6px + var(--safe-top));
-  left: 50%;
-  z-index: 6;
-  transform: translateX(-50%);
-  max-width: calc(100% - 2 * (8px + 3 * var(--tap) + 16px));
+  min-width: 0;
+  max-width: 100%;
   white-space: nowrap;
 }
 .reader .look-chip {
   display: flex;
   gap: 6px;
+}
+/* What a chip says is shortened with an ellipsis, not cut mid-letter, where a narrow phone has no
+   room for all of it. */
+.chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .look-chip .btn {
   background: var(--surface-3);
@@ -1321,26 +1362,13 @@
   text-overflow: ellipsis;
 }
 @media (max-width: 699px) {
-  .reader .look-chip {
-    position: static;
-    transform: none;
-  }
-  /* The header's middle, between its back arrow and its three buttons (Ask Cal and Chat are both
-     hidden here above while a look's chip is up, so the cluster stays the size this was tuned for). */
+  /* The header's middle, in its row (D368): "Read from here" or the way back to the narrator.
+     Ask Cal and Chat are hidden above while it is up, for the room. */
   .reader .look-stay,
   .reader .follow-chip {
-    position: absolute;
-    top: calc(6px + var(--safe-top));
-    left: calc(8px + var(--tap) + 4px + var(--safe-left));
-    right: calc(8px + 3 * var(--tap) + 12px + var(--safe-right));
-    z-index: 6;
-    width: fit-content;
-    max-width: none;
-    margin-inline: auto;
-    transform: none;
     padding-inline: 10px;
   }
-  .reader .follow-chip svg {
+  .reader .follow-chip:not(.follow-note) svg {
     display: none;
   }
   /* The footer's middle, between the page arrows. */
@@ -1368,13 +1396,35 @@
   justify-self: center;
   margin: 0 auto;
 }
+/* A tap on the middle of the page puts every bar away, the footer and the audiobook's controls
+   with the header (D367), and another brings them back. They fade where they are: the page under
+   them keeps its size, so the book is not laid out again and no page number moves (D91). The
+   audiobook plays on. Reached by keyboard, a bar shows itself for as long as the focus is in it. */
+.reader-bar,
+.reader-footer {
+  transition:
+    opacity 0.22s ease,
+    transform 0.22s ease;
+}
 .chrome-hidden .reader-header,
-.chrome-hidden .reader-bar {
+.chrome-hidden .reader-bar,
+.chrome-hidden .reader-footer {
   opacity: 0;
 }
+.chrome-hidden .reader-footer {
+  transform: translateY(10px);
+}
 .chrome-hidden .reader-header *,
-.chrome-hidden .reader-bar * {
+.chrome-hidden .reader-bar *,
+.chrome-hidden .reader-footer * {
   pointer-events: none;
+}
+.chrome-hidden :is(.reader-header, .reader-bar, .reader-footer):has(:focus-visible) {
+  opacity: 1;
+  transform: none;
+}
+.chrome-hidden :is(.reader-header, .reader-bar, .reader-footer):has(:focus-visible) * {
+  pointer-events: auto;
 }
 .reader-area {
   position: relative;
@@ -1406,10 +1456,11 @@
   inset: 0;
   pointer-events: none;
 }
+/* A friend's note on a passage: a hairline under its words, quiet enough to read through (D373). */
 .epub-underline {
   position: absolute;
-  height: 2px;
-  opacity: 0.75;
+  height: 1.5px;
+  opacity: 0.6;
   border-radius: 2px;
 }
 /* A full 44 px touch target; the visible mark is the emoji on a small disc. */
@@ -1471,7 +1522,7 @@
   justify-content: space-between;
   gap: 6px;
   padding: 2px calc(8px + var(--safe-right)) calc(6px + var(--safe-bottom)) calc(8px + var(--safe-left));
-  font-size: 0.8rem;
+  font-size: 0.875rem;
 }
 .page-btn:last-child svg {
   transform: scaleX(-1);
@@ -1483,10 +1534,11 @@
   gap: 2px 8px;
   text-align: center;
   font-variant-numeric: tabular-nums;
-  opacity: 0.85;
+  /* The page's own text colour, a step back from the book's words but well past AA on every theme. */
+  opacity: 0.9;
 }
 .page-sep {
-  opacity: 0.5;
+  opacity: 0.55;
 }
 /* With the audiobook's controls in the footer, a phone keeps the page and the percentage on one
    line: the page within the chapter makes way (it would wrap, leaving a dot hanging). */
@@ -1538,6 +1590,40 @@
   background: var(--surface-3);
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow);
+}
+/* On a touch screen, in the footer's place (D372): the system's own menu holds the space beside the
+   selection, so this one is where that never comes, and the footer's controls make way for it. On
+   the screen's own coordinates, inside its safe area at any width. */
+.selection-menu.is-docked {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 16px - var(--safe-left) - var(--safe-right));
+  /* 44 px in all: the height of the shortest footer (page arrows alone, no home indicator), so it
+     is never over the last line of the page. */
+  padding: 3px 6px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+}
+.selection-menu.is-docked .reaction-btn {
+  flex: 0 1 40px;
+  min-width: 30px;
+  height: 36px;
+}
+.selection-menu.is-docked .btn {
+  flex: none;
+  min-height: 34px;
+}
+.reader-footer > * {
+  transition: opacity 0.15s ease;
+}
+.reader:has(.selection-menu.is-docked) .reader-footer > * {
+  opacity: 0;
+  pointer-events: none;
+}
+@media (max-width: 350px) {
+  .selection-menu.is-docked .btn {
+    padding-inline: 10px;
+  }
 }
 .reaction-btn {
   width: 40px;
@@ -1633,6 +1719,65 @@
 .segmented label:has(input:focus-visible) {
   outline: 2px solid var(--gold-strong);
   outline-offset: 3px;
+}
+/* The reading faces (D371): each shown in itself, its name beside it. */
+.font-choices {
+  display: grid;
+  /* One to a row on a phone, where two cut the names short; two where there is room. */
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 8px;
+}
+.font-choice {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 6px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-l);
+  background: var(--surface-2);
+  cursor: pointer;
+}
+.font-choice input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+.font-choice:has(input:checked) {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+.font-choice:has(input:focus-visible) {
+  outline: 2px solid var(--gold-strong);
+  outline-offset: 3px;
+}
+.font-sample {
+  flex: none;
+  width: 1.9em;
+  font-size: 1.5rem;
+  line-height: 1;
+  text-align: center;
+}
+.font-choice-text {
+  display: grid;
+  min-width: 0;
+  line-height: 1.25;
+}
+.font-choice-name {
+  font-weight: 600;
+  font-size: 0.92rem;
+}
+.font-choice-face {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .toc-list {
   list-style: none;
@@ -1959,12 +2104,23 @@
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
-  width: min(100%, 360px);
+  width: min(100%, 380px);
 }
 .speed-preset {
   padding: 0 6px;
+  min-height: 40px;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
+}
+/* Each speed is a thing to tap, and looks it: outlined like the one chosen is filled. */
+.speed-preset.btn-ghost {
+  border-color: var(--border);
+  color: var(--text);
+}
+.speed-preset.btn-ghost:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+  text-decoration: none;
 }
 .speed-preset:has(input:disabled) {
   cursor: default;
@@ -1976,10 +2132,13 @@
 }
 .speed-default {
   display: grid;
-  gap: 8px;
+  gap: 10px;
   justify-items: start;
-  padding-top: 12px;
+  padding-top: 14px;
   border-top: 1px solid var(--border);
+}
+.speed-default .faint {
+  color: var(--text-muted);
 }
 .track-list,
 .nearby {
@@ -2497,17 +2656,19 @@
   border-left: 3px solid transparent;
   border-radius: 4px;
   background: transparent;
-  color: var(--text-faint);
-  font-family: var(--font-read, Georgia, serif);
-  font-size: 0.95rem;
-  line-height: 1.45;
+  /* What is not being read yet is still the book's words: muted, not faint. */
+  color: var(--text-muted);
+  /* The face the reader chose for the book (D371, reader/settings.ts), else the app's serif. */
+  font-family: var(--font-read, var(--font-text));
+  font-size: 1rem;
+  line-height: 1.5;
 }
 .readalong-line:not(:disabled) {
   cursor: pointer;
 }
 .readalong-line.is-current {
   color: var(--text);
-  font-size: 1.08rem;
+  font-size: 1.1rem;
   border-left-color: var(--gold);
   background: var(--gold-wash);
 }
@@ -2515,22 +2676,38 @@
   outline: 2px solid var(--gold);
 }
 /* EPUB reader: the sentence the narrator is reading */
+/* A soft band behind the words, a little wider than them and short of the lines above and below
+   (D373): the sentence being read is the one that has to stay easy to read. */
 .readalong-mark {
   position: absolute;
+  box-sizing: content-box;
+  margin-left: -3px;
+  padding: 0 3px;
   pointer-events: none;
-  border-radius: 3px;
+  border-radius: 4px;
+  opacity: 0.72;
+  transform: scaleY(0.9);
 }
 /* Reading along: back to the narrator's page */
 .follow-chip {
-  position: absolute;
-  left: 50%;
-  top: 10px;
-  z-index: 6;
-  transform: translateX(-50%);
   white-space: nowrap;
   background: var(--surface-3);
   border: 1px solid var(--gold-dim);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+/* Said, not asked: the narrator has not reached the text yet (D184). */
+.follow-chip.follow-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: var(--radius-l);
+  color: var(--text);
+}
+/* After a moment the way back to the narrator is one of the header's buttons (D368), in the
+   audiobook's colour so it is not taken for one that is always there. */
+.reader .follow-compact {
+  color: var(--reader-accent, var(--gold));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--reader-accent, var(--gold)) 55%, transparent);
 }
 /* With a read-along, the words follow the controls: a smaller cover leaves room for them */
 .has-readalong .listen-cover {

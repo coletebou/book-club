@@ -217,6 +217,49 @@ test.describe('reading along: the audiobook lined up with the text, sentence by 
     await expect.poll(narratedOnPage, { timeout: 15_000 }).toBe(true);
     await ctx.close();
   });
+
+  test('on a phone the way back to the narrator covers none of the header’s buttons, then waits beside the audiobook’s controls (D368)', async ({ browser }) => {
+    const { club, book: uploaded } = await clubWithAlice([], { audio: 'librivox' });
+    const audio = uploaded.editions.find((e) => e.kind === 'audio')!;
+    await readAlong(club.owner, uploaded, audio.id);
+    const ctx = await browserAs(browser, club.owner, { audioOnlyView: true, viewport: { width: 390, height: 844 }, hasTouch: true });
+    const page = await ctx.newPage();
+    await page.goto(`/books/${uploaded.id}/listen?edition=${audio.id}`);
+    await page.getByTestId('scrubber').fill('40');
+    await expect.poll(() => audioTime(page), { timeout: 20_000 }).toBeGreaterThan(39);
+    await page.getByTestId('play-pause').click();
+    await page.getByTestId('readalong-open').click();
+    await expect(page.getByTestId('page-number')).toHaveAttribute('data-ready', 'true', { timeout: 30_000 });
+    await expect(page.getByTestId('readalong-mark').first()).toBeVisible();
+
+    // Two pages on by yourself: the pages no longer follow, and the way back is said in the header.
+    await page.getByTestId('next-page').click();
+    await page.getByTestId('next-page').click();
+    const chip = page.getByTestId('follow-audio');
+    await expect(chip).toHaveText('Follow the narrator');
+    const said = (await chip.boundingBox())!;
+    const header = (await page.locator('.reader-header').boundingBox())!;
+    expect(said.y).toBeGreaterThanOrEqual(header.y);
+    expect(said.y + said.height).toBeLessThanOrEqual(header.y + header.height + 1);
+    // It was laid over the header by a width worked out for three buttons, and lay on the fourth.
+    for (const id of ['open-toc', 'open-settings', 'add-note']) {
+      const button = (await page.getByTestId(id).boundingBox())!;
+      expect(said.x + said.width, `clear of ${id}`).toBeLessThanOrEqual(button.x);
+    }
+    expect(said.x).toBeGreaterThanOrEqual((await page.getByRole('link', { name: /^Back to / }).boundingBox())!.x + 40);
+    await expect(page.locator('.reader-title')).toBeHidden();
+
+    // After a moment the title is back, and the way back waits beside the audiobook's controls.
+    await expect(chip).toHaveText('', { timeout: 10_000 });
+    await expect(chip).toHaveAccessibleName('Follow the narrator');
+    await expect(page.locator('.reader-title')).toBeVisible();
+    const foot = (await page.locator('.reader-footer').boundingBox())!;
+    expect((await chip.boundingBox())!.y).toBeGreaterThanOrEqual(foot.y);
+    await chip.click();
+    await expect(chip).toHaveCount(0);
+    await expect(page.getByTestId('readalong-mark').first()).toBeVisible({ timeout: 15_000 });
+    await ctx.close();
+  });
 });
 
 test.describe('reading along before the text and after a look (D184)', () => {

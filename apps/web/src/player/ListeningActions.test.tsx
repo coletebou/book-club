@@ -48,3 +48,23 @@ it.each([true, false])('keeps the dock launch typed after CarPlay interrupts a s
   });
   await waitFor(() => expect(dependencies.openCal).toHaveBeenCalledWith('club_1', 'book_1', { voice: false }));
 });
+
+// D369: a microphone on these screens records your own voice note. Cal's sign is the sparkle, also
+// when he will listen for the question, and in the reader's dock he is named.
+it.each([false, true])('offers Cal by his own sign and never a microphone (in the dock: %s)', (compact) => {
+  const book = { id: 'book_1', clubId: 'club_1' } as BookDetail;
+  vi.stubGlobal('MediaRecorder', class {});
+  vi.stubGlobal('AudioContext', class {});
+  Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: vi.fn() }, configurable: true });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <AskListeningCal book={book} compact={compact} />
+    </QueryClientProvider>,
+  );
+  const button = screen.getByRole('button', { name: compact ? 'Ask Cal by voice about the audiobook' : 'Ask Cal by voice' });
+  // The paths as components/Icon.tsx draws them: the sparkle's, not the microphone's.
+  expect(button.querySelector('path')?.getAttribute('d')).toMatch(/^M12 3l1\.8 5\.2L19 10/);
+  expect(button.innerHTML).not.toContain('M12 15a3 3 0 003-3V6');
+  expect(button.textContent).toBe(compact ? 'Cal' : 'Ask Cal by voice');
+});
+

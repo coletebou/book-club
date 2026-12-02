@@ -97,6 +97,36 @@ export interface NoteTarget<T> {
 }
 
 /**
+ * Hold every group of notes on the track (D370). A group is drawn centred on its place, and a pill
+ * of reactions and counts is several targets wide: at the book's first or last lines half of it
+ * hung past the track's end, off the bar and off a phone's screen. Its centre moves in until it
+ * reaches no further past the end than a lone target does there (half a target, as a marker at the
+ * very start always has). A neighbour it then covers joins it, at the mean of their notes, held in
+ * the same way. A group wider than the track itself sits in its middle.
+ */
+export function keepOnTrack<T>(groups: readonly NoteTarget<T>[], tOf: (item: T) => number, width: number, sizeOf: (items: readonly T[]) => number): NoteTarget<T>[] {
+  if (width <= 0) return [...groups];
+  const hold = (t: number, items: readonly T[]): NoteTarget<T> => {
+    const least = (sizeOf(items) / 2 - BAR_TARGET_PX / 2) / width;
+    return { t: least >= 0.5 ? 0.5 : Math.min(1 - least, Math.max(least, t)), items };
+  };
+  const held = groups.map((g) => hold(g.t, g.items));
+  let i = 0;
+  while (i + 1 < held.length) {
+    const a = held[i]!;
+    const b = held[i + 1]!;
+    if ((b.t - a.t) * width >= (sizeOf(a.items) + sizeOf(b.items)) / 2 - 1e-9) {
+      i++;
+      continue;
+    }
+    const merged = [...a.items, ...b.items];
+    held.splice(i, 2, hold(merged.reduce((sum, item) => sum + tOf(item), 0) / merged.length, merged));
+    if (i > 0) i--;
+  }
+  return held;
+}
+
+/**
  * The notes' targets on a track `width` px wide, none over another (groupOnTrack) nor over the next
  * stop's flag at `flagT` (FR157): notes whose targets would cover it gather beside it, those before
  * the stop before it and those at it or after after it (the flag stays at its place), each taking in
@@ -105,7 +135,7 @@ export interface NoteTarget<T> {
  * yet, or no stop, as groupOnTrack has them.
  */
 export function layoutNotes<T>(items: readonly T[], tOf: (item: T) => number, width: number, flagT: number | null, sizeOf: (items: readonly T[]) => number): NoteTarget<T>[] {
-  const groups = groupOnTrack(items, tOf, width, BAR_TARGET_PX, sizeOf);
+  const groups = keepOnTrack(groupOnTrack(items, tOf, width, BAR_TARGET_PX, sizeOf), tOf, width, sizeOf);
   if (flagT === null || width <= 0) return groups;
   const lo = flagT * width - FLAG_PX.before - FLAG_GAP_PX;
   const hi = flagT * width + FLAG_PX.after + FLAG_GAP_PX;
