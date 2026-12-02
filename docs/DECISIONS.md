@@ -9443,8 +9443,10 @@ before the microphone is granted, a hidden tab ending a playing reply, or a defa
 1. **The words (F9).** A reply spoken clip by clip (D354) was text-less until `turnDone`: a member with the sound off, or who cannot hear
    well, saw nothing while Cal read. The server now puts the clip's text on its `clipStart`: `{type:"clipStart",seq,text}`, where `text` is
    exactly the string handed to the speech provider for that clip, the hand-off line (D357) included. It is the same text as the audio, from the
-   same place in `StreamedSpeech`, so nothing reaches a screen that a listener would not hear: the spoiler gate stays where it was, on the
-   server, ahead of the text being spoken at all, and the client filters nothing. The client holds each clip's text and adds it to
+   same place in `StreamedSpeech`, so the page is sent no word that is not also in the audio, and none that the same client was not already
+   sent as `textDelta`: the spoiler gate stays where it was, on the server, ahead of the text being spoken at all, and the client filters
+   nothing. (The text goes out with `clipStart`, before the clip is synthesised, so a clip whose synthesis then fails has had its text sent;
+   the page protects the screen by showing a clip's words only when the clip is whole and reaches play.) The client holds each clip's text and adds it to
    the words shown when that clip's turn to play comes (`pumpClips`), so the page reads along with the voice rather than ahead of it. A
    server that sends no `text`, or a client that did not ask for clips, behaves as before (an older page ignores the extra field).
 2. **Swapping the words for the answer.** The words are one bubble at the end of the chat, in a polite live region that is always
@@ -9462,14 +9464,24 @@ before the microphone is granted, a hidden tab ending a playing reply, or a defa
    that comes while a clip plays or whole clips wait now lets them play out, as a closing socket always did, and shows the message
    after the last. The saved-answer refresh of D363 item 3 still runs at once and the line waits for both. Nothing playing: the
    message shows at once. A listener who stops Cal gets the message at once too, as the reply is gone.
+   The wait is bounded: a player the system pauses (a call, a route change, another app taking the audio session) fires neither `ended` nor
+   `error`, and without a bound the message would never show and the saved answer, which is held back while Cal talks, would never come in.
+   So each clip the error waits for has a bound of its own, what is left of it at the speed it plays plus 5 seconds (30 seconds when the
+   player does not know its length), and a pause that is not the listener's (`pause` with `ended` not set; the listener's own stop removes the
+   handler first) ends the reading as a clip that cannot play does, with or without an error waiting. A listener who stops Cal or talks over
+   him while an error waits still sees it: the turn failed, and stopping only ends the sound, so the stop shows the message and nothing
+   else would. Not covered: a stall where the system sends no `pause` and no error to a reply with no error waiting, which the desktop's
+   stuck-turn timer ends and an iPhone's does not.
 4. **One glyph (F19).** Talk to Cal was headphones in the panel and the microphone on the launcher. The microphone cannot be Talk to Cal
    in the panel: it is the dictation button's glyph, beside it, and means words into a box (as for voice notes). Headphones mean listening
    to a book (the player, "Follow the narrator", "Listen together"), which is the wrong thing to suggest on the player's own Ask Cal
-   button. So Talk to Cal gets its own `talk` glyph in `Icon`, a speech bubble with a sound wave in it. The panel uses it. The launcher
-   and the player's "Ask Cal by voice" button still draw `mic`: they change to `talk` where those buttons are next touched
-   (`CalLauncher.tsx`, `player/ListeningActions.tsx`).
+   button. So Talk to Cal gets its own `talk` glyph in `Icon`, a speech bubble with a sound wave in it. The panel, the launcher
+   (`CalLauncher.tsx`, where it opens Cal by voice) and the player's "Ask Cal by voice" button (`player/ListeningActions.tsx`) all draw it.
 
 **Consequences.** Tests: server `cal-voice-stream.test.ts` (the text on each clip equals what was synthesised, the hand-off line and nothing
 written after the cut); web `useCalVoice.words.test.ts` (words as clips play, the id before and after the first words, barge-in and the next
-answer, an error after the clip), `CalPanel.test.tsx` (the live region, the swap, never two copies, the glyphs). The cost is bytes: one
+answer, an error after the clip, the bound on a clip that never ends, a pause that is not the listener's, an error shown when Cal is
+stopped, a clip with failed synthesis, no audio or a refused `play()`), `CalPanel.test.tsx` (the live region, the swap and the scroll at
+the swap, never two copies, another thread, the glyphs), `CalLauncher.test.tsx` and `ListeningActions.test.tsx` (the glyph), `cal-css.test.ts`
+(the words' bubble is laid out as the saved answer's). The cost is bytes: one
 sentence per clip on a socket that already carries its audio.
