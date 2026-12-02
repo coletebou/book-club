@@ -9466,11 +9466,15 @@ before the microphone is granted, a hidden tab ending a playing reply, or a defa
    message shows at once. A listener who stops Cal gets the message at once too, as the reply is gone.
    The wait is bounded: a player the system pauses (a call, a route change, another app taking the audio session) fires neither `ended` nor
    `error`, and without a bound the message would never show and the saved answer, which is held back while Cal talks, would never come in.
-   So each clip the error waits for has a bound of its own, what is left of it at the speed it plays plus 5 seconds (30 seconds when the
-   player does not know its length), and a pause that is not the listener's (`pause` with `ended` not set; the listener's own stop removes the
-   handler first) ends the reading as a clip that cannot play does, with or without an error waiting. A listener who stops Cal or talks over
+   So each clip the error waits for has a bound of its own, what is left of it at the speed it plays plus 5 seconds (30 seconds while the
+   player does not know its length: a new source has none until its metadata is in, so the bound is first the 30 seconds and is set again,
+   from the length, when `loadedmetadata` arrives), and a pause that is not the listener's (`pause` with `ended` not set; the listener's own
+   stop removes the handlers first) is waited out for 4 seconds, since a call-waiting tone, Siri or a lost audio focus ends and the clip plays
+   on: a `play` or `playing` on the same player within that time cancels it, and the reading goes on. When none comes the reading is over as
+   it is for a clip that cannot play, with or without an error waiting, the clips still to come are dropped, and the player is paused and
+   let go of, so that a late resume cannot play the rest of the clip under whatever follows. A listener who stops Cal or talks over
    him while an error waits still sees it: the turn failed, and stopping only ends the sound, so the stop shows the message and nothing
-   else would. Not covered: a stall where the system sends no `pause` and no error to a reply with no error waiting, which the desktop's
+   else would. The message is shown and the session goes on, so a listener who spoke over Cal is still recorded and heard. Not covered: a stall where the system sends no `pause` and no error to a reply with no error waiting, which the desktop's
    stuck-turn timer ends and an iPhone's does not.
 4. **One glyph (F19).** Talk to Cal was headphones in the panel and the microphone on the launcher. The microphone cannot be Talk to Cal
    in the panel: it is the dictation button's glyph, beside it, and means words into a box (as for voice notes). Headphones mean listening

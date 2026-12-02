@@ -232,6 +232,44 @@ describe('speaking over Cal in hands-free mode (D361)', () => {
     expect(contexts.every((context) => context.close.mock.calls.length >= 1)).toBe(true);
   });
 
+  describe('when an error is waiting for the clip that Cal is saying (F5)', () => {
+    const failure = 'Cal had trouble with that. Try again.';
+    /** A clip whole and playing, the reply over from the server's side, and then an error: it waits for the clip to end. */
+    const errorWaiting = async () => {
+      const turn = await replyPlaying('waiting');
+      act(() => {
+        say(turn.ws, { type: 'speakingStart' });
+        say(turn.ws, { type: 'clipStart', seq: 0, text: 'He is late.' });
+        turn.ws.onmessage?.({ data: new Uint8Array([1, 2]).buffer });
+        say(turn.ws, { type: 'clipEnd', seq: 0 });
+        say(turn.ws, { type: 'speakingEnd' });
+        say(turn.ws, { type: 'error', message: failure });
+      });
+      expect(turn.result.current.replying).toBe(true);
+      expect(turn.result.current.error).toBeNull();
+      return turn;
+    };
+
+    it('shows the error and goes on with the question the listener is asking over Cal, which is recorded and sent', async () => {
+      const { result, ws, mic, recorders, stopTrack } = await errorWaiting();
+      await coughOverCal(mic, ws);
+      // The error shows, and the session did not end with it: the microphone is still open and a recording is running on it.
+      expect(result.current.error).toBe(failure);
+      expect(result.current.handsFree).toBe(true);
+      expect(recorders).toHaveLength(2);
+      expect(recorders[1]!.state).toBe('recording');
+      expect(result.current.recording).toBe(true);
+      expect(stopTrack).not.toHaveBeenCalled();
+      expect(ws.close).not.toHaveBeenCalled();
+      // The new question is heard to its end and sent.
+      mic.level = 0.1;
+      act(() => { vi.advanceTimersByTime(600); });
+      mic.level = 0.003;
+      await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+      expect(sent(ws)).toEqual(['start', 'audio', 'end', 'bargeIn', 'start', 'audio', 'end']);
+    });
+  });
+
   describe('when listening over Cal cannot start', () => {
     it('lets the microphone go, as before, when the detector throws', async () => {
       const { result, ws, recorders, getUserMedia, stopTrack, player } = await replyPlaying('playing', { contextThatThrows: 2 });

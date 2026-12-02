@@ -42,6 +42,8 @@ const SAVED_REFRESH_WAIT_MS = 3_000;
 const CLIP_STALL_MARGIN_MS = 5_000;
 /** The same, for a clip whose length the player does not know. Far longer than one sentence takes to say. */
 const CLIP_STALL_UNKNOWN_MS = 30_000;
+/** How long a pause that is not the listener's is waited out before the reading is over (A3): a call-waiting tone, Siri or a lost audio focus ends and plays on. */
+const CLIP_PAUSE_GRACE_MS = 4_000;
 const LEFT_THE_APP = 'Cal stopped listening because you left the app.';
 const CONNECTION_DROPPED = 'Cal’s connection dropped. Try again.';
 const CHAT_GONE = 'This chat is gone. Start a new chat.';
@@ -117,9 +119,21 @@ interface ClipReply {
   bounded: boolean;
   /** The bound on the clip being said, while an error waits for it. */
   stall: ReturnType<typeof setTimeout> | undefined;
+  /** The wait after a pause that is not the listener's: a `play` before it ends cancels it, and the reading goes on. */
+  pauseGrace: ReturnType<typeof setTimeout> | undefined;
 }
 
-const freshClips = (): ClipReply => ({ active: false, texts: new Map(), open: null, ready: new Map(), next: 0, playing: false, ended: false, finished: false, onFinished: null, bounded: false, stall: undefined });
+/** Let go of every handler the reply's player was given, so that nothing it does later reaches a reply that is over. */
+const detachPlayer = (el: HTMLAudioElement) => {
+  el.onended = null;
+  el.onerror = null;
+  el.onpause = null;
+  el.onplay = null;
+  el.onplaying = null;
+  el.onloadedmetadata = null;
+};
+
+const freshClips = (): ClipReply => ({ active: false, texts: new Map(), open: null, ready: new Map(), next: 0, playing: false, ended: false, finished: false, onFinished: null, bounded: false, stall: undefined, pauseGrace: undefined });
 
 /**
  * The words of Cal's reply as it is read aloud, sentence by sentence (U2 F9, D364): each clip's text is added as the clip starts to play,
@@ -219,8 +233,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   const streamRef = useRef<MediaStream | null>(null);
   const audioQueue = useRef<Uint8Array[]>([]);
   const clipsRef = useRef<ClipReply>(freshClips());
-  /** An error that is waiting for the clips to finish (F5), to be said at once if the listener stops Cal first: the turn failed all the same. */
-  const pendingFailure = useRef<(() => void) | null>(null);
+  /** The message of an error that is waiting for the clips to finish (F5), to be shown at once if the listener stops Cal first: the turn failed all the same. */
+  const pendingFailure = useRef<string | null>(null);
   const playerRef = useRef<HTMLAudioElement | null>(null);
   const replyUrlRef = useRef<string | null>(null);
   const disposed = useRef(false);
@@ -322,15 +336,14 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     stopFadingCue();
     const player = playerRef.current;
     if (player) {
-      player.onended = null;
-      player.onerror = null;
-      // Our own pause is never the system's: the handler goes first, so that stopping Cal is not heard as a stall.
-      player.onpause = null;
+      // Our own pause is never the system's: the handlers go first, so that stopping Cal is not heard as a stall.
+      detachPlayer(player);
       player.pause();
       player.removeAttribute?.('src');
       playerRef.current = null;
     }
     clearTimeout(clipsRef.current.stall);
+    clearTimeout(clipsRef.current.pauseGrace);
     if (replyUrlRef.current) URL.revokeObjectURL(replyUrlRef.current);
     replyUrlRef.current = null;
     audioQueue.current = [];
@@ -518,6 +531,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     reply.finished = true;
     clearTimeout(reply.stall);
     reply.stall = undefined;
+    clearTimeout(reply.pauseGrace);
+    reply.pauseGrace = undefined;
     reply.ready.clear();
     if (replyUrlRef.current) URL.revokeObjectURL(replyUrlRef.current);
     replyUrlRef.current = null;
@@ -581,15 +596,37 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     };
     el.onended = () => {
       if (clipsRef.current !== reply) return;
+      clearTimeout(reply.pauseGrace);
+      reply.pauseGrace = undefined;
       reply.playing = false;
       pump(reply);
     };
     el.onerror = failed;
     // Paused by something other than the listener (a call, a route change, another app taking the audio session), with no `ended` or `error`
-    // to follow: the reading is over, as it is for a clip that cannot play. A clip that ends pauses first, with `ended` set, and is not this.
+    // to follow: it may play on (a call-waiting tone, Siri, a lost audio focus that comes back), so it is waited for. When it does not, the
+    // reading is over, as it is for a clip that cannot play, and what is left of the clip cannot play on under whatever comes next. A clip
+    // that ends pauses first, with `ended` set, and is not this.
     el.onpause = () => {
       if (clipsRef.current !== reply || !reply.playing || el.ended) return;
-      failed();
+      clearTimeout(reply.pauseGrace);
+      reply.pauseGrace = setTimeout(() => {
+        reply.pauseGrace = undefined;
+        if (clipsRef.current !== reply || !reply.playing || reply.finished) return;
+        failed();
+        detachPlayer(el);
+        el.pause();
+        el.removeAttribute?.('src');
+      }, CLIP_PAUSE_GRACE_MS);
+    };
+    const resumed = () => {
+      clearTimeout(reply.pauseGrace);
+      reply.pauseGrace = undefined;
+    };
+    el.onplay = resumed;
+    el.onplaying = resumed;
+    // A new source has no length until its metadata is in: the bound on an error that is waiting is then worked out from the length (A4).
+    el.onloadedmetadata = () => {
+      if (clipsRef.current === reply && reply.bounded && reply.playing && !reply.finished) armStall(reply);
     };
     setReplying(true);
     void el.play().catch(failed);
@@ -608,7 +645,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
 
   /** Stop the reply (or the wait for it) and tell the server to drop the generation. Said aloud over Cal (D361), or by the on-screen control. */
   const bargeIn = useCallback(() => {
-    // An error that was waiting for the reply to finish still shows (F5): the turn failed, and nothing else will say so.
+    // An error that was waiting for the reply to finish still shows (F5): the turn failed, and nothing else will say so. It is shown and
+    // nothing more: the session goes on (a listener who spoke over Cal is already being recorded), where `fail` would end it.
     const unsaid = pendingFailure.current;
     pendingFailure.current = null;
     interrupting.current = true;
@@ -622,7 +660,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     setBusy(modeRef.current === 'hands-free');
     const ws = wsRef.current;
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'bargeIn' }));
-    unsaid?.();
+    if (unsaid !== null) setError(unsaid);
   }, [setSpeakingBoth, disposeReply, stopListeningOver, endThinking]);
 
   const start = useCallback(async (inConversation?: string, mode: CalVoiceMode = 'push-to-talk') => {
@@ -673,6 +711,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
      * With no reply playing, it is said at once.
      */
     const failAfterReply = (message: string) => {
+      // A closure from a turn that is over (the refresh race below) must not take a later turn's reply for its own.
+      if (!alive()) return;
       const reply = clipsRef.current;
       if (!reply.active || reply.finished || !(reply.playing || reply.ready.size > 0)) {
         fail(message);
@@ -684,7 +724,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
         pendingFailure.current = null;
         fail(message);
       };
-      pendingFailure.current = say;
+      pendingFailure.current = message;
       reply.onFinished = say;
       boundClips(reply);
     };
