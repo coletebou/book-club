@@ -774,8 +774,8 @@ describe('Cal panel threads (D183)', () => {
       api.conversation.mockResolvedValue({ ...details.c_rabbit!, messages: [...details.c_rabbit!.messages, saved] });
       await act(async () => { voice.onTurnDone?.('c_rabbit', 'm11'); });
       rerender(view, { replying: true, busy: true, words: { sentences: ['He is late.'], replyId: 'm11' } });
-      const scrolled = Element.prototype.scrollTo as unknown as ReturnType<typeof vi.fn>;
-      scrolled.mockClear();
+      const scrolled = vi.fn();
+      Element.prototype.scrollTo = scrolled;
       rerender(view, { replying: false, busy: false });
       expect(copiesOf('He is late. Very, very late.')).toBe(1);
       expect(scrolled).toHaveBeenCalled();
