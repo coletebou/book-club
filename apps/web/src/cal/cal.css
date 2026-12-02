@@ -68,6 +68,12 @@
   opacity: 0.85;
 }
 
+/* The live region Cal's words are read out from while he speaks (F9). Empty, it takes no room; with words in it it is the one block that
+   holds their bubble, which is laid out as the saved answer's bubble is. */
+.cal-words:empty {
+  position: absolute;
+}
+
 .cal-citations {
   margin: 8px 0 0;
   padding-left: 18px;

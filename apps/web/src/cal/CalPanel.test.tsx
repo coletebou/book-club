@@ -45,7 +45,7 @@ vi.mock('../player/AudioProvider', async (importOriginal) => ({
 
 /** A stand-in for push-to-talk (jsdom has no microphone): a turn's state is set by each test. */
 const voice = vi.hoisted(() => ({
-  state: { supported: true, handsFree: false, handsFreeSupported: false, recording: false, speaking: false, replying: false, connecting: false, waiting: false, stillThinking: false, transcript: null as string | null, error: null as string | null, busy: false },
+  state: { supported: true, handsFree: false, handsFreeSupported: false, recording: false, speaking: false, replying: false, connecting: false, waiting: false, stillThinking: false, transcript: null as string | null, words: null as { sentences: string[]; replyId: string | null } | null, error: null as string | null, busy: false },
   start: vi.fn((_inConversation?: string) => Promise.resolve()),
   stop: vi.fn(),
   cancel: vi.fn(),
@@ -109,7 +109,7 @@ beforeEach(() => {
     handlers.onDone?.(message(`reply-${text}`, 'assistant', `Answer to ${text}`));
   });
   vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => setTimeout(() => cb(0), 0));
-  voice.state = { supported: true, handsFree: false, handsFreeSupported: false, recording: false, speaking: false, replying: false, connecting: false, waiting: false, stillThinking: false, transcript: null, error: null, busy: false };
+  voice.state = { supported: true, handsFree: false, handsFreeSupported: false, recording: false, speaking: false, replying: false, connecting: false, waiting: false, stillThinking: false, transcript: null, words: null, error: null, busy: false };
   player.state = { book: null, playing: false, speed: 1 };
   // jsdom lays nothing out, so it has no scrollTo for the panel's keep-the-latest-in-view effect.
   Element.prototype.scrollTo = vi.fn();
@@ -664,6 +664,87 @@ describe('Cal panel threads (D183)', () => {
     voice.state = { ...voice.state, busy: true, recording: true };
     view.rerender(<MemoryRouter><CalPanel clubId="club_1" bookId={null} onClose={() => undefined} /></MemoryRouter>);
     expect(screen.queryByTestId('cal-hint')).toBeNull();
+  });
+
+  describe('Cal’s words while his voice reads them (F9)', () => {
+    const rerender = (view: ReturnType<typeof renderPanel>, state: Partial<typeof voice.state>) => {
+      voice.state = { ...voice.state, ...state };
+      view.rerender(<MemoryRouter><CalPanel clubId="club_1" bookId={null} onClose={() => undefined} /></MemoryRouter>);
+    };
+    /** A spoken turn in the open thread: the panel is told which thread the voice turn is in by the talk button. */
+    async function spokenTurn() {
+      const view = renderPanel();
+      await settle();
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Talk to Cal' })); });
+      await settle();
+      return view;
+    }
+    const reading = () => screen.queryByTestId('cal-message-reading');
+    /** How many saved-answer bubbles hold exactly this text (the words being read have a bubble of their own). */
+    const copiesOf = (text: string) => screen.queryAllByTestId('cal-message-assistant').filter((bubble) => bubble.textContent === text).length;
+
+    it('shows the sentences read so far, one by one, in a polite live region that is already in the page', async () => {
+      const view = await spokenTurn();
+      const live = screen.getByTestId('cal-words');
+      expect(live.getAttribute('aria-live')).toBe('polite');
+      expect(reading()).toBeNull();
+      rerender(view, { busy: true, replying: true, words: { sentences: ['He is late.'], replyId: null } });
+      // The same region that was there before the first words: a region added together with its text is not read out.
+      expect(screen.getByTestId('cal-words')).toBe(live);
+      expect(live.contains(reading())).toBe(true);
+      expect(reading()!.textContent).toBe('He is late.');
+      const first = within(reading()!).getAllByText('He is late.')[0];
+      rerender(view, { words: { sentences: ['He is late.', 'He is very late.'], replyId: null } });
+      expect(reading()!.textContent).toBe('He is late. He is very late.');
+      // The sentence read already is the very same element, so a screen reader is not given it again: only the new sentence is added.
+      expect(within(reading()!).getAllByText('He is late.')[0]).toBe(first);
+    });
+
+    it('holds the saved answer back while its words are being read, then swaps the two in one step: one copy, never two, never none', async () => {
+      const view = await spokenTurn();
+      const whole = 'He is late. He is very late. Nobody knows why.';
+      const saved = message('m9', 'assistant', whole);
+      api.conversation.mockResolvedValue({ ...details.c_rabbit!, messages: [...details.c_rabbit!.messages, saved] });
+      await act(async () => { voice.onTurnDone?.('c_rabbit', 'm9'); });
+      // The server is done and the chat has the answer, but Cal is only part way through it.
+      rerender(view, { busy: false, replying: true, words: { sentences: ['He is late.', 'He is very late.'], replyId: 'm9' } });
+      expect(reading()!.textContent).toBe('He is late. He is very late.');
+      expect(copiesOf(whole)).toBe(0);
+      // The last sentence begins: still the words.
+      rerender(view, { words: { sentences: ['He is late.', 'He is very late.', 'Nobody knows why.'], replyId: 'm9' } });
+      expect(reading()!.textContent).toBe(whole);
+      expect(copiesOf(whole)).toBe(0);
+      // The reading is over: the answer takes the words' place.
+      rerender(view, { replying: false });
+      expect(reading()).toBeNull();
+      expect(copiesOf(whole)).toBe(1);
+      // And the answer is not in a live region, so it is not read out a second time.
+      const answer = screen.getAllByTestId('cal-message-assistant').at(-1)!;
+      expect(answer.textContent).toBe(whole);
+      expect(answer.closest('[aria-live]')).toBeNull();
+    });
+
+    it('keeps the words after the reading until the saved answer is in the chat, so there is never a gap', async () => {
+      const view = await spokenTurn();
+      rerender(view, { replying: true, words: { sentences: ['He is late.'], replyId: 'm_late' } });
+      rerender(view, { replying: false });
+      expect(reading()!.textContent).toBe('He is late.');
+      // The answer is fetched: now it replaces them.
+      const saved = message('m_late', 'assistant', 'He is late. Very.');
+      api.conversation.mockResolvedValue({ ...details.c_rabbit!, messages: [...details.c_rabbit!.messages, saved] });
+      await act(async () => { voice.onTurnDone?.('c_rabbit', 'm_late'); });
+      expect(reading()).toBeNull();
+      expect(copiesOf('He is late. Very.')).toBe(1);
+    });
+
+    it('shows no words for an answer whose turn was in another thread, and none after the words are let go', async () => {
+      const view = renderPanel();
+      await settle();
+      rerender(view, { replying: true, words: { sentences: ['Words of a turn spoken elsewhere.'], replyId: null } });
+      expect(reading()).toBeNull();
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Stop Cal' })); });
+      expect(voice.bargeIn).toHaveBeenCalled();
+    });
   });
 
   it('the voice transcript belongs to the thread it was spoken in', async () => {

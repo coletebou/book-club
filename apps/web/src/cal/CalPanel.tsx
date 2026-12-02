@@ -357,9 +357,10 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
     })();
   }, [status, threadSelection, bookId, refreshThreads, openThread]);
 
+  const wordCount = voice.words?.sentences.length ?? 0;
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
-  }, [messages, streamed, view]);
+  }, [messages, streamed, view, wordCount]);
   useEffect(() => {
     const list = listRef.current;
     if (list) return keepBottomVisibleOnResize(list);
@@ -605,6 +606,10 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
   // an answer (D169), so the way back is here, not only in the player.
   const resumable = !!audioController && !!audio.book && audio.book.id === threadBookId && !audio.playing && !voice.busy && voiceThread === conversationId && !!voice.transcript;
   // One meaning for the button at a time (F8): stop the recording, cancel the connecting, stop Cal, or talk.
+  // Cal's words while his voice reads them (F9): shown as each sentence starts, and kept until the reading is over and the saved answer is
+  // in the chat, so the answer replaces the words in one render (it is hidden in the list while they show), never twice and never neither.
+  const words = voice.words;
+  const reading = words && voiceThread === conversationId && (words.replyId === null || calTalking || !messages.some((m) => m.id === words.replyId)) ? words : null;
   const micLabel = voice.recording ? 'Stop talking to Cal' : voice.connecting ? 'Cancel' : calTalking ? 'Stop Cal' : 'Talk to Cal';
 
   return (
@@ -664,9 +669,20 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
                   : "He won't spoil anything past where you've read. To let him use the whole series, open his settings (the gear above)."}
               </p>
             )}
-            {messages.map((m) => (
-              <MessageBubble key={m.id} message={m} />
-            ))}
+            {messages.map((m) => (m.id === reading?.replyId ? null : <MessageBubble key={m.id} message={m} />))}
+            {/* A polite live region that is always there (a region added with its text is not read out): each sentence is added as Cal's voice
+                reaches it, and read once. The saved answer comes in below this, outside any live region, so it is not read again (U2 F9). */}
+            <div className="cal-words" aria-live="polite" data-testid="cal-words">
+              {reading && (
+                <div className="cal-msg cal-msg-assistant cal-msg-reading" data-testid="cal-message-reading">
+                  <p>
+                    {reading.sentences.map((sentence, i) => (
+                      <span key={i}>{i > 0 ? ' ' : ''}{sentence}</span>
+                    ))}
+                  </p>
+                </div>
+              )}
+            </div>
             {streamed && (
               <div className="cal-msg cal-msg-assistant cal-msg-streaming">
                 <p>{streamed}</p>

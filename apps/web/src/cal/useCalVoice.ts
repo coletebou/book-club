@@ -95,6 +95,8 @@ interface WaitCue {
  */
 interface ClipReply {
   active: boolean;
+  /** What each clip says, by sequence number, as its `clipStart` gave it: shown when the clip's turn to play comes (U2 F9). */
+  readonly texts: Map<number, string>;
   /** The clip whose audio is arriving now. */
   open: { readonly seq: number; readonly chunks: Uint8Array[] } | null;
   /** Whole clips not yet played, by sequence number. */
@@ -109,7 +111,18 @@ interface ClipReply {
   onFinished: ((played: boolean) => void) | null;
 }
 
-const freshClips = (): ClipReply => ({ active: false, open: null, ready: new Map(), next: 0, playing: false, ended: false, finished: false, onFinished: null });
+const freshClips = (): ClipReply => ({ active: false, texts: new Map(), open: null, ready: new Map(), next: 0, playing: false, ended: false, finished: false, onFinished: null });
+
+/**
+ * The words of Cal's reply as it is read aloud, sentence by sentence (U2 F9, D364): each clip's text is added as the clip starts to play,
+ * so a member with the sound off reads along. They are exactly the text the server sent as speech. `replyId` is the saved answer once
+ * the server has said it (`turnDone`, or an error after the answer was saved): the panel swaps these words for that answer when it is
+ * in the chat and the reading is over.
+ */
+export interface SpokenWords {
+  readonly sentences: readonly string[];
+  readonly replyId: string | null;
+}
 
 export interface CalVoiceOptions {
   /** Save any pending book progress before the server uses it to fence the answer. */
@@ -136,6 +149,8 @@ export interface CalVoiceState {
   /** Cal's spoken reply is playing: from its first clip (D354), or, from a server that sends one file, once `speaking` ends. The wait cue (D355) is not his reply. */
   readonly replying: boolean;
   readonly transcript: string | null;
+  /** The reply's words so far, as its clips begin to play; null before the first one of a turn (U2 F9). */
+  readonly words: SpokenWords | null;
   /** The voice of the reply on its way or playing; null before the first reply of a turn. */
   readonly replyVoice: ReplyVoice | null;
   readonly error: string | null;
@@ -176,6 +191,9 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   /** The question is in and the reply has not begun (D355): held like the rest of the turn, and where the wait cue plays. */
   const [waiting, setWaiting] = useState(false);
   const [transcript, setTranscript] = useState<string | null>(null);
+  /** The reply's words as its clips began to play, and its saved answer's id once the server has said it. May hold the id before the first words. */
+  const [spoken, setSpoken] = useState<SpokenWords | null>(null);
+  const words = spoken && spoken.sentences.length > 0 ? spoken : null;
   const [replyVoice, setReplyVoice] = useState<ReplyVoice | null>(null);
   const replyVoiceRef = useRef<ReplyVoice | null>(null);
   const replyMimeType = useRef('audio/mpeg');
@@ -385,6 +403,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     setSpeakingBoth(false);
     setReplying(false);
     setWaiting(false);
+    setSpoken(null);
   }, [disposeSession, setSpeakingBoth]);
 
   const resetSession = useCallback(() => endSession(), [endSession]);
@@ -495,12 +514,18 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   const pumpClips = useCallback(function pump(reply: ClipReply): void {
     if (clipsRef.current !== reply || reply.playing || reply.finished) return;
     let blob: Blob | undefined;
+    // The words of every clip whose turn has come, this one's among them: the reader sees them as the clip begins (F9).
+    const turn: string[] = [];
     while (!blob && reply.ready.has(reply.next)) {
       const candidate = reply.ready.get(reply.next);
+      const said = reply.texts.get(reply.next);
       reply.ready.delete(reply.next);
+      reply.texts.delete(reply.next);
       reply.next += 1;
+      if (said) turn.push(said);
       if (candidate && candidate.size > 0) blob = candidate;
     }
+    if (turn.length > 0) setSpoken((before) => ({ sentences: [...(before?.sentences ?? []), ...turn], replyId: before?.replyId ?? null }));
     if (!blob) {
       if (reply.ended && !reply.open) finishClips(reply, true);
       return;
@@ -542,6 +567,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     disposeReply();
     setReplying(false);
     setWaiting(false);
+    setSpoken(null);
     endThinking();
     setSpeakingBoth(false);
     setBusy(modeRef.current === 'hands-free');
@@ -571,6 +597,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
     setHandsFree(continuous);
     setError(null);
     setTranscript(null);
+    setSpoken(null);
     setReplyVoice(null);
     replyVoiceRef.current = null;
     replyMimeType.current = 'audio/mpeg';
@@ -588,6 +615,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
       resetSession();
       setError(message);
     };
+    /** The server has saved this turn's answer: the words read so far are that answer's, for the panel to swap when it is in the chat. */
+    const noteSavedReply = (replyId: string) => setSpoken((before) => ({ sentences: before?.sentences ?? [], replyId }));
     if (continuous) limitTimer.current = setTimeout(() => fail(HANDS_FREE_LIMIT), CAL_HANDS_FREE_MAX_MS);
     const withinTime = () => {
       if (!continuous || Date.now() < deadline) return true;
@@ -857,6 +886,8 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
             if (!cueRef.current?.el) cancelCue();
             const voice: ReplyVoice = msg.voice?.kind === 'narrator' ? msg.voice : { kind: 'cal' };
             clipsRef.current = freshClips();
+            // A hands-free conversation's next answer: the last one is in the chat, and these are the new one's words.
+            setSpoken(null);
             replyVoiceRef.current = voice;
             replyMimeType.current = msg.mimeType ?? 'audio/mpeg';
             setReplyVoice(voice);
@@ -868,6 +899,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
             reply.active = true;
             reply.onFinished = onReplyFinished;
             reply.open = { seq: msg.seq, chunks: [] };
+            if (typeof msg.text === 'string' && msg.text) reply.texts.set(msg.seq, msg.text);
           } else if (msg.type === 'clipEnd' && !interrupting.current) {
             const reply = clipsRef.current;
             const open = reply.open;
@@ -890,6 +922,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
             // The first words of the answer, written: it is no longer a wait with nothing to show for it (F10).
             endThinking();
           } else if (msg.type === 'turnDone') {
+            if (typeof msg.replyId === 'string' && msg.replyId) noteSavedReply(msg.replyId);
             cancelCue();
             setWaiting(false);
             endThinking();
@@ -917,6 +950,7 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
             // An error after the answer was saved (speaking it failed) names it: the chat brings it in, and the line that says where it is
             // waits for that (at most SAVED_REFRESH_WAIT_MS), so it never shows before the answer does (F4).
             const message = msg.message ?? 'Cal had trouble with that.';
+            if (typeof msg.replyId === 'string' && msg.replyId) noteSavedReply(msg.replyId);
             const refreshing = typeof msg.replyId === 'string' && msg.replyId ? optionsRef.current.onTurnDone?.(threadId, msg.replyId) : undefined;
             if (typeof (refreshing as PromiseLike<unknown> | undefined)?.then === 'function') {
               const shown = () => fail(message);
@@ -1035,5 +1069,5 @@ export function useCalVoice(clubId: string, conversationId: string | null, onSpe
   const captureAllowed = useListeningCaptureAllowed();
   const supported = captureAllowed && supportsVoiceRecording();
   const handsFreeSupported = supported && typeof AudioContext === 'function';
-  return { supported, handsFreeSupported, handsFree, recording, speaking, replying, transcript, replyVoice, error, busy, connecting, waiting, stillThinking, start, stop, cancel: resetSession, bargeIn };
+  return { supported, handsFreeSupported, handsFree, recording, speaking, replying, transcript, words, replyVoice, error, busy, connecting, waiting, stillThinking, start, stop, cancel: resetSession, bargeIn };
 }
