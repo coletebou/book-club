@@ -9433,3 +9433,38 @@ F17's "You said" line, F18 to F22 (cosmetic; each needs more than one line).
 (a hold that asks when it ends), and on the server `cal-voice-errors.test.ts` (the `replyId`), `spoken-cap.test.ts` and
 `cal-voice-stream.test.ts` (`spokenEnd`), `cal-voice-turns.test.ts` (a turn whose client left). Tests that assumed no socket exists
 before the microphone is granted, a hidden tab ending a playing reply, or a default of 2000 were changed for those intended changes.
+
+## D365. Ask Cal never floats over the player; Cal's panel has a fixed height; a failed load can be retried
+
+Three leftovers of the voice-page audit (F18, F21, F22), none of which needed more than a line or two of each file.
+
+1. **The launcher on a phone's player (F21).** D170 hid the floating Ask Cal button on the reader and on a wide player, and let it
+   float on a portrait phone's player (under 500 px) because the header had no room for it. Driving the page found it over the
+   "Sleep: off" selector at 390 px, over Next chapter at 360 px, over Note here at 500 px (and at 320 px once the page is scrolled to
+   its end), and over a chapter of the open track list at 320 px: a button fixed to the screen's corner lands wherever a short or tall phone puts the player's own controls, and no
+   offset is right for all of them. The player now has no floating button at any width. Under 500 px (`NARROW_PLAYER_PX`) Ask Cal is
+   a button among the player's tools (`.listen-tools`, with Chat, Speed, Sleep and Note here), the same place D173 gave Chat, with the
+   same `cal-launcher` test id and the same behaviour as the header button (voice when the device can, typed otherwise). At 500 px
+   and up it stays in the header as before. Every other page keeps the floating button: measured on the club home, chat, settings,
+   next-book, book, history and settings pages at 320, 390, 768 and 1280 px, it covers no control at the top or the end of any page
+   except a form's first fields on a 320 or 390 px phone when the page has not been scrolled (club settings, next book), which is
+   what any floating button does and which the page's bottom padding already clears at its end. D310's extra bottom padding for the
+   chapter list, which only existed to clear this button, is gone.
+2. **The panel's top edge (F18).** `.cal-modal` has a height of its own, `min(600px, 92dvh, the visible height minus 16px)`, so the
+   message list takes what is left and scrolls. Before, the sheet was as tall as its content, and during one voice turn its top edge
+   moved by 103 px at 1280 (a centred dialog), 326 px on a 390 px phone and 223 px at 320 px (a bottom sheet growing upward) as the
+   hint, the status line and the answer came and went.
+3. **A failed load (F22).** If the Cal panel's code fails to download, the sheet says so and has a "Try again" button, the same
+   `btn` as "Check AI access again" beside it. It clears the failure, and the loading effect then calls `import('./CalDialogs')`
+   again: a new call each time, never the rejected promise.
+
+**Rejected.** *Moving the floating button up on the player* (the audit's first suggestion): the controls row sits at a different
+height on every screen size, so it only moves the overlap to another width. *Moving it into the player's header on a phone*: D170's
+toast-room arithmetic is why it was never there. *`min-height` on the message list instead of a fixed panel height*: the panel still
+grew once the answer was longer than the minimum, which is the common case. *A Retry that reloads the page*: it would also stop the
+audiobook that is playing under the sheet and lose any draft.
+
+**Consequences.** `CalHost.test.tsx` (a load that fails twice, then opens: three asks), `CalLauncher.test.tsx` (no floating button on
+the player or the reader at 320 to 1280 px), `cal-css.test.ts` (the panel's height). `e2e/tests/player-chapters.spec.ts` no longer
+asserts that the chapter list ends above the floating button (there is none) and checks that the player has the in-flow one;
+`cal-consent.spec.ts` expects the new failure sentence and the button.
