@@ -357,10 +357,18 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
     })();
   }, [status, threadSelection, bookId, refreshThreads, openThread]);
 
-  const wordCount = voice.words?.sentences.length ?? 0;
+  /** Cal is talking, or his voice is being prepared (F8): the one button then stops him, and starts nothing. */
+  const calTalking = voice.speaking || voice.replying;
+  // Cal's words while his voice reads them (F9): shown as each sentence starts, and kept until the reading is over and the saved answer is
+  // in the chat, so the answer replaces the words in one render (it is hidden in the list while they show), never twice and never neither.
+  const words = voice.words;
+  const reading = words && voiceThread === conversationId && (words.replyId === null || calTalking || !messages.some((m) => m.id === words.replyId)) ? words : null;
+  const wordCount = reading?.sentences.length ?? 0;
+  // The swap from the words to the saved answer changes the list's height too (the answer can be the longer), so it scrolls as well.
+  const swapped = !!reading;
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
-  }, [messages, streamed, view, wordCount]);
+  }, [messages, streamed, view, wordCount, swapped]);
   useEffect(() => {
     const list = listRef.current;
     if (list) return keepBottomVisibleOnResize(list);
@@ -515,8 +523,6 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
     });
   };
 
-  /** Cal is talking, or his voice is being prepared (F8): the one button then stops him, and starts nothing. */
-  const calTalking = voice.speaking || voice.replying;
   const talk = async (mode: CalVoiceMode = 'push-to-talk') => {
     if (voice.handsFree) return voice.cancel();
     if (voice.recording) return voice.stop();
@@ -606,10 +612,6 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
   // an answer (D169), so the way back is here, not only in the player.
   const resumable = !!audioController && !!audio.book && audio.book.id === threadBookId && !audio.playing && !voice.busy && voiceThread === conversationId && !!voice.transcript;
   // One meaning for the button at a time (F8): stop the recording, cancel the connecting, stop Cal, or talk.
-  // Cal's words while his voice reads them (F9): shown as each sentence starts, and kept until the reading is over and the saved answer is
-  // in the chat, so the answer replaces the words in one render (it is hidden in the list while they show), never twice and never neither.
-  const words = voice.words;
-  const reading = words && voiceThread === conversationId && (words.replyId === null || calTalking || !messages.some((m) => m.id === words.replyId)) ? words : null;
   const micLabel = voice.recording ? 'Stop talking to Cal' : voice.connecting ? 'Cancel' : calTalking ? 'Stop Cal' : 'Talk to Cal';
 
   return (

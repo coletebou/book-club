@@ -738,13 +738,47 @@ describe('Cal panel threads (D183)', () => {
       expect(copiesOf('He is late. Very.')).toBe(1);
     });
 
-    it('shows no words for an answer whose turn was in another thread, and none after the words are let go', async () => {
-      const view = renderPanel();
+    it('shows no words for a turn spoken in a thread that is not the one open: they come back with that thread, not into this one', async () => {
+      const view = await spokenTurn();
+      rerender(view, { replying: false, busy: false, words: { sentences: ['Words of the rabbit thread.'], replyId: null } });
+      expect(reading()!.textContent).toBe('Words of the rabbit thread.');
+      await act(async () => { fireEvent.click(screen.getByTestId('cal-threads-open')); });
       await settle();
-      rerender(view, { replying: true, words: { sentences: ['Words of a turn spoken elsewhere.'], replyId: null } });
+      await act(async () => { fireEvent.click(screen.getAllByTestId('cal-thread')[1]!); });
+      await settle();
+      expect(screen.getByTestId('cal-thread-current').textContent).toBe('Who is the Cheshire Cat?');
       expect(reading()).toBeNull();
+      expect(screen.getByTestId('cal-words').childElementCount).toBe(0);
+      expect(screen.getByText('A grinning cat.')).toBeTruthy();
+    });
+
+    it('lets the words go when the hook does, and the saved answer is in the list again', async () => {
+      const view = await spokenTurn();
+      const saved = message('m10', 'assistant', 'He is late. Very.');
+      api.conversation.mockResolvedValue({ ...details.c_rabbit!, messages: [...details.c_rabbit!.messages, saved] });
+      await act(async () => { voice.onTurnDone?.('c_rabbit', 'm10'); });
+      rerender(view, { replying: true, busy: true, words: { sentences: ['He is late.'], replyId: 'm10' } });
+      expect(reading()!.textContent).toBe('He is late.');
+      expect(copiesOf('He is late. Very.')).toBe(0);
+      // The listener presses Stop Cal: the hook lets the words go, and the answer that was held back is there at once.
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Stop Cal' })); });
-      expect(voice.bargeIn).toHaveBeenCalled();
+      expect(voice.bargeIn).toHaveBeenCalledOnce();
+      rerender(view, { replying: false, busy: false, words: null });
+      expect(reading()).toBeNull();
+      expect(copiesOf('He is late. Very.')).toBe(1);
+    });
+
+    it('scrolls to the bottom when the answer takes the words’ place, as it does for each new sentence', async () => {
+      const view = await spokenTurn();
+      const saved = message('m11', 'assistant', 'He is late. Very, very late.');
+      api.conversation.mockResolvedValue({ ...details.c_rabbit!, messages: [...details.c_rabbit!.messages, saved] });
+      await act(async () => { voice.onTurnDone?.('c_rabbit', 'm11'); });
+      rerender(view, { replying: true, busy: true, words: { sentences: ['He is late.'], replyId: 'm11' } });
+      const scrolled = Element.prototype.scrollTo as unknown as ReturnType<typeof vi.fn>;
+      scrolled.mockClear();
+      rerender(view, { replying: false, busy: false });
+      expect(copiesOf('He is late. Very, very late.')).toBe(1);
+      expect(scrolled).toHaveBeenCalled();
     });
   });
 
