@@ -1,50 +1,49 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router';
+import { afterEach, expect, it, vi } from 'vitest';
 
-/**
- * The floating launcher's glyph (U2 F19, D364): the button that opens Cal's voice from the player draws the same `talk` glyph as the
- * panel's Talk button and the player's own "Ask Cal by voice", not the microphone, which is the dictation button's.
- */
-const state = vi.hoisted(() => ({ canAskByVoice: true }));
 vi.mock('../lib/queries', () => ({
+  useSession: () => ({ data: { user: { id: 'user_1' } } }),
   useClubs: () => ({ data: [{ id: 'club_1' }] }),
-  useSession: () => ({ data: { user: { id: 'u_1' } } }),
-  useBook: () => ({ data: undefined }),
+  useBook: () => ({ data: { clubId: 'club_1' } }),
 }));
-vi.mock('../lib/cal-api', () => ({ calApi: { status: vi.fn(() => Promise.resolve({ enabled: true, webSearch: false })) } }));
-vi.mock('./calStore', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), useCanAskCalByVoice: () => state.canAskByVoice }));
+const status = vi.hoisted(() => vi.fn(() => Promise.resolve({ enabled: true })));
+vi.mock('../lib/cal-api', () => ({ calApi: { status } }));
 
-import { Icon } from '../components/Icon';
 import { CalLauncher } from './CalLauncher';
 
-const glyph = (node: Element | null) => node?.querySelector('svg path')?.getAttribute('d');
-const drawn = (name: Parameters<typeof Icon>[0]['name']) => { const r = render(<Icon name={name} />); const d = glyph(r.container); r.unmount(); return d; };
-
-beforeEach(() => {
-  state.canAskByVoice = true;
-  Object.defineProperty(window, 'innerWidth', { value: 400, configurable: true });
-  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => undefined, removeEventListener: () => undefined }));
+afterEach(() => {
+  cleanup();
+  status.mockClear();
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-async function launcherAt(path: string) {
-  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={[path]}><CalLauncher /></MemoryRouter></QueryClientProvider>);
-  return screen.findByTestId('cal-launcher');
+function at(path: string) {
+  return render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="*" element={<CalLauncher />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
 }
 
-describe('the launcher’s glyph', () => {
-  it('draws the talk glyph, not the microphone, where it opens Cal by voice', async () => {
-    const button = await launcherAt('/books/b_1/listen');
-    expect(button.getAttribute('aria-label')).toBe('Ask Cal by voice');
-    expect(glyph(button)).toBe(drawn('talk'));
-    expect(glyph(button)).not.toBe(drawn('mic'));
-  });
+it.each(['/clubs/club_1', '/books/book_1'])('floats on %s', async (path) => {
+  at(path);
+  expect((await screen.findByTestId('cal-launcher')).className).toBe('cal-launcher');
+});
 
-  it('draws the sparkle where it opens the typed chat', async () => {
-    const button = await launcherAt('/clubs/club_1');
-    expect(button.getAttribute('aria-label')).toBe('Ask Cal');
-    expect(glyph(button)).toBe(drawn('sparkle'));
-  });
+// U2 F21: on a phone the floating button sat over the player's Sleep selector, so the player has none.
+// It is never a question of width here: the player and the reader put Ask Cal in their own header, and a
+// portrait phone's player among its tools (ListenPage, D365), which player-launcher.spec.ts checks at 500 and 501.
+it.each(['/books/book_1/listen', '/books/book_1/read'])('does not float over %s', async (path) => {
+  at(path);
+  // The book's club is known and Cal is reachable there (the same state as the book page above, which floats one),
+  // so a button missing here is the route's doing, not a late answer.
+  await waitFor(() => expect(status).toHaveBeenCalledWith('club_1'));
+  await waitFor(() => expect(status).toHaveReturned());
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+  expect(screen.queryByTestId('cal-launcher')).toBeNull();
 });

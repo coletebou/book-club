@@ -7436,7 +7436,7 @@ question or receive new audio. Revoking AI consent (D272) ends the connection be
 provider step or reply frame.
 
 The player and the reader's listening dock label the hands-free action "Ask Cal by voice" when
-capture is allowed. This includes the player's floating button in portrait.
+capture is allowed. This includes the player's button among its tools on a portrait phone (D365).
 When that book is loaded for listening, each spoken question waits for a confirmed place save
 before it is submitted. A reported CarPlay connection leaves the typed composer available.
 
@@ -7977,8 +7977,8 @@ Both player chapter lists (D254) scroll to and focus the current item when opene
 item provides the entry point if no chapter is active. The full player enables Tracks once the
 audiobook has loaded at its opening position. Opening the list leaves playback and the saved
 place alone, and the user can scroll or preview another chapter without automatic recentering
-during playback. The phone’s full list reserves space at the end so the floating Cal button
-stays clear of the focused chapter.
+during playback. The phone’s full list reserved space at the end so the floating Cal button
+stayed clear of the focused chapter; D365 took that button off the player, and the padding with it.
 
 **Rejected.** Opening at the top made someone deep into an audiobook scroll past chapters they
 had already heard. Following every chapter change would interrupt deliberate browsing.
@@ -9479,13 +9479,56 @@ before the microphone is granted, a hidden tab ending a playing reply, or a defa
 4. **One glyph (F19).** Talk to Cal was headphones in the panel and the microphone on the launcher. The microphone cannot be Talk to Cal
    in the panel: it is the dictation button's glyph, beside it, and means words into a box (as for voice notes). Headphones mean listening
    to a book (the player, "Follow the narrator", "Listen together"), which is the wrong thing to suggest on the player's own Ask Cal
-   button. So Talk to Cal gets its own `talk` glyph in `Icon`, a speech bubble with a sound wave in it. The panel, the launcher
-   (`CalLauncher.tsx`, where it opens Cal by voice) and the player's "Ask Cal by voice" button (`player/ListeningActions.tsx`) all draw it.
+   button. So Talk to Cal gets its own `talk` glyph in `Icon`, a speech bubble with a sound wave in it. The panel, the player's Ask Cal
+   buttons (the header's "Ask Cal by voice", and the one among the tools of a phone's player, D365) and `player/ListeningActions.tsx` all
+   draw it. The floating launcher draws neither the microphone nor this glyph: it has no voice variant (D365).
 
 **Consequences.** Tests: server `cal-voice-stream.test.ts` (the text on each clip equals what was synthesised, the hand-off line and nothing
 written after the cut); web `useCalVoice.words.test.ts` (words as clips play, the id before and after the first words, barge-in and the next
 answer, an error after the clip, the bound on a clip that never ends, a pause that is not the listener's, an error shown when Cal is
 stopped, a clip with failed synthesis, no audio or a refused `play()`), `CalPanel.test.tsx` (the live region, the swap and the scroll at
-the swap, never two copies, another thread, the glyphs), `CalLauncher.test.tsx` and `ListeningActions.test.tsx` (the glyph), `cal-css.test.ts`
+the swap, never two copies, another thread, the glyphs), `ListeningActions.test.tsx` and `e2e/tests/player-launcher.spec.ts` (the glyph), `cal-css.test.ts`
 (the words' bubble is laid out as the saved answer's). The cost is bytes: one
 sentence per clip on a socket that already carries its audio.
+
+## D365. Ask Cal never floats over the player; Cal's panel has a fixed height; a failed load can be retried
+
+Three leftovers of the voice-page audit (F18, F21, F22), none of which needed more than a line or two of each file.
+
+1. **The launcher on a phone's player (F21).** D170 hid the floating Ask Cal button on the reader and on a wide player, and let it
+   float on a portrait phone's player (under 500 px) because the header had no room for it. Driving the page found it over the
+   "Sleep: off" selector at 390 px, over Next chapter at 360 px, over Note here at 500 px (and at 320 px once the page is scrolled to
+   its end), and over a chapter of the open track list at 320 px: a button fixed to the screen's corner lands wherever a short or tall phone puts the player's own controls, and no
+   offset is right for all of them. The player now has no floating button at any width. At 500 px and under (`NARROW_PLAYER_PX`) Ask Cal is
+   a button among the player's tools (`.listen-tools`, with Chat, Speed, Sleep and Note here), the same place D173 gave Chat, with the
+   same `cal-launcher` test id and the same behaviour as the header button (voice when the device can, typed otherwise, with the `talk` glyph of D364 for voice
+   and the sparkle for typed, in both places). From 501 px
+   up it stays in the header as before; one place or the other at any width, never both. Every other page keeps the floating button: measured on the club home, chat, settings,
+   next-book, book, history and settings pages at 320, 390, 768 and 1280 px, it covers no control at the top or the end of any page
+   except a form's first fields on a 320 or 390 px phone when the page has not been scrolled (club settings, next book), which is
+   what any floating button does and which the page's bottom padding already clears at its end. D310's extra bottom padding for the
+   chapter list, which only existed to clear this button, is gone.
+2. **The panel's top edge (F18).** `.cal-modal` has a height of its own, `min(600px, 92dvh, the visible height minus 16px)`, so the
+   message list takes what is left and scrolls. Before, the sheet was as tall as its content, and during one voice turn its top edge
+   moved by 103 px at 1280 (a centred dialog), 326 px on a 390 px phone and 223 px at 320 px (a bottom sheet growing upward) as the
+   hint, the status line and the answer came and went.
+3. **A failed load (F22).** If the Cal panel's code fails to download, the sheet says so and has a "Try again" button, the same
+   `btn` as "Check AI access again" beside it. Pressing it asks for `import('./CalDialogs')` again: a new call each time, never the
+   rejected promise. The sheet and the button stay on screen while that is out (the button reads "Trying again…" and is
+   `aria-disabled`, not `disabled`), because the button holds the keyboard focus and a button taken away drops it to the page
+   behind the dialog, where Enter does nothing and Tab leaves the dialog. Closing Cal after a failure and opening it again starts
+   from "Opening Cal…" and asks for the code again, rather than showing the old failure.
+
+**Rejected.** *Moving the floating button up on the player* (the audit's first suggestion): the controls row sits at a different
+height on every screen size, so it only moves the overlap to another width. *Moving it into the player's header on a phone*: D170's
+toast-room arithmetic is why it was never there. *`min-height` on the message list instead of a fixed panel height*: the panel still
+grew once the answer was longer than the minimum, which is the common case. *A Retry that reloads the page*: it would also stop the
+audiobook that is playing under the sheet and lose any draft.
+
+**Consequences.** `CalHost.test.tsx` (a load that fails twice, then opens: three asks, with the focus on the button throughout; a
+reopen after a failure asks again), `CalLauncher.test.tsx` (no floating button on the player or the reader, one on the book page),
+`cal-css.test.ts` (the panel's height). `e2e/tests/player-launcher.spec.ts` walks the player across 501 and 500 px and checks that
+Ask Cal is in the header at one and among the tools at the other, never both and never floating. `e2e/tests/player-chapters.spec.ts`
+no longer asserts that the chapter list ends above the floating button (there is none) and checks that the player has the in-flow
+one; `cal-consent.spec.ts` expects the new failure sentence and the button. Not yet seen on WebKit or in the iOS shell: that the
+browser asks again after a failed `import()`. Chromium does (one request per ask against a server that fails the first).
