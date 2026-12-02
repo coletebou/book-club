@@ -9393,7 +9393,7 @@ changed and the choices inside it. Where a finding was a product call, the campa
    in the browser or to type; a missing or busy device uses the wording the dictation button has (`microphoneErrorMessage`).
 3. **A speech failure after the answer was saved (F4).** The server puts the saved answer's `replyId` on that error
    (`VoiceProviderError.replyId`, set where `runVoiceTurn` saves), and the client refreshes the open chat with it and shows the line when that refresh is done
-   (or after 3 seconds, whichever comes first), so the line never points to an answer that is not there yet. The error text is unchanged. Not done: letting clips already whole play out before the message (F5, left).
+   (or after 3 seconds, whichever comes first), so the line never points to an answer that is not there yet. The error text is unchanged. Letting clips already whole play out before the message was left, and is done in D364.
 4. **Words and one meaning (F6, F8, F10).** The status line says Connecting, Recording or Listening, Waiting for Cal, Still thinking
    and Cal is speaking in both modes. While Cal is speaking or his reply plays the talk button says "Stop Cal" and only stops him; a
    second press talks. After 6 seconds with no reply the line says "Still thinking…" until the first audio or text, the end of the
@@ -9425,7 +9425,7 @@ changed and the choices inside it. Where a finding was a product call, the campa
    window, 12 seconds, which the first listen of a conversation shares with every later one. The first listen of a hands-free
    conversation now waits 30 seconds (`FIRST_LISTEN_IDLE_MS`); later ones keep 12.
 
-**Not changed.** F5 (a speech failure on a later sentence cuts the one being said), F9 (Cal's words are not readable while he speaks),
+**Not changed here (F5 and F9 are D364).** F5 (a speech failure on a later sentence cuts the one being said), F9 (Cal's words are not readable while he speaks),
 F17's "You said" line, F18 to F22 (cosmetic; each needs more than one line).
 
 **Consequences.** Tests: `useCalVoice.friction.test.ts` (each of the above, with a socket that opens when the test says so),
@@ -9433,3 +9433,43 @@ F17's "You said" line, F18 to F22 (cosmetic; each needs more than one line).
 (a hold that asks when it ends), and on the server `cal-voice-errors.test.ts` (the `replyId`), `spoken-cap.test.ts` and
 `cal-voice-stream.test.ts` (`spokenEnd`), `cal-voice-turns.test.ts` (a turn whose client left). Tests that assumed no socket exists
 before the microphone is granted, a hidden tab ending a playing reply, or a default of 2000 were changed for those intended changes.
+
+## D364. Cal's words are readable while his voice reads them, an error lets the sentence being said finish, and Talk to Cal has one glyph
+
+*Row U2 of the voice campaign, findings F5, F9 and F19 of the audit that D363 answers in part. F5 and F9 were left open there.*
+
+**Decision.**
+
+1. **The words (F9).** A reply spoken clip by clip (D354) was text-less until `turnDone`: a member with the sound off, or who cannot hear
+   well, saw nothing while Cal read. The server now puts the clip's text on its `clipStart`: `{type:"clipStart",seq,text}`, where `text` is
+   exactly the string handed to the speech provider for that clip, the hand-off line (D357) included. It is the same text as the audio, from the
+   same place in `StreamedSpeech`, so nothing reaches a screen that a listener would not hear: the spoiler gate stays where it was, on the
+   server, ahead of the text being spoken at all, and the client filters nothing. The client holds each clip's text and adds it to
+   the words shown when that clip's turn to play comes (`pumpClips`), so the page reads along with the voice rather than ahead of it. A
+   server that sends no `text`, or a client that did not ask for clips, behaves as before (an older page ignores the extra field).
+2. **Swapping the words for the answer.** The words are one bubble at the end of the chat, in a polite live region that is always
+   in the page (a region inserted together with its text is not read out); each sentence is its own element, so a screen reader is
+   given the new sentence and not the whole text again. The saved answer is held out of the list while the words are being read, and
+   it replaces them in one render when the reading is over and the answer is in the chat (`words.replyId`, set by `turnDone` or by an error
+   after the answer was saved). The answer is outside any live region, so it is not read out a second time. Until then the answer
+   is not shown in full: the server finishes writing and synthesising well before the voice has finished saying a long reply, and
+   showing the whole text at `turnDone` would put the sentences ahead of the voice and leave the read-along to the end. The words
+   go on a barge-in, a new press, the next answer of a hands-free conversation, and the end of a session.
+   Rejected: showing the `textDelta` stream (it is the model's text, not what is read: it carries markers and runs ahead of the voice,
+   and a cut reply would show words that were never spoken); filtering on the client; making the saved answer the live region (it
+   would be read out once while the voice says it, and once more when it lands).
+3. **An error after sentences were said (F5).** `fail()` reset the session, which paused the clip being said, mid-word. A server error
+   that comes while a clip plays or whole clips wait now lets them play out, as a closing socket always did, and shows the message
+   after the last. The saved-answer refresh of D363 item 3 still runs at once and the line waits for both. Nothing playing: the
+   message shows at once. A listener who stops Cal gets the message at once too, as the reply is gone.
+4. **One glyph (F19).** Talk to Cal was headphones in the panel and the microphone on the launcher. The microphone cannot be Talk to Cal
+   in the panel: it is the dictation button's glyph, beside it, and means words into a box (as for voice notes). Headphones mean listening
+   to a book (the player, "Follow the narrator", "Listen together"), which is the wrong thing to suggest on the player's own Ask Cal
+   button. So Talk to Cal gets its own `talk` glyph in `Icon`, a speech bubble with a sound wave in it. The panel uses it. The launcher
+   and the player's "Ask Cal by voice" button still draw `mic`: they change to `talk` where those buttons are next touched
+   (`CalLauncher.tsx`, `player/ListeningActions.tsx`).
+
+**Consequences.** Tests: server `cal-voice-stream.test.ts` (the text on each clip equals what was synthesised, the hand-off line and nothing
+written after the cut); web `useCalVoice.words.test.ts` (words as clips play, the id before and after the first words, barge-in and the next
+answer, an error after the clip), `CalPanel.test.tsx` (the live region, the swap, never two copies, the glyphs). The cost is bytes: one
+sentence per clip on a socket that already carries its audio.

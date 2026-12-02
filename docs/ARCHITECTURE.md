@@ -413,7 +413,7 @@ WebSocket per conversation: push-to-talk or hands-free turns, `speakingStart`/`s
 messages the client uses to pause an audiobook while Cal talks, and a `bargeIn` message that aborts
 whatever is still being generated. A client that asks (`streamSpeech` in its `start` message) is
 spoken to while Cal is still writing: after `speakingStart`, one `clipStart`/audio/`clipEnd` per
-sentence, each clip a whole file, then `speakingEnd` (D354). Provider adapters (ElevenLabs, OpenAI, and a fake for tests) are
+sentence, each clip a whole file, then `speakingEnd` (D354); `clipStart` carries the text the clip is spoken from, which the page shows as the clip plays (D364). Provider adapters (ElevenLabs, OpenAI, and a fake for tests) are
 pluggable through config; `apps/server/scripts/cal-voice-bench.ts` measures real latency to pick the default.
 
 **Cal's shelf (D163).** A member can feed Cal a PDF/EPUB/TXT/MD upload or a URL beyond the club's
