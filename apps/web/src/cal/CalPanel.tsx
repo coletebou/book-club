@@ -777,7 +777,7 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
                 disabled={(busy || loadingThread) && !voice.recording && !voice.connecting && !calTalking}
                 onClick={() => void talk()}
               >
-                <Icon name={voice.recording || calTalking ? 'stop' : 'headphones'} size={18} />
+                <Icon name={voice.recording || calTalking ? 'stop' : 'talk'} size={18} />
               </button>
             )}
             <button type="submit" className="icon-btn" aria-label="Send" data-testid="cal-send" disabled={busy || loadingThread || !draft.trim()}>

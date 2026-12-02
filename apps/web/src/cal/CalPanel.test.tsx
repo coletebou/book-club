@@ -61,6 +61,7 @@ vi.mock('./useCalVoice', () => ({
   },
 }));
 
+import { Icon } from '../components/Icon';
 import { CalPanel, replyVoiceLine } from './CalPanel';
 
 const now = Date.now();
@@ -744,6 +745,36 @@ describe('Cal panel threads (D183)', () => {
       expect(reading()).toBeNull();
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Stop Cal' })); });
       expect(voice.bargeIn).toHaveBeenCalled();
+    });
+  });
+
+  describe('one glyph for talking with Cal (F19)', () => {
+    const glyph = (node: Element | null) => node?.querySelector('svg path')?.getAttribute('d');
+    const drawn = (name: Parameters<typeof Icon>[0]['name']) => { const r = render(<Icon name={name} />); const d = glyph(r.container); r.unmount(); return d; };
+
+    it('draws Talk to Cal as the talk glyph, not the headphones of listening to a book or the microphone of putting words in a box', async () => {
+      renderPanel();
+      await settle();
+      const talk = glyph(screen.getByRole('button', { name: 'Talk to Cal' }));
+      expect(talk).toBe(drawn('talk'));
+      expect(talk).not.toBe(drawn('headphones'));
+      expect(talk).not.toBe(drawn('mic'));
+    });
+
+    it('keeps the microphone for the dictation button next to it', async () => {
+      // The dictation button shows only where the browser can record and the server offers it.
+      api.status.mockResolvedValue({ enabled: true, webSearch: false, dictation: true, dictationAvailable: true });
+      vi.stubGlobal('MediaRecorder', class {});
+      Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: vi.fn() }, configurable: true });
+      try {
+        render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><CalPanel clubId="club_1" userId="u_1" bookId={null} onClose={() => undefined} /></MemoryRouter></QueryClientProvider>);
+        await settle();
+        const dictate = screen.getByTestId('dictation');
+        expect(glyph(dictate)).toBe(drawn('mic'));
+        expect(glyph(dictate)).not.toBe(glyph(screen.getByRole('button', { name: 'Talk to Cal' })));
+      } finally {
+        Reflect.deleteProperty(navigator, 'mediaDevices');
+      }
     });
   });
 
