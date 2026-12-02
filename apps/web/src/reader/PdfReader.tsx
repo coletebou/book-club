@@ -41,6 +41,7 @@ import { QuickVoiceMemo } from '../components/QuickVoiceMemo';
 import { type ReaderProps } from './EpubReader';
 import { type ChapterEndInfo, FinishedCard, LookChip, MarkerSheet, NoteComposer, SelectionMenu, StopOrChapterEndCard, TocPanel, chapterEndInfo, firstTimeAtEnd } from './panels';
 import { commentLocatorIn, tOf, translatePlace } from './position';
+import { tapZone } from './tap-zones';
 import { useReadingReport } from './useReadingReport';
 import { dialogOpen } from '../lib/dialog';
 import { keptForLater } from '../lib/kept';
@@ -116,7 +117,7 @@ export default function PdfReader({ book, edition, start, startSource, startAt =
   };
   /** Zoom and theme live in one small panel, as the EPUB reader's settings do: a phone's header has room for four controls. */
   const [viewPanel, setViewPanel] = useState(false);
-  const gesture = useRef<{ x: number; y: number; t: number } | null>(null);
+  const gesture = useRef<{ x: number; y: number; t: number; selecting: boolean } | null>(null);
   /** A passage selected on the page: its text, its height on the page and its box in the reading area. */
   const [selection, setSelection] = useState<{ text: string; y: number; rect: { left: number; top: number; width: number; height: number } } | null>(null);
   /** When a tap last turned the page: the click that follows it is not a tap on the new page. */
@@ -647,6 +648,12 @@ export default function PdfReader({ book, edition, start, startSource, startAt =
           <span className="reader-book">{book.title}</span>
           <span className="reader-chapter">{chapterIndex >= 0 ? chapterHeading(chapterUnits[chapterIndex]!.title) : chapterLabel(book.chapters, t)}</span>
         </div>
+        {/* A look's way back, in the header's own row where the title was (D91, D368). */}
+        {returnTo !== null ? (
+          <div className="reader-middle">
+            <LookChip label={`page ${returnTo + 1}`} elsewhere={elsewhere} onBack={back} onStay={readFromHere} />
+          </div>
+        ) : null}
         <button type="button" className="icon-btn" aria-label="Contents" onClick={() => setToc(true)} data-testid="open-toc">
           <Icon name="toc" />
         </button>
@@ -721,14 +728,13 @@ export default function PdfReader({ book, edition, start, startSource, startAt =
             setSheet(cs.map((c) => c.id));
           }}
         />
-        {/* Over the club bar, not over the page. */}
-        {returnTo !== null ? <LookChip label={`page ${returnTo + 1}`} elsewhere={elsewhere} onBack={back} onStay={readFromHere} /> : null}
       </div>
       <div
         className={`reader-area pdf-area${zoom > 1 ? ' is-zoomed' : ''}`}
         ref={areaRef}
         onPointerDown={(e) => {
-          gesture.current = e.isPrimary ? { x: e.clientX, y: e.clientY, t: Date.now() } : null;
+          // `selecting`: a passage was selected as the finger came down; that tap only puts it away (D366).
+          gesture.current = e.isPrimary ? { x: e.clientX, y: e.clientY, t: Date.now(), selecting: !!document.getSelection()?.toString() } : null;
         }}
         onPointerCancel={() => {
           gesture.current = null;
@@ -738,7 +744,7 @@ export default function PdfReader({ book, edition, start, startSource, startAt =
           // drag pans the page, nor while text is selected for a note).
           const d = gesture.current;
           gesture.current = null;
-          if (!d || !e.isPrimary || zoom > 1 || document.getSelection()?.toString()) return;
+          if (!d || !e.isPrimary || zoom > 1 || d.selecting || document.getSelection()?.toString()) return;
           if ((e.target as Element).closest('button, a, .selection-menu')) return;
           const dx = e.clientX - d.x;
           const dy = e.clientY - d.y;
@@ -749,10 +755,11 @@ export default function PdfReader({ book, edition, start, startSource, startAt =
           }
           if (Math.abs(dx) > 10 || Math.abs(dy) > 10 || elapsed > 500) return;
           const rect = e.currentTarget.getBoundingClientRect();
-          const x = (e.clientX - rect.left) / rect.width;
-          if (x > 0.7 || x < 0.3) {
+          // Thin strips at the sides, as in the EPUB (D366): the middle of a page turns nothing.
+          const zone = tapZone(e.clientX - rect.left, rect.width);
+          if (zone !== 'center') {
             turnedAt.current = Date.now();
-            go(x > 0.7 ? page + 1 : page - 1);
+            go(zone === 'next' ? page + 1 : page - 1);
           }
         }}
         onClickCapture={(e) => {
@@ -820,7 +827,7 @@ export default function PdfReader({ book, edition, start, startSource, startAt =
           onCloseChapterEnd={() => setEndOfChapter(null)}
         />
         {readerAudio.docked ? (
-          <ReaderDock book={book} prev={prevButton} next={nextButton} info={pageInfo} onPlay={readerAudio.play} onStop={readerAudio.stop} onOpenPlayer={readerAudio.openPlayer} onVoiceMemo={(id) => setSheet([id])} />
+          <ReaderDock book={book} prev={prevButton} next={nextButton} info={pageInfo} onPlay={readerAudio.play} onStop={readerAudio.stop} onOpenPlayer={readerAudio.openPlayer} />
         ) : (
           <>
             {prevButton}

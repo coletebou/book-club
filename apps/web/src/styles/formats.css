@@ -90,7 +90,7 @@
     'meta meta meta'
     'prev controls next';
   align-items: center;
-  row-gap: 2px;
+  row-gap: 4px;
   animation: dock-in 0.34s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 @keyframes dock-in {
@@ -131,14 +131,14 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 4px 6px 0;
-  font-size: 0.72rem;
+  padding: 6px 6px 0;
+  font-size: 0.8rem;
   font-variant-numeric: tabular-nums;
 }
 .dock-time {
   flex: none;
   min-width: 3.2em;
-  opacity: 0.8;
+  opacity: 0.9;
 }
 .dock-time:last-child {
   text-align: right;
@@ -200,12 +200,66 @@
   flex-wrap: nowrap;
   white-space: nowrap;
 }
+/* Play in the middle, the skips either side of it, then the speed and Cal by name in equal
+   shares of what is left (D369): nothing beside Play moves it off centre. */
 .reader-dock .dock-controls {
   grid-area: controls;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto minmax(0, 1fr);
+  align-items: center;
+  justify-items: center;
+  column-gap: clamp(2px, 1.2vw, 14px);
+}
+.dock-side {
   display: flex;
+  justify-content: center;
+  min-width: 0;
+  max-width: 100%;
+}
+/* Two pills in the page's colours: what they say is what they are. */
+.reader-dock .speed-btn,
+.reader-dock .dock-cal {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: clamp(2px, 2.5vw, 16px);
+  gap: 5px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 0 9px;
+  border: 1px solid color-mix(in srgb, var(--reader-accent, var(--gold)) 50%, transparent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--reader-accent, var(--gold));
+  font-size: 0.84rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.reader-dock .speed-btn:hover,
+.reader-dock .dock-cal:hover {
+  background: color-mix(in srgb, var(--reader-accent, var(--gold)) 12%, transparent);
+}
+.reader-dock .dock-cal[aria-disabled='true'] {
+  opacity: 0.6;
+  cursor: default;
+}
+/* The narrowest phones: Cal by his sign alone (he is named to a screen reader), and the page
+   arrows and the pills a little narrower, so the speed still reads in full. */
+@media (max-width: 350px) {
+  .reader-dock .dock-cal-label {
+    display: none;
+  }
+  .reader-dock > .page-btn {
+    width: 36px;
+  }
+  .reader-dock .dock-controls {
+    column-gap: 2px;
+  }
+  .reader-dock .speed-btn,
+  .reader-dock .dock-cal {
+    padding: 0 6px;
+    font-size: 0.78rem;
+  }
 }
 .reader-dock .dock-play {
   width: 52px;
@@ -218,10 +272,6 @@
   transform: scale(0.94);
 }
 .reader-dock .dock-expand {
-  color: var(--reader-accent, var(--gold));
-}
-.reader-dock .dock-cal {
-  flex: none;
   color: var(--reader-accent, var(--gold));
 }
 /* Stop listening: quiet, where the switch was; the audiobook goes, the page stays (D197). */
@@ -268,6 +318,10 @@
     display: block;
     padding: 0 6px;
     text-align: center;
+  }
+  .reader-dock .dock-controls {
+    grid-template-columns: auto auto auto auto auto;
+    column-gap: 10px;
   }
   .dock-scrub {
     padding-top: 0;
@@ -328,6 +382,44 @@
   max-height: min(16rem, 38dvh);
   overflow-y: auto;
   overscroll-behavior-y: contain;
+}
+/* The sheet's two rows of tools, each in equal shares of its width: one tidy row however many
+   there are (Cal and the recorder are not always on offer), not a row and an orphan under it. */
+.now-playing .listen-tools {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 8px;
+  width: 100%;
+}
+.now-playing .listen-tools > * {
+  min-width: 0;
+}
+.now-playing .listen-tools .btn,
+.now-playing .listen-tools select {
+  width: 100%;
+  min-height: var(--tap);
+}
+.now-playing .listen-tools select {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* At this moment: the sign over its name, so three fit a phone without one being cut short. */
+.now-playing .listen-moment .btn {
+  flex-direction: column;
+  gap: 4px;
+  min-height: 62px;
+  padding: 8px 6px;
+  line-height: 1.15;
+  text-align: center;
+  white-space: normal;
+}
+.now-playing .listen-moment .btn svg {
+  color: var(--gold-strong);
+}
+.now-playing-text .muted {
+  color: var(--text-muted);
 }
 .now-playing-modes {
   display: flex;

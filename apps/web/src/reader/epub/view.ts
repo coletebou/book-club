@@ -3,6 +3,7 @@ import { SectionFrame } from './frame';
 import { type PageGeometry, type ReaderSettings } from './layout';
 import { offsetOfPoint, textBetween } from './text';
 import { dialogOpen } from '../../lib/dialog';
+import { type TapZone, tapZone } from '../tap-zones';
 
 export interface Relocation {
   readonly section: number;
@@ -33,7 +34,7 @@ export interface SelectionInfo {
 export interface ViewCallbacks {
   onRelocate(r: Relocation): void;
   onSelection(s: SelectionInfo | null): void;
-  onTap(zone: 'prev' | 'next' | 'center'): void;
+  onTap(zone: TapZone): void;
   onExternalLink(href: string): void;
   onError(err: Error): void;
 }
@@ -244,7 +245,9 @@ export class EpubView {
     const doc = this.frame.doc;
     if (!doc) return;
     const g = () => this.geometry;
-    let down: { x: number; y: number; t: number } | null = null;
+    // `selecting`: a passage was selected as the finger came down. That tap only puts the selection
+    // away, as it does everywhere else on the device: it turns no page and moves no bar (D366).
+    let down: { x: number; y: number; t: number; selecting: boolean } | null = null;
     // A tap or swipe handled from pointer events: the click that may follow is the same gesture.
     let handledUntil = 0;
     // Where on the visible page a tap landed, measured on screen: `clientX` (the iframe's own
@@ -255,21 +258,31 @@ export class EpubView {
     // page leaving and the one arriving are visibly on screen then, so a link from either can be
     // under the finger a moment before its own page is the one settled on screen.
     const tap = (clientX: number) => {
-      const geom = g();
+      // On the reading area, margins and all (D366): the strips that turn the page are at the
+      // screen's edges, where they were measured on the text's column before.
       const viewport = (this.track.parentElement ?? this.track).getBoundingClientRect();
-      const x = this.frame.iframe.getBoundingClientRect().left + clientX - viewport.left - geom.left;
-      this.callbacks.onTap(x < geom.width * 0.3 ? 'prev' : x > geom.width * 0.7 ? 'next' : 'center');
+      const x = this.frame.iframe.getBoundingClientRect().left + clientX - viewport.left;
+      this.callbacks.onTap(tapZone(x, viewport.width || g().width + g().gap));
     };
     const inLink = (target: EventTarget | null) => !!(target as Element | null)?.closest?.('a[href]');
     const onPointerDown = (e: PointerEvent) => {
-      down = e.isPrimary ? { x: e.clientX, y: e.clientY, t: Date.now() } : null;
+      down = e.isPrimary ? { x: e.clientX, y: e.clientY, t: Date.now(), selecting: !!doc.getSelection()?.toString() } : null;
     };
     const onPointerUp = (e: PointerEvent) => {
       if (!down || !e.isPrimary) return;
       const dx = e.clientX - down.x;
       const dy = e.clientY - down.y;
       const elapsed = Date.now() - down.t;
+      const selecting = down.selecting;
       down = null;
+      if (selecting) {
+        // A tap puts the selection away, here as well as by the browser's own doing (D366); a long
+        // press or a drag is the reader changing it, and is left alone. The click that may follow
+        // is this same gesture: it is not a tap on the page either.
+        if (Math.abs(dx) < 10 && Math.abs(dy) < 10 && elapsed < 500) doc.getSelection()?.removeAllRanges();
+        handledUntil = Date.now() + 600;
+        return;
+      }
       if (doc.getSelection()?.toString()) return;
       if (elapsed < 700 && Math.abs(dx) > 50 && Math.abs(dy) < 60) {
         if (dx < 0) void this.next();

@@ -1,3 +1,4 @@
+import { isKeptFont, keepReadingFont } from '../lib/reading-fonts';
 import { DEFAULT_SETTINGS, FONTS, FONT_SCALES, type ReaderSettings, THEMES } from './epub/layout';
 
 const KEY = 'bookclub:reader-settings';
@@ -25,4 +26,18 @@ export function saveSettings(settings: ReaderSettings): void {
   } catch {
     // storage full or disabled: settings last for this visit
   }
+}
+
+/**
+ * The reading face outside the book's pages (D371): the read-along lines, in the player and in Now
+ * in this book, are the book's words too, and are drawn in the face its reader chose
+ * (`--font-read`, app.css). The publisher's faces are in the book's own files and not here, so
+ * that choice leaves the lines in the app's serif. A chosen face that is not installed with the app
+ * is fetched whole, to be there offline. Called as the app starts and whenever the choice changes.
+ */
+export function applyReadingFont(settings: Pick<ReaderSettings, 'font'>, root: HTMLElement = document.documentElement): void {
+  const stack = FONTS[settings.font].stack;
+  if (stack) root.style.setProperty('--font-read', stack);
+  else root.style.removeProperty('--font-read');
+  if (isKeptFont(settings.font)) keepReadingFont(settings.font);
 }

@@ -7,7 +7,7 @@ async function pageNumber(page: Page): Promise<number> {
 }
 
 test.describe('reading with a finger', () => {
-  test('a tap on the right of the page turns it, on the left goes back, in the middle shows or hides the controls', async ({ browser }) => {
+  test('a tap at the right edge of the page turns it, at the left goes back, anywhere between shows or hides every bar (D366, D367)', async ({ browser }) => {
     const { club, book } = await clubWithAlice([]);
     // A touch screen in both projects: taps are real touch events, not mouse clicks.
     const ctx = await browserAs(browser, club.owner, { hasTouch: true });
@@ -26,6 +26,27 @@ test.describe('reading with a finger', () => {
     await expect(page.getByTestId('reader')).toHaveClass(/chrome-hidden/);
     await page.touchscreen.tap(box.x + box.width * 0.5, y);
     await expect(page.getByTestId('reader')).not.toHaveClass(/chrome-hidden/);
+
+    // A quarter of the way in from either side turned the page before D366 (the strips were 30% of
+    // the text's column). It is the middle now: the page stays, and the bars go and come back.
+    const total = await page.getByTestId('page-number').getAttribute('data-total');
+    await page.touchscreen.tap(box.x + box.width * 0.74, y);
+    await expect(page.getByTestId('reader')).toHaveClass(/chrome-hidden/);
+    await expect(page.getByTestId('page-number')).toHaveAttribute('data-page', String(start + 1));
+    // Every bar, the footer with the header (D367), and none of it there to be tapped by mistake.
+    for (const bar of ['.reader-header', '.reader-bar', '.reader-footer']) await expect(page.locator(bar)).toHaveCSS('opacity', '0');
+    await expect(page.getByTestId('next-page')).toHaveCSS('pointer-events', 'none');
+    // The page keeps its size under them: the book is not laid out again, and no page number moves.
+    expect(await page.locator('.epub-viewport').boundingBox()).toEqual(box);
+    await expect(page.getByTestId('page-number')).toHaveAttribute('data-total', total!);
+    // The edges still turn the page with the bars away.
+    await page.touchscreen.tap(box.x + box.width * 0.9, y);
+    await expect(page.getByTestId('page-number')).toHaveAttribute('data-page', String(start + 2));
+    await expect(page.getByTestId('reader')).toHaveClass(/chrome-hidden/);
+    await page.touchscreen.tap(box.x + box.width * 0.26, y);
+    await expect(page.getByTestId('reader')).not.toHaveClass(/chrome-hidden/);
+    for (const bar of ['.reader-header', '.reader-bar', '.reader-footer']) await expect(page.locator(bar)).toHaveCSS('opacity', '1');
+    await expect(page.getByTestId('page-number')).toHaveAttribute('data-page', String(start + 2));
     await ctx.close();
   });
 

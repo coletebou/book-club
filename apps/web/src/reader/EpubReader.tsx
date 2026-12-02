@@ -53,9 +53,11 @@ import { QuickVoiceMemo } from '../components/QuickVoiceMemo';
 import { MARKER_TARGET, type PageGeometry, type ReaderSettings, THEMES, layoutSignature, pageGeometry } from './epub/layout';
 import { type BookPage, type PageCounts, PageCounter, bookPage, tocPageNumbers } from './epub/pagecount';
 import { type Relocation, type SelectionInfo, EpubView, handleKey } from './epub/view';
-import { type ChapterEndInfo, type ComposerTarget, FinishedCard, LookChip, MarkerSheet, NoteComposer, SelectionMenu, SettingsPanel, StopOrChapterEndCard, TocPanel, chapterEndInfo, firstTimeAtEnd } from './panels';
+import { type ChapterEndInfo, type ComposerTarget, FOLLOW_CHIP_MS, FinishedCard, FollowChip, LookChip, MarkerSheet, NoteComposer, SelectionMenu, SettingsPanel, StopOrChapterEndCard, TocPanel, chapterEndInfo, firstTimeAtEnd, useBriefly } from './panels';
 import { commentLocatorIn, tOf, translatePlace } from './position';
-import { loadSettings, saveSettings } from './settings';
+import { applyReadingFont, loadSettings, saveSettings } from './settings';
+import { underlinesClearOf } from './marks';
+import { tapZone } from './tap-zones';
 import { useReadingReport } from './useReadingReport';
 import { newerSave, placeFromElsewhere } from './elsewhere';
 import { placesSavedHere, savedFromHere } from '../lib/saved-here';
@@ -586,6 +588,7 @@ export function EpubReader({ book, edition, publication, start, startSource, sta
   const changeSettings = (next: ReaderSettings) => {
     setSettings(next);
     saveSettings(next);
+    applyReadingFont(next);
   };
 
   // Comments of this book placed in this edition.
@@ -658,6 +661,7 @@ export function EpubReader({ book, edition, publication, start, startSource, sta
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [narrated?.index, narrated?.section, reloc, overlayTick]);
 
+
   // Opened where you stopped listening (or reading the other format): the passage is marked for a
   // moment, with a word, so the switch lands on something you recognise (D186). It goes at your
   // first page turn, or after a while.
@@ -677,6 +681,11 @@ export function EpubReader({ book, edition, publication, start, startSource, sta
     // overlayTick: the page's layout changed
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [landing, reloc, overlayTick]);
+  // One mark on a line of text (D373): where the narrator's band is, or the mark of where you
+  // stopped, a note's underline under the same words is left out until the band has moved on. A
+  // band, an underline through it and the next note's underline under that made the sentence being
+  // read the hardest one on the page to read.
+  const quietUnderlines = useMemo(() => underlinesClearOf(underlines, [...narratedMarks, ...landingMarks]), [underlines, narratedMarks, landingMarks]);
   // D198: no toast every time the reader opens (routine resume).
   // The audiobook from here (D186): Play starts at this page unless the narrator is already on it,
   // and reading along opened from the book page loads it at this page.
@@ -690,6 +699,18 @@ export function EpubReader({ book, edition, publication, start, startSource, sta
   // Pressing play again means following the narrator again (once it starts, not already playing as
   // the reader opens: a link opened while listening stays where it was opened).
   const playing = !!narrating && !!audioState?.playing;
+  // A tap on the middle of the page puts every bar away (D367). They come back by themselves for
+  // what is shown in them and waits for an answer: a look's way back, a chapter's end, the club's
+  // next stop, the one Play that starts reading along, an audiobook that would not play.
+  const needsBars = !!returnTo || !!chapterEnd || !!atStop || !!readerAudio.startTap || !!audioState?.error;
+  useEffect(() => {
+    if (needsBars) setChrome(true);
+  }, [needsBars]);
+  // Listening, and the pages are not the narrator's: the way back is said in the header for a
+  // moment, then waits beside the audiobook's controls (D368).
+  const awayFromNarrator = !returnTo && playing && (!following || looking.current);
+  const followSpelledOut = useBriefly(awayFromNarrator, FOLLOW_CHIP_MS);
+  const followInDock = awayFromNarrator && !followSpelledOut && readerAudio.docked;
   const wasPlaying = useRef(playing);
   useEffect(() => {
     if (playing && !wasPlaying.current) resumeFollowing();
@@ -924,6 +945,32 @@ export function EpubReader({ book, edition, publication, start, startSource, sta
           <span className="reader-book">{book.title}</span>
           <span className="reader-chapter">{heading}</span>
         </div>
+        {/* A look's way back and the way back to the narrator, in the header's own row where the
+            title was (D91), laid out with its buttons and so never over one of them (D368). */}
+        {returnTo ? (
+          <div className="reader-middle">
+            <LookChip
+              label={placeLabel(book.chapters, tOf(edition, returnTo), tOf(edition, returnEnd.current ?? returnTo))}
+              elsewhere={elsewhere}
+              onBack={() => {
+                const to = returnTo;
+                endLook();
+                // Back where you were, as if opened there: your place stays to the character.
+                void viewRef.current?.display(place.current ?? to, 'open');
+              }}
+              onStay={readFromHere}
+              {...(playing ? { onFollow: resumeFollowing } : {})}
+            />
+          </div>
+        ) : awayFromNarrator && !followInDock ? (
+          <FollowChip onFollow={resumeFollowing} />
+        ) : playing && narration?.state === 'before' ? (
+          <div className="reader-middle">
+            <span className="follow-chip follow-note small" data-testid="narration-before" role="status">
+              <Icon name="headphones" size={16} /> The narrator begins on this page
+            </span>
+          </div>
+        ) : null}
         <button type="button" className="icon-btn" aria-label="Contents" onClick={() => setPanel('toc')} data-testid="open-toc">
           <Icon name="toc" />
         </button>
@@ -942,7 +989,19 @@ export function EpubReader({ book, edition, publication, start, startSource, sta
         >
           <Icon name="quill" />
         </button>
-        {reloc ? <QuickVoiceMemo bookId={book.id} testId="quick-voice-memo-reader" anchor={() => ({ editionId: edition.id, locator: reloc.start })} onSaved={(id) => setSheet([id])} /> : null}
+        {/* The reader's one microphone (D369): your own voice note, at the sentence the narrator is
+            reading while the pages follow them, else at the top of the page. */}
+        {reloc ? (
+          <QuickVoiceMemo
+            bookId={book.id}
+            testId="quick-voice-memo-reader"
+            anchor={() => ({
+              editionId: edition.id,
+              locator: playing && following && !looking.current && narrated && narrated.section === reloc.section ? { kind: 'epub', section: narrated.section, offset: narrated.offset } : reloc.start,
+            })}
+            onSaved={(id) => setSheet([id])}
+          />
+        ) : null}
         <button type="button" className="icon-btn chat-sheet-btn" aria-label="Open the club's chat and voice" data-testid="open-chat-sheet" onClick={() => setChatOpen(true)}>
           <Icon name="comment" />
           {chatUnread.data && chatUnread.data.unread > 0 ? (
@@ -977,29 +1036,6 @@ export function EpubReader({ book, edition, publication, start, startSource, sta
             else void openSheet(cs.map((c) => c.id));
           }}
         />
-        {/* Over the club bar, not over the page's first line. */}
-        {returnTo ? (
-          <LookChip
-            label={placeLabel(book.chapters, tOf(edition, returnTo), tOf(edition, returnEnd.current ?? returnTo))}
-            elsewhere={elsewhere}
-            onBack={() => {
-              const to = returnTo;
-              endLook();
-              // Back where you were, as if opened there: your place stays to the character.
-              void viewRef.current?.display(place.current ?? to, 'open');
-            }}
-            onStay={readFromHere}
-            {...(playing ? { onFollow: resumeFollowing } : {})}
-          />
-        ) : playing && (!following || looking.current) ? (
-          <button type="button" className="btn btn-small follow-chip" data-testid="follow-audio" onClick={resumeFollowing}>
-            <Icon name="headphones" size={16} /> Follow the narrator
-          </button>
-        ) : playing && narration?.state === 'before' ? (
-          <span className="follow-chip follow-note small" data-testid="narration-before" role="status">
-            <Icon name="headphones" size={16} /> Before the text: the narrator begins on this page
-          </span>
-        ) : null}
       </div>
 
       <div className="reader-area">
@@ -1008,10 +1044,19 @@ export function EpubReader({ book, edition, publication, start, startSource, sta
           className="epub-viewport"
           style={geometry ? { width: geometry.width + geometry.gap, height: geometry.height } : undefined}
           onClick={(e) => {
+            // The margins beside the text: the same strips as on the text itself (D366).
             if (e.target !== e.currentTarget) return;
+            // With a passage selected, a tap beside the text puts the selection away and no more.
+            if (selection) {
+              viewRef.current?.clearSelection();
+              setSelection(null);
+              return;
+            }
             const rect = e.currentTarget.getBoundingClientRect();
-            if (e.clientX - rect.left < rect.width / 2) void viewRef.current?.prev();
-            else void viewRef.current?.next();
+            const zone = tapZone(e.clientX - rect.left, rect.width);
+            if (zone === 'prev') void viewRef.current?.prev();
+            else if (zone === 'next') void viewRef.current?.next();
+            else setChrome((c) => !c);
           }}
         >
           <div ref={trackRef} className="epub-track" style={geometry ? { left: geometry.left } : undefined}>
@@ -1022,7 +1067,7 @@ export function EpubReader({ book, edition, publication, start, startSource, sta
               {narratedMarks.map((m) => (
                 <span key={m.key} className="readalong-mark" data-testid="readalong-mark" style={{ left: m.left, top: m.top, width: m.width, height: m.height, background: theme.selection }} />
               ))}
-              {underlines.map((u) => (
+              {quietUnderlines.map((u) => (
                 <span key={u.key} className="epub-underline" style={{ left: u.left, top: u.top, width: u.width, background: theme.mark }} />
               ))}
               {markers.map((m) => {
@@ -1088,7 +1133,7 @@ export function EpubReader({ book, edition, publication, start, startSource, sta
           onCloseChapterEnd={() => setChapterEnd(null)}
         />
         {readerAudio.docked ? (
-          <ReaderDock book={book} prev={prevButton} next={nextButton} info={pageInfo} onPlay={readerAudio.play} onStop={readerAudio.stop} onOpenPlayer={readerAudio.openPlayer} onVoiceMemo={(id) => setSheet([id])} />
+          <ReaderDock book={book} prev={prevButton} next={nextButton} info={pageInfo} onPlay={readerAudio.play} onStop={readerAudio.stop} onOpenPlayer={readerAudio.openPlayer} aside={followInDock ? <FollowChip compact onFollow={resumeFollowing} /> : null} />
         ) : (
           <>
             {prevButton}

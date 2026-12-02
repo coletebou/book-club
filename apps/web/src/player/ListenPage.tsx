@@ -420,7 +420,7 @@ export default function ListenPage() {
         ) : null}
         {cal.enabled && cal.clubId ? (
           <button type="button" className="icon-btn" aria-label={askByVoice ? 'Ask Cal by voice' : 'Ask Cal'} title={askByVoice ? 'Ask Cal by voice' : 'Ask Cal'} data-testid="cal-launcher" onClick={() => openCal(cal.clubId!, b.id, { voice: askByVoice })}>
-            <Icon name={askByVoice ? 'mic' : 'sparkle'} />
+            <Icon name="sparkle" />
           </button>
         ) : null}
       </header>

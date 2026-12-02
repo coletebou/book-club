@@ -73,7 +73,8 @@ export function CalLauncher() {
   const label = askByVoice ? 'Ask Cal by voice' : 'Ask Cal';
   return (
     <button type="button" className="cal-launcher" aria-label={label} title={onPlayer ? label : undefined} data-testid="cal-launcher" onClick={() => openCal(clubId, bookId, { voice: askByVoice })}>
-      <Icon name={askByVoice ? 'mic' : 'sparkle'} size={24} />
+      {/* The sparkle, also when he will listen (D369): the microphone is for your own voice notes. */}
+      <Icon name="sparkle" size={24} />
     </button>
   );
 }

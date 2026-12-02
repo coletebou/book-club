@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { BookProgress, CommentView, MemberProgress, Reaction } from '@bookclub/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { keys } from '../lib/queries';
-import { ChapterEndCard, MarkerSheet, NoteComposer, TocPanel, chapterEndInfo, firstTimeAtEnd, stillToCome } from './panels';
+import { DEFAULT_SETTINGS } from './epub/layout';
+import { ChapterEndCard, FollowChip, LookChip, MarkerSheet, NoteComposer, SelectionMenu, SettingsPanel, TocPanel, chapterEndInfo, dockedTop, firstTimeAtEnd, stillToCome, useBriefly } from './panels';
 
 beforeEach(() => localStorage.clear());
 afterEach(() => vi.restoreAllMocks());
@@ -346,3 +347,149 @@ describe('leaving a note from further on (fidelity review round 13, D69)', () =>
     expect(onSubmit.mock.calls[0]![0]).toMatchObject({ text: undefined, reaction: '😢', aboutHere: false });
   });
 });
+
+describe('the way back to the narrator (D368)', () => {
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  function Probe({ away }: { away: boolean }) {
+    return <output data-testid="said">{useBriefly(away, 6000) ? 'in words' : 'quietly'}</output>;
+  }
+
+  it('is said in words for six seconds each time you turn away from the narrator, then waits quietly', () => {
+    vi.useFakeTimers();
+    const { rerender } = render(<Probe away={false} />);
+    expect(screen.getByTestId('said').textContent).toBe('quietly');
+    rerender(<Probe away />);
+    expect(screen.getByTestId('said').textContent).toBe('in words');
+    act(() => void vi.advanceTimersByTime(5999));
+    expect(screen.getByTestId('said').textContent).toBe('in words');
+    act(() => void vi.advanceTimersByTime(1));
+    expect(screen.getByTestId('said').textContent).toBe('quietly');
+    // Following again, then away again: said again.
+    rerender(<Probe away={false} />);
+    rerender(<Probe away />);
+    expect(screen.getByTestId('said').textContent).toBe('in words');
+  });
+
+  it('sits in the header’s own row, where the title was, and follows when tapped', () => {
+    const onFollow = vi.fn();
+    render(<FollowChip onFollow={onFollow} />);
+    const chip = screen.getByRole('button', { name: 'Follow the narrator' });
+    // The row's middle is what shares the header with its buttons (app.css): the chip is in it.
+    expect(chip.parentElement?.className).toBe('reader-middle');
+    expect(chip.textContent).toBe('Follow the narrator');
+    fireEvent.click(chip);
+    expect(onFollow).toHaveBeenCalledTimes(1);
+  });
+
+  it('is a button of its own once it has been said, with the same name, and no longer takes the title’s place', () => {
+    const onFollow = vi.fn();
+    render(<FollowChip compact onFollow={onFollow} />);
+    const button = screen.getByRole('button', { name: 'Follow the narrator' });
+    expect(button.closest('.reader-middle')).toBeNull();
+    expect(button.textContent).toBe('');
+    fireEvent.click(button);
+    expect(onFollow).toHaveBeenCalledTimes(1);
+  });
+
+  it('during a look, is the look’s second way out, in the same row', () => {
+    render(<LookChip label="Chapter 6 · 46%" onBack={() => {}} onStay={() => {}} onFollow={() => {}} />);
+    expect(screen.getByTestId('follow-audio').textContent).toBe('Follow the narrator');
+    expect(screen.queryByTestId('read-from-here')).toBeNull();
+    cleanup();
+    render(<LookChip label="Chapter 6 · 46%" onBack={() => {}} onStay={() => {}} />);
+    expect(screen.getByTestId('read-from-here').textContent).toBe('Read from here');
+  });
+});
+
+describe('the reading faces in the reading settings (D371)', () => {
+  afterEach(cleanup);
+
+  it('offers a serif, a sans, a dyslexia-friendly face and the publisher’s own, each by name', () => {
+    render(<SettingsPanel settings={DEFAULT_SETTINGS} onChange={() => {}} onClose={() => {}} />);
+    const names = screen.getAllByRole<HTMLInputElement>('radio').filter((r) => r.name === 'font').map((r) => r.closest('label')?.textContent);
+    expect(names).toEqual(['AaSerifEB Garamond', 'AaSansAtkinson Hyperlegible', 'AaDyslexia-friendlyOpenDyslexic', 'AaPublisher’sThe book’s own']);
+    expect(screen.getByTestId<HTMLInputElement>('font-serif').checked).toBe(true);
+  });
+
+  it('changes only the face when one is chosen', () => {
+    const onChange = vi.fn();
+    render(<SettingsPanel settings={{ fontScale: 120, theme: 'sepia', lineHeight: 1.8, font: 'serif' }} onChange={onChange} onClose={() => {}} />);
+    fireEvent.click(screen.getByTestId('font-dyslexic'));
+    expect(onChange).toHaveBeenCalledWith({ fontScale: 120, theme: 'sepia', lineHeight: 1.8, font: 'dyslexic' });
+  });
+
+  it('shows each face in itself', () => {
+    render(<SettingsPanel settings={DEFAULT_SETTINGS} onChange={() => {}} onClose={() => {}} />);
+    const sample = (font: string) => (screen.getByTestId(`font-${font}`).closest('label')!.querySelector('.font-sample') as HTMLElement).style.fontFamily;
+    expect(sample('dyslexic')).toMatch(/^"?'?OpenDyslexic/);
+    expect(sample('sans')).toMatch(/Atkinson Hyperlegible Next Variable/);
+    expect(sample('publisher')).toBe('');
+  });
+});
+
+describe('the menu of a selected passage (D372)', () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+  const pointer = (coarse: boolean) => vi.stubGlobal('matchMedia', (query: string) => ({ matches: coarse && query === '(pointer: coarse)', addEventListener() {}, removeEventListener() {} }));
+  const inReader = (foot: { top: number; bottom: number } | null) => {
+    const rect = { left: 60, top: 300, width: 200, height: 48 };
+    const view = render(
+      <div className="reader">
+        <div className="reader-area">
+          <SelectionMenu rect={rect} onReact={() => {}} onNote={() => {}} />
+        </div>
+        {foot ? <footer className="reader-footer" /> : null}
+      </div>,
+    );
+    const footer = view.container.querySelector('.reader-footer');
+    if (footer && foot) footer.getBoundingClientRect = () => ({ ...foot, left: 0, right: 390, width: 390, height: foot.bottom - foot.top, x: 0, y: foot.top, toJSON() {} });
+    // jsdom lays nothing out: an offsetParent, as a browser gives the menu in the reading area.
+    const menu = screen.getByTestId('selection-menu');
+    const area: Element | null = view.container.querySelector('.reader-area');
+    Object.defineProperty(menu, 'offsetParent', { configurable: true, get: (): Element | null => area });
+    view.rerender(
+      <div className="reader">
+        <div className="reader-area">
+          <SelectionMenu rect={{ ...rect, top: rect.top + 1 }} onReact={() => {}} onNote={() => {}} />
+        </div>
+        {foot ? <footer className="reader-footer" /> : null}
+      </div>,
+    );
+    return screen.getByTestId('selection-menu');
+  };
+
+  it('on a touch screen is in the footer’s place, clear of the passage and the system’s own menu', () => {
+    pointer(true);
+    const menu = inReader({ top: 700, bottom: 844 });
+    expect(menu.className).toBe('selection-menu is-docked');
+    expect(menu.style.top).toBe('706px');
+    // Centred and kept inside the screen by the stylesheet, not by a left of its own.
+    expect(menu.style.left).toBe('');
+  });
+
+  it('floats by the passage where a mouse made the selection', () => {
+    pointer(false);
+    const menu = inReader({ top: 700, bottom: 844 });
+    expect(menu.className).toBe('selection-menu');
+    expect(menu.style.left).not.toBe('');
+  });
+
+  it('starts just inside the footer, and is held on screen by a footer shorter than itself', () => {
+    expect(dockedTop({ top: 700, bottom: 844 }, 50)).toBe(706);
+    // No audiobook and no home indicator: a 46 px footer under a 50 px menu.
+    expect(dockedTop({ top: 798, bottom: 844 }, 50)).toBe(790);
+  });
+
+  it('offers the six reactions and Note wherever it is', () => {
+    pointer(true);
+    const menu = inReader({ top: 700, bottom: 844 });
+    expect(within(menu).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent?.trim())).toEqual(['Shocked', 'Sad', 'Angry', 'Laughing', 'Love', 'Mind blown', 'Note']);
+  });
+});
+
