@@ -32,6 +32,12 @@ class Player {
   volume = 1;
   onended: (() => void) | null = null;
   onerror: (() => void) | null = null;
+  onpause: (() => void) | null = null;
+  /** As a browser's: not ended, and a length that is not known until it has loaded (a test sets one). */
+  ended = false;
+  duration = Number.NaN;
+  currentTime = 0;
+  playbackRate = 1;
   play = vi.fn().mockResolvedValue(undefined);
   pause = vi.fn();
   removeAttribute = vi.fn();
@@ -207,5 +213,168 @@ describe('an error while Cal is saying a sentence (F5)', () => {
     act(() => { ws.say({ type: 'speakingEnd' }); ws.say({ type: 'error', message: 'Cal had trouble with that. Try again.' }); });
     act(() => Player.last!.onerror?.());
     expect(result.current.error).toBe('Cal had trouble with that. Try again.');
+  });
+});
+
+describe('an error that waits for a clip that never ends (F5)', () => {
+  const failure = { type: 'error', message: 'Cal had trouble with that. Try again.' };
+  const stalled = async (options: { onTurnDone?: () => unknown } = {}) => {
+    vi.useFakeTimers();
+    const turn = await question(options);
+    clip(turn.ws, 0, 'He is late.');
+    clip(turn.ws, 1, 'He is very late.');
+    return turn;
+  };
+
+  it('says the error after a bound when the player is paused by the system and nothing ends', async () => {
+    const { result, ws } = await stalled();
+    act(() => { ws.say({ type: 'speakingEnd' }); ws.say(failure); });
+    expect(result.current.error).toBeNull();
+    act(() => { vi.advanceTimersByTime(29_000); });
+    expect(result.current.error).toBeNull();
+    act(() => { vi.advanceTimersByTime(2_000); });
+    expect(result.current.error).toBe(failure.message);
+    expect(result.current.replying).toBe(false);
+    expect(result.current.busy).toBe(false);
+  });
+
+  it('bounds a clip of a known length by what is left of it, at the speed it plays, and a margin', async () => {
+    const { result, ws } = await stalled();
+    const el = Player.last!;
+    el.duration = 6;
+    el.currentTime = 2;
+    el.playbackRate = 2;
+    act(() => { ws.say({ type: 'speakingEnd' }); ws.say(failure); });
+    // Four seconds of the clip left, said at double speed: two seconds, and five more.
+    act(() => { vi.advanceTimersByTime(6_900); });
+    expect(result.current.error).toBeNull();
+    act(() => { vi.advanceTimersByTime(200); });
+    expect(result.current.error).toBe(failure.message);
+  });
+
+  it('gives each clip its own bound, from when it starts, and says the error once', async () => {
+    const { result, ws } = await stalled();
+    act(() => { ws.say({ type: 'speakingEnd' }); ws.say(failure); });
+    act(() => { vi.advanceTimersByTime(20_000); });
+    act(() => Player.last!.onended?.());
+    // The second clip is playing: thirty seconds from now, not from the first clip's start.
+    act(() => { vi.advanceTimersByTime(29_000); });
+    expect(result.current.error).toBeNull();
+    act(() => { vi.advanceTimersByTime(2_000); });
+    expect(result.current.error).toBe(failure.message);
+    expect(result.current.words?.sentences ?? []).toEqual([]);
+    act(() => { vi.advanceTimersByTime(120_000); });
+    expect(result.current.error).toBe(failure.message);
+  });
+
+  it('lets no bound cut a clip that ends in time, and arms none when nothing waits', async () => {
+    const { result, ws } = await stalled();
+    act(() => { ws.say({ type: 'speakingEnd' }); ws.say(failure); });
+    act(() => { vi.advanceTimersByTime(10_000); });
+    act(() => Player.last!.onended?.());
+    act(() => { vi.advanceTimersByTime(10_000); });
+    act(() => Player.last!.onended?.());
+    expect(result.current.error).toBe(failure.message);
+    const quiet = await question();
+    act(() => quiet.ws.say(failure));
+    expect(quiet.result.current.error).toBe(failure.message);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('treats a pause that is not the listener’s as the reading being over: the error at once, and no answer held for ever', async () => {
+    const { result, ws } = await stalled();
+    act(() => { ws.say({ type: 'speakingEnd' }); ws.say(failure); });
+    const el = Player.last!;
+    // The end of a clip pauses the player first, with `ended` set: that is not a stall.
+    el.ended = true;
+    act(() => el.onpause?.());
+    expect(result.current.error).toBeNull();
+    el.ended = false;
+    act(() => el.onpause?.());
+    expect(result.current.error).toBe(failure.message);
+    expect(result.current.replying).toBe(false);
+  });
+
+  it('lets a paused clip end the reading when no error is waiting, so that the saved answer is not held back', async () => {
+    const { result, ws } = await stalled();
+    act(() => ws.say({ type: 'turnDone', outcome: 'answered', replyId: 'm_1' }));
+    expect(result.current.replying).toBe(true);
+    act(() => Player.last!.onpause?.());
+    expect(result.current.replying).toBe(false);
+    expect(result.current.error).toBeNull();
+    expect(result.current.words).toEqual({ sentences: ['He is late.'], replyId: 'm_1' });
+  });
+
+  it('does not hear its own pause when the listener stops Cal', async () => {
+    const { result, ws } = await stalled();
+    const el = Player.last!;
+    act(() => result.current.bargeIn());
+    expect(el.pause).toHaveBeenCalled();
+    expect(el.onpause).toBeNull();
+    act(() => ws.say({ type: 'turnDone', outcome: 'aborted' }));
+    expect(result.current.error).toBeNull();
+  });
+});
+
+describe('an error that is waiting when the listener stops Cal (F5)', () => {
+  const failure = { type: 'error', message: 'Cal’s answer is saved in this conversation. Read it there.', replyId: 'm_7' };
+
+  it('still shows the error: the turn failed, and the stop only ends the sound', async () => {
+    const { result, ws } = await question({ onTurnDone: () => undefined });
+    clip(ws, 0, 'He is late.');
+    act(() => { ws.say({ type: 'speakingEnd' }); ws.say(failure); });
+    expect(result.current.error).toBeNull();
+    act(() => result.current.bargeIn());
+    expect(result.current.error).toBe(failure.message);
+    expect(result.current.replying).toBe(false);
+    expect(result.current.words).toBeNull();
+  });
+
+  it('shows nothing when the listener stops Cal and no error was waiting, and shows it once only', async () => {
+    const { result, ws } = await question();
+    clip(ws, 0, 'He is late.');
+    act(() => result.current.bargeIn());
+    expect(result.current.error).toBeNull();
+    const failing = await question();
+    clip(failing.ws, 0, 'He is late.');
+    act(() => { failing.ws.say({ type: 'speakingEnd' }); failing.ws.say({ type: 'error', message: 'Cal had trouble with that. Try again.' }); });
+    act(() => failing.result.current.bargeIn());
+    act(() => failing.result.current.bargeIn());
+    expect(failing.result.current.error).toBe('Cal had trouble with that. Try again.');
+  });
+});
+
+describe('clips that do not play whole (F9)', () => {
+  it('shows no words for a clip whose speech failed, whose audio never came whole', async () => {
+    const { result, ws } = await question();
+    clip(ws, 0, 'He is late.');
+    // Clip 1 began, and the server could not finish it: no clipEnd, then the error.
+    act(() => { ws.say({ type: 'clipStart', seq: 1, text: 'This sentence was never said.' }); ws.say({ type: 'speakingEnd' }); ws.say({ type: 'error', message: 'Cal had trouble with that. Try again.' }); });
+    // Only the sentence that was said is there to read while the clip plays out; the failed one never is.
+    expect(result.current.words?.sentences).toEqual(['He is late.']);
+    expect(result.current.error).toBeNull();
+    act(() => Player.last!.onended?.());
+    expect(result.current.error).toBe('Cal had trouble with that. Try again.');
+    expect(result.current.words).toBeNull();
+  });
+
+  it('shows the words of a clip with no audio, and goes on to the next', async () => {
+    const { result, ws } = await question();
+    act(() => { ws.say({ type: 'clipStart', seq: 0, text: 'A quiet sentence.' }); ws.say({ type: 'clipEnd', seq: 0 }); });
+    expect(result.current.words?.sentences).toEqual(['A quiet sentence.']);
+    clip(ws, 1, 'A loud one.');
+    expect(result.current.words?.sentences).toEqual(['A quiet sentence.', 'A loud one.']);
+    expect(result.current.replying).toBe(true);
+  });
+
+  it('keeps the words already shown when the player refuses to play a clip, and ends the reply', async () => {
+    const { result, ws } = await question();
+    vi.stubGlobal('Audio', class extends Player { override play = vi.fn().mockRejectedValue(new Error('NotAllowedError')); });
+    await act(async () => { clip(ws, 0, 'He is late.'); });
+    expect(result.current.words?.sentences).toEqual(['He is late.']);
+    expect(result.current.replying).toBe(false);
+    act(() => ws.say({ type: 'speakingEnd' }));
+    act(() => ws.say({ type: 'turnDone', outcome: 'answered', replyId: 'm_1' }));
+    expect(result.current.words).toEqual({ sentences: ['He is late.'], replyId: 'm_1' });
   });
 });
