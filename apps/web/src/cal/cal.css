@@ -111,6 +111,53 @@
   position: absolute;
 }
 
+/* The listening level (D374): five bars beside "Listening…". A fixed box shorter than the line, so the status line keeps its height. */
+.cal-level {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  width: 24px;
+  height: 0.9em;
+  margin-left: 8px;
+  vertical-align: -0.1em;
+}
+
+.cal-level i {
+  flex: 1;
+  background: var(--gold-strong);
+  border-radius: 1px;
+  opacity: 0.25;
+  transition: opacity 80ms linear;
+}
+
+.cal-level i:nth-child(1) { height: 30%; }
+.cal-level i:nth-child(2) { height: 45%; }
+.cal-level i:nth-child(3) { height: 60%; }
+.cal-level i:nth-child(4) { height: 80%; }
+.cal-level i:nth-child(5) { height: 100%; }
+
+.cal-level[data-lit="1"] i:nth-child(-n + 1),
+.cal-level[data-lit="2"] i:nth-child(-n + 2),
+.cal-level[data-lit="3"] i:nth-child(-n + 3),
+.cal-level[data-lit="4"] i:nth-child(-n + 4),
+.cal-level[data-lit="5"] i:nth-child(-n + 5) {
+  opacity: 1;
+}
+
+/* High contrast: a forced background would match the page and hide the bars, so they draw in the text colour. */
+@media (forced-colors: active) {
+  .cal-level i {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cal-level i {
+    transition: none;
+  }
+}
+
 .cal-input {
   display: flex;
   flex: none;
