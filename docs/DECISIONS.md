@@ -7977,8 +7977,8 @@ Both player chapter lists (D254) scroll to and focus the current item when opene
 item provides the entry point if no chapter is active. The full player enables Tracks once the
 audiobook has loaded at its opening position. Opening the list leaves playback and the saved
 place alone, and the user can scroll or preview another chapter without automatic recentering
-during playback. The phone’s full list reserves space at the end so the floating Cal button
-stays clear of the focused chapter.
+during playback. The phone’s full list reserved space at the end so the floating Cal button
+stayed clear of the focused chapter; D365 took that button off the player, and the padding with it.
 
 **Rejected.** Opening at the top made someone deep into an audiobook scroll past chapters they
 had already heard. Following every chapter change would interrupt deliberate browsing.
@@ -9501,7 +9501,8 @@ Three leftovers of the voice-page audit (F18, F21, F22), none of which needed mo
    its end), and over a chapter of the open track list at 320 px: a button fixed to the screen's corner lands wherever a short or tall phone puts the player's own controls, and no
    offset is right for all of them. The player now has no floating button at any width. At 500 px and under (`NARROW_PLAYER_PX`) Ask Cal is
    a button among the player's tools (`.listen-tools`, with Chat, Speed, Sleep and Note here), the same place D173 gave Chat, with the
-   same `cal-launcher` test id and the same behaviour as the header button (voice when the device can, typed otherwise). From 501 px
+   same `cal-launcher` test id and the same behaviour as the header button (voice when the device can, typed otherwise, with the `talk` glyph of D364 for voice
+   and the sparkle for typed, in both places). From 501 px
    up it stays in the header as before; one place or the other at any width, never both. Every other page keeps the floating button: measured on the club home, chat, settings,
    next-book, book, history and settings pages at 320, 390, 768 and 1280 px, it covers no control at the top or the end of any page
    except a form's first fields on a 320 or 390 px phone when the page has not been scrolled (club settings, next book), which is
