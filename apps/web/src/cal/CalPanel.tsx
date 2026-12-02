@@ -363,12 +363,12 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
   // in the chat, so the answer replaces the words in one render (it is hidden in the list while they show), never twice and never neither.
   const words = voice.words;
   const reading = words && voiceThread === conversationId && (words.replyId === null || calTalking || !messages.some((m) => m.id === words.replyId)) ? words : null;
+  // Counted from the words that are shown, not the ones the hook holds: when the saved answer takes their place the count falls to zero, which
+  // scrolls once more (the answer can be the longer), where the hook's own count would not move at the swap.
   const wordCount = reading?.sentences.length ?? 0;
-  // The swap from the words to the saved answer changes the list's height too (the answer can be the longer), so it scrolls as well.
-  const swapped = !!reading;
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
-  }, [messages, streamed, view, wordCount, swapped]);
+  }, [messages, streamed, view, wordCount]);
   useEffect(() => {
     const list = listRef.current;
     if (list) return keepBottomVisibleOnResize(list);
