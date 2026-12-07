@@ -10,29 +10,70 @@ cd "$(dirname "$0")/.."
 # from the runner's cgroup instead. Vitest hands none of its own flags to its forks, so capping the
 # coordinator is safe. No resident package manager during the large fixtures.
 #
-# The runner's own processes take about 200 MB of the same cgroup, so no test file may come near
-# 800 MB. Three settings that leave every app limit as it is keep the heaviest under ~650 MB:
-# - two libuv threads: each sign-in checked against the 128 MB scrypt hash (N=2^17, r=8, also the
-#   dummy hash for unknown emails) holds its memory on a pool thread, and the sign-in limit tests
-#   fire them at once: 758 -> 507 MB for security.test.ts;
-# - two glibc malloc arenas instead of eight per core: freed worker-thread memory goes back
-#   instead of staying resident;
-# - a 4 MiB semi-space for every isolate's young generation (the app's workers set only
-#   old-generation limits, so this replaces none of them). These two: 815 -> 641 MB for
-#   readalong-limits.test.ts, a 400,000-word transcript read and lined up in worker threads.
-export UV_THREADPOOL_SIZE=2 MALLOC_ARENA_MAX=2 NODE_OPTIONS=--max-semi-space-size=4
+# Memory/worker sizing:
+# - On 1 GiB cgroup runners (TEST_CI_LOW_MEM=1 or < 4 GiB available), keep the tight 1-2 worker
+#   profile with UV_THREADPOOL_SIZE=2 and MALLOC_ARENA_MAX=2 so no file exceeds ~650 MB inside the
+#   1 GiB cgroup.
+# - On larger runners (such as GitHub-hosted ubuntu-latest: 4 vCPUs, 16 GiB RAM), scale workers up
+#   to CPU count (capped at 4, or TEST_CI_WORKERS). apps/server/vitest.config.ts already isolates
+#   the 4 timing-sensitive responsiveness files in a serial groupOrder: 1 project.
+
+avail_mib() {
+  local cg_limit="" host_kib="" host_bytes=""
+  if [[ -r /sys/fs/cgroup/memory.max ]]; then
+    cg_limit="$(cat /sys/fs/cgroup/memory.max 2>/dev/null || true)"
+  fi
+  if [[ "$cg_limit" =~ ^[0-9]+$ ]]; then
+    echo $((cg_limit / 1048576))
+    return
+  fi
+  if [[ -r /proc/meminfo ]]; then
+    host_kib="$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo 2>/dev/null || true)"
+    if [[ "$host_kib" =~ ^[0-9]+$ ]]; then
+      echo $((host_kib / 1024))
+      return
+    fi
+  fi
+  if command -v sysctl >/dev/null 2>&1; then
+    host_bytes="$(sysctl -n hw.memsize 2>/dev/null || true)"
+    if [[ "$host_bytes" =~ ^[0-9]+$ ]]; then
+      echo $((host_bytes / 1048576))
+      return
+    fi
+  fi
+  echo 1024
+}
+
+mem_mib="$(avail_mib)"
+low_mem=0
+if [[ "${TEST_CI_LOW_MEM:-0}" == 1 ]] || (( mem_mib < 4096 )); then
+  low_mem=1
+fi
+
+export NODE_OPTIONS=--max-semi-space-size=4
+if (( low_mem )); then
+  export UV_THREADPOOL_SIZE=2 MALLOC_ARENA_MAX=2
+  coord_heap=128
+  w_shared=2 w_epub=1 w_web=2 w_mobile=1 w_server=1
+else
+  workers="${TEST_CI_WORKERS:-}"
+  if ! [[ "$workers" =~ ^[1-9][0-9]*$ ]]; then
+    workers="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)"
+    [[ "$workers" =~ ^[1-9][0-9]*$ ]] || workers=2
+    (( workers <= 4 )) || workers=4
+  fi
+  coord_heap=256
+  w_shared="$workers" w_epub="$workers" w_web="$workers" w_mobile="$workers" w_server="$workers"
+fi
+
 # Each package's vitest.config.ts chooses its pool (forks everywhere but packages/shared's threads).
 run_suite() {
   local directory=$1 workers=$2; shift 2
-  (cd "$directory" && node --max-old-space-size=128 ../../node_modules/vitest/vitest.mjs run \
+  (cd "$directory" && node --max-old-space-size="$coord_heap" ../../node_modules/vitest/vitest.mjs run \
     --maxWorkers="$workers" "$@")
 }
-run_suite packages/shared 2
-run_suite packages/epub 1
-run_suite apps/web 2
-# The iOS app's own: the audio engine, and app.config.ts's updates and runtime version (D180),
-# which run the real expo-updates resolver in a child process, one at a time.
-run_suite apps/mobile 1
-# Two capped CPUs need longer to construct/align the largest fixtures; their own event-loop
-# assertions and the responsiveness project's serial group ordering remain unchanged.
-run_suite apps/server 1 --testTimeout=90000
+run_suite packages/shared "$w_shared"
+run_suite packages/epub "$w_epub"
+run_suite apps/web "$w_web"
+run_suite apps/mobile "$w_mobile"
+run_suite apps/server "$w_server" --testTimeout=90000
