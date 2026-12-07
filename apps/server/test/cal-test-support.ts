@@ -14,6 +14,9 @@ export function pauseFakeCalReply({ afterFirstCall = false, reportedUsage }: {
   const waiting = new Promise<void>((resolve) => { resume = resolve; });
   const finished = new Promise<void>((resolve) => { finish = resolve; });
   const model = DeterministicFakeChatModel.prototype;
+  // `original` is only ever called with an explicit `this` (or handed to mockImplementationOnce, which
+  // spies on the same prototype), so the unbound reference is safe.
+  // oxlint-disable-next-line typescript/unbound-method
   const original = model.stream;
   const delayed = vi.spyOn(model, 'stream');
   if (afterFirstCall) delayed.mockImplementationOnce(original);

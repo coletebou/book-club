@@ -3,7 +3,10 @@ import { expect, test } from '@playwright/test';
 import { allowCal, FIXTURES, aliceEpub, browserAs, clubWithAlice, makeClub, putProgress, serverPlace, uploadBook } from '../helpers/api';
 
 test('opening the playing CarPlay book from another title adopts its newer chapter and live position', async ({ browser }) => {
-  type NativeCommand = { type: string; position?: number; playbackRate?: number; at?: number; sleepCommandId?: string };
+  type NativeCommand = {
+    type: string; position?: number; playbackRate?: number; at?: number; sleepCommandId?: string; url?: string; queue?: unknown;
+    handoffQueue?: { bookId?: string; editionId?: string; userId?: string; tracks: { url?: string }[] };
+  };
   const club = await makeClub([]);
   const files = ['01 - The Beginning.mp3', '02 - The Middle.mp3'].map((name) => ({
     name, path: path.join(FIXTURES, 'audio/synthetic', name), type: 'audio/mpeg', role: 'track' as const,
@@ -32,14 +35,14 @@ test('opening the playing CarPlay book from another title adopts its newer chapt
       const status = { type: 'status', currentTime: openedAt, duration, paused: false,
         ended: false, playbackRate: playback.rate, readyState: 2 };
       Object.assign(window, { BookClubNative: { carPlayConnected: true, postMessage(json: string) {
-        const cmd = JSON.parse(json);
+        const cmd = JSON.parse(json) as NativeCommand;
         nativeCommands.push(cmd);
         if (cmd.type === 'load' && cmd.handoffQueue?.bookId === bookId && cmd.handoffQueue?.editionId === editionId
           && cmd.handoffQueue?.userId === userId && cmd.handoffQueue?.tracks[0]?.url === cmd.url
           && cmd.handoffQueue.tracks[1]?.url !== cmd.url) {
           queueMicrotask(() => {
             adopted = true;
-            send({ type: 'advanced', url: cmd.handoffQueue.tracks[1].url, handoff: openedAt, playback });
+            send({ type: 'advanced', url: cmd.handoffQueue!.tracks[1]!.url, handoff: openedAt, playback });
             send({ ...status, event: 'loadedmetadata' });
             send({ ...status, event: 'play' });
             send({ ...status, event: 'timeupdate' });
@@ -133,7 +136,7 @@ test('the Listen player sends embedded M4B chapters and their file offsets to Ca
     await page.addInitScript(() => {
       const device = window as Window & { carChapterQueue?: unknown };
       Object.assign(window, { BookClubNative: { carPlayConnected: true, postMessage(json: string) {
-        const cmd = JSON.parse(json);
+        const cmd = JSON.parse(json) as { type: string; queue?: unknown };
         if (cmd.type === 'queue' && cmd.queue) device.carChapterQueue = cmd.queue;
       } } });
     });

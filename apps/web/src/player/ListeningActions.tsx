@@ -14,6 +14,11 @@ import { useAudio } from './AudioProvider';
 import { listeningCaptureAllowed } from './native-bridge';
 import { trackLabel } from './tracks';
 
+/**
+ * Ask Cal about what you are hearing (D236). When he will listen for the question his sign is the
+ * talk glyph (D364), otherwise the sparkle: a microphone on these screens records your own voice
+ * note and nothing else (D369). In the reader's dock (`compact`) he is named, not a bare icon.
+ */
 export function AskListeningCal({ book, compact = false }: { book: BookDetail; compact?: boolean }) {
   const askByVoice = useCanAskCalByVoice();
   const label = askByVoice ? 'Ask Cal by voice' : 'Ask Cal';
@@ -40,7 +45,7 @@ export function AskListeningCal({ book, compact = false }: { book: BookDetail; c
   return (
     <button
       type="button"
-      className={compact ? 'icon-btn dock-cal' : 'btn btn-small'}
+      className={compact ? 'dock-cal' : 'btn btn-small'}
       aria-label={compact ? `${label} about the audiobook` : undefined}
       title={compact ? label : undefined}
       aria-busy={save.isPending || undefined}
@@ -52,7 +57,8 @@ export function AskListeningCal({ book, compact = false }: { book: BookDetail; c
         });
       }}
     >
-      <Icon name={askByVoice ? 'talk' : 'sparkle'} size={compact ? 20 : 16} />{compact ? null : label}
+      <Icon name={askByVoice ? 'talk' : 'sparkle'} size={16} />
+      {compact ? <span className="dock-cal-label">Cal</span> : label}
     </button>
   );
 }

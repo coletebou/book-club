@@ -10,7 +10,7 @@ test('install skips unused assets and keeps a downloaded book and its queued not
   const notes = async () => {
     const response = await club.owner.api.get(`/api/books/${book.id}/comments`);
     expect(response.ok()).toBe(true);
-    const comments: { text?: string }[] = await response.json();
+    const comments: { text?: string }[] = (await response.json()) as { text?: string }[];
     return comments.filter((comment) => comment.text === text);
   };
   try {

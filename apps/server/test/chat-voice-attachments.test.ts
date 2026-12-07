@@ -112,7 +112,7 @@ describe('chat voice attachments (D276)', () => {
     expect((await listener.post(chat(), { attachmentIds: [note.id] })).statusCode).toBe(400);
 
     const message = await speaker.json<ChatMessageView>(speaker.post(chat(), { bookId: book.id, spoilerUpToT: 0.6, attachmentIds: [note.id] }), 201);
-    expect(message).toMatchObject({ text: '', attachments: [{ id: note.id, kind: 'voice', url, durationMs: expect.any(Number) }] });
+    expect(message).toMatchObject({ text: '', attachments: [{ id: note.id, kind: 'voice', url, durationMs: (expect.any(Number) as unknown) }] });
     const history = await listener.json<{ messages: ChatMessageView[] }>(listener.get(`${chat()}?channel=${book.id}`), 200);
     const hidden = history.messages.find((m) => m.id === message.id);
     expect(hidden).toMatchObject({ hidden: true, attachments: [{ kind: 'voice' }] });
@@ -145,9 +145,9 @@ describe('chat voice attachments (D276)', () => {
     try {
       const invalid = await upload(speaker, Buffer.from('ID3 this is no audio recording'));
       expect(invalid).toMatchObject({ kind: 'voice', status: 'failed', error: 'That recording could not be read.' });
-      expect(warn).toHaveBeenCalledWith({ err: expect.objectContaining({
-        message: expect.stringMatching(/Invalid (?:argument|data found when processing input)$/i),
-      }) }, 'a chat recording could not be encoded');
+      expect(warn).toHaveBeenCalledWith({ err: (expect.objectContaining({
+        message: (expect.stringMatching(/Invalid (?:argument|data found when processing input)$/i) as unknown),
+      }) as unknown) }, 'a chat recording could not be encoded');
       expect((await speaker.post(chat(), { attachmentIds: [invalid.id] })).statusCode).toBe(400);
       expect((await speaker.get(`/media/chat/${invalid.id}`)).statusCode).toBe(404);
     } finally {
@@ -243,7 +243,7 @@ describe('chat voice attachments (D276)', () => {
     const codes = (await Promise.all([first, second, ...waiting])).map(({ statusCode }) => statusCode);
     expect(codes.sort()).toEqual([201, 201, 201, 201, 201, 201, 503]);
     expect(peak).toBe(2);
-    expect((await upload(refused!)).status).toBe('ready');
+    expect((await upload(refused)).status).toBe('ready');
   });
 
   it('admits complete bodies in order across clubs and cleans up cancelled or revoked waiters', async () => {

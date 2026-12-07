@@ -48,6 +48,8 @@ export default defineConfig({
           'landing/*.png', // Public previews load on request (D239).
           'fonts/italianno-latin-400-normal.woff2', // Available for future use (D247).
           'fonts/jetbrains-mono-latin-wght-normal.woff2',
+          'fonts/atkinson-hyperlegible-next-*.woff2', // A chosen reading face is kept on first use (D371).
+          'fonts/opendyslexic-*.woff2',
         ],
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
       },

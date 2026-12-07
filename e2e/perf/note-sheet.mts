@@ -327,7 +327,7 @@ try {
       return noteId;
     });
   });
-  const mediaNoteId = noteIds[0]!;
+  const mediaNoteId = noteIds[0];
   const audioFile = path.join(test.ctx.storage.tmpDir, 'note-window-fixture.mp3');
   await copyFile(path.resolve('fixtures/audio/alice-tiny/wonderland_ch_02_64kb.mp3'), audioFile);
   const clip = await adoptBlob(db, test.ctx.storage, audioFile, 'audio/mpeg');
@@ -371,7 +371,7 @@ try {
     const openPressure = startPressure();
     await marker.click();
     await page.waitForFunction(() => performance.getEntriesByName('note-sheet-paint').length > 0);
-    const open = await page.evaluate(() => performance.getEntriesByName('note-sheet-paint')[0]!.duration);
+    const open = await page.evaluate(() => performance.getEntriesByName('note-sheet-paint')[0].duration);
     const openPressurePercent = openPressure();
     const sheet = page.getByTestId('marker-sheet');
     const mountedFirst = await sheet.getByTestId('sheet-note').count();
@@ -395,9 +395,9 @@ try {
       } else {
         await expect(page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true })).toBeFocused();
         await checkKeyboard(page, total);
-        await checkTabAcrossHeldNotes(page, { before: noteIds[49]!, hidden: noteIds[50]!, lastHeld: noteIds[52]!, after: noteIds[53]! });
-        await checkConfirmOpener(page, noteIds[50]!);
-        await checkActiveNotes(page, noteIds[24]!, mediaNoteId, noteIds[8]!);
+        await checkTabAcrossHeldNotes(page, { before: noteIds[49], hidden: noteIds[50], lastHeld: noteIds[52], after: noteIds[53] });
+        await checkConfirmOpener(page, noteIds[50]);
+        await checkActiveNotes(page, noteIds[24], mediaNoteId, noteIds[8]);
         await checkFind(page, total, taskSeconds);
         await checkWindowTransition(page, api, test, edition.book_id, user.id, noteIds, taskSeconds);
       }

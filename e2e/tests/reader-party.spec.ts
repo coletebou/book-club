@@ -182,7 +182,7 @@ for (const { sleeper, hostOnly } of [
       const [hostSheet, guestSheet] = await Promise.all([openPausedPlayer(host), openPausedPlayer(guest)]);
       if (hostOnly) {
         await host.route(`**/api/books/${book.id}/party/start`, async (route) => {
-          const body = route.request().postDataJSON();
+          const body = route.request().postDataJSON() as { settings?: object };
           await route.continue({ postData: { ...body, settings: { ...body.settings, hostOnlyControls: true } } });
         });
       }
@@ -250,7 +250,7 @@ for (const { sleeper, hostOnly } of [
         await sleep.selectOption('track');
         const [seek] = await Promise.all([
           host.waitForResponse((response) => response.url().endsWith(`/api/books/${book.id}/party/control`) &&
-            response.request().postDataJSON()?.action === 'seek'),
+            (response.request().postDataJSON() as { action?: unknown } | null)?.action === 'seek'),
           hostSheet.getByTestId('sheet-scrubber').fill('12'),
         ]);
         expect(seek.ok()).toBe(true);
@@ -264,7 +264,7 @@ for (const { sleeper, hostOnly } of [
       let sharedCommands = 0;
       sleeperPage.on('request', (request) => {
         if (request.method() === 'POST' && request.url().endsWith(`/api/books/${book.id}/party/control`)) {
-          const body = request.postDataJSON();
+          const body = request.postDataJSON() as { fromTrack?: number };
           if (body.fromTrack === undefined) sharedCommands++;
         }
       });
@@ -320,7 +320,7 @@ test('only the host can change the room speed in its picker', async ({ browser }
     const [hostSheet, guestSheet] = await Promise.all([openPausedPlayer(host), openPausedPlayer(guest)]);
     const partyPath = `/api/books/${book.id}/party`;
     await host.route(`**${partyPath}/start`, async (route) => {
-      const body = route.request().postDataJSON();
+      const body = route.request().postDataJSON() as { settings?: object };
       await route.continue({ postData: { ...body, settings: { ...body.settings, hostOnlyControls: true } } });
     });
     await hostSheet.getByRole('button', { name: 'Listen together' }).click();
@@ -357,7 +357,7 @@ test('only the host can change the room speed in its picker', async ({ browser }
     await hostSpeedButton.click();
     const hostSpeed = host.getByRole('dialog', { name: 'Playback speed' });
     const [rate] = await Promise.all([
-      host.waitForResponse((response) => response.url().endsWith(`${partyPath}/control`) && response.request().postDataJSON()?.action === 'rate'),
+      host.waitForResponse((response) => response.url().endsWith(`${partyPath}/control`) && (response.request().postDataJSON() as { action?: unknown } | null)?.action === 'rate'),
       hostSpeed.getByTestId('speed-preset-1.25').click(),
     ]);
     expect(rate.ok()).toBe(true);
@@ -368,7 +368,7 @@ test('only the host can change the room speed in its picker', async ({ browser }
     await expect(preset).toBeEnabled();
     await expect(guestSpeed.getByTestId('speed-up')).toBeEnabled();
     const [handoff] = await Promise.all([
-      guest.waitForResponse((response) => response.url().endsWith(`${partyPath}/control`) && response.request().postDataJSON()?.action === 'rate'),
+      guest.waitForResponse((response) => response.url().endsWith(`${partyPath}/control`) && (response.request().postDataJSON() as { action?: unknown } | null)?.action === 'rate'),
       guestSpeed.getByTestId('speed-preset-1.5').click(),
     ]);
     expect(handoff.ok()).toBe(true);
@@ -446,7 +446,7 @@ for (const surface of ['full player', 'reader sheet'] as const) {
       if (surface === 'reader sheet') await guest.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
       const partyPath = `/api/books/${book.id}/party`;
       await host.route(`**${partyPath}/start`, async (route) => {
-        const body = route.request().postDataJSON();
+        const body = route.request().postDataJSON() as { settings?: object };
         await route.continue({ postData: { ...body, settings: { ...body.settings, hostOnlyControls: true } } });
       });
       await hostSheet.getByRole('button', { name: 'Listen together' }).click();
@@ -544,7 +544,7 @@ for (const surface of ['full player', 'reader sheet'] as const) {
       await expect(previous).toBeEnabled();
       await expect(sentence).toBeEnabled();
       const [seek] = await Promise.all([
-        guest.waitForResponse((res) => res.url().endsWith(`${partyPath}/control`) && res.request().postDataJSON()?.action === 'seek'),
+        guest.waitForResponse((res) => res.url().endsWith(`${partyPath}/control`) && (res.request().postDataJSON() as { action?: unknown } | null)?.action === 'seek'),
         next.click(),
       ]);
       expect(seek.ok()).toBe(true);
@@ -552,7 +552,7 @@ for (const surface of ['full player', 'reader sheet'] as const) {
       await expect(audio).toHaveAttribute('src', /\/tracks\/2$/);
       await expect(play).toBeEnabled();
       const [start] = await Promise.all([
-        guest.waitForResponse((res) => res.url().endsWith(`${partyPath}/control`) && res.request().postDataJSON()?.action === 'play'),
+        guest.waitForResponse((res) => res.url().endsWith(`${partyPath}/control`) && (res.request().postDataJSON() as { action?: unknown } | null)?.action === 'play'),
         play.click(),
       ]);
       expect(start.ok()).toBe(true);
@@ -578,7 +578,7 @@ test('a sleeping guest can wake locally while the host-only room is paused', asy
     const [hostSheet, guestSheet] = await Promise.all([openPausedPlayer(host), openPausedPlayer(guest)]);
     const partyPath = `/api/books/${book.id}/party`;
     await host.route(`**${partyPath}/start`, async (route) => {
-      const body = route.request().postDataJSON();
+      const body = route.request().postDataJSON() as { settings?: object };
       await route.continue({ postData: { ...body, settings: { ...body.settings, hostOnlyControls: true } } });
     });
     await hostSheet.getByRole('button', { name: 'Listen together' }).click();
@@ -684,7 +684,7 @@ for (const { surface, delayedFile } of [
       }, { testId: playTestId, delay: delayedFile });
       const partyPath = `/api/books/${book.id}/party`;
       await host.route(`**${partyPath}/start`, async (route) => {
-        const body = route.request().postDataJSON();
+        const body = route.request().postDataJSON() as { settings?: object };
         await route.continue({ postData: { ...body, settings: { ...body.settings, hostOnlyControls: true } } });
       });
       await hostSheet.getByRole('button', { name: 'Listen together' }).click();
@@ -782,7 +782,7 @@ test('a guest can retry the current room file when its download failed', async (
     const [hostSheet, guestSheet] = await Promise.all([openPausedPlayer(host), openPausedPlayer(guest)]);
     const partyPath = `/api/books/${book.id}/party`;
     await host.route(`**${partyPath}/start`, async (route) => {
-      const body = route.request().postDataJSON();
+      const body = route.request().postDataJSON() as { settings?: object };
       await route.continue({ postData: { ...body, settings: { ...body.settings, hostOnlyControls: true } } });
     });
     let chapterAvailable = false;
@@ -808,7 +808,7 @@ test('a guest can retry the current room file when its download failed', async (
     const error = guestSheet.getByText('This track could not be played.');
     await expect(error).toBeVisible();
     const [seek] = await Promise.all([
-      host.waitForResponse((res) => res.url().endsWith(`${partyPath}/control`) && res.request().postDataJSON()?.position === 8),
+      host.waitForResponse((res) => res.url().endsWith(`${partyPath}/control`) && (res.request().postDataJSON() as { position?: unknown } | null)?.position === 8),
       hostSheet.getByTestId('sheet-scrubber').fill('8'),
     ]);
     expect(seek.ok()).toBe(true);

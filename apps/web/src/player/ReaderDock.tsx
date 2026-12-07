@@ -12,7 +12,6 @@ import { useAudio, useAudioNowPlaying, useAudioState, useAudioTransportPlaying }
 import { AskListeningCal, ListeningNote, ListeningReactions } from './ListeningActions';
 import { ListeningChapterList, UpcomingChapter } from './ListeningChapterList';
 import { listeningCaptureAllowed, useListeningCaptureAllowed } from './native-bridge';
-import { AudioVoiceMemo } from '../components/QuickVoiceMemo';
 import { atBookStart, chapterStep, chapterStops } from './now-playing';
 import { PassingReactions } from './PassingReactions';
 import { ReadAlongPanel } from './ReadAlong';
@@ -63,9 +62,11 @@ function Scrubber({ book, testId, className }: { book: BookDetail; testId: strin
 /**
  * The audiobook over the page, docked in a reader's footer (D194; text first, D197). The scrubber
  * across its top; Stop, the page numbers (`info`) and Now in this book; the page arrows (`prev`,
- * `next`) at the ends of its controls. Ask Cal fits beside Now in this book (D236).
+ * `next`) at the ends of its controls. Ask Cal, by name, fits beside Now in this book (D236). No
+ * microphone here: the reader's one is in its header (D369). `aside`: what the reader has to put
+ * beside Now in this book for the moment (the way back to the narrator, D368).
  */
-export function ReaderDock({ book, prev, next, info, onPlay, onStop, onOpenPlayer, onVoiceMemo }: { book: BookDetail; prev: ReactNode; next: ReactNode; info: ReactNode; onPlay: () => void; onStop: () => void; onOpenPlayer: () => void; onVoiceMemo: (id: string) => void }) {
+export function ReaderDock({ book, prev, next, info, aside, onPlay, onStop, onOpenPlayer }: { book: BookDetail; prev: ReactNode; next: ReactNode; info: ReactNode; aside?: ReactNode; onPlay: () => void; onStop: () => void; onOpenPlayer: () => void }) {
   const audio = useAudio();
   const { canSeek, canPlayPause, roomNeedsPlayTap } = useAudioNowPlaying();
   const playing = useAudioTransportPlaying();
@@ -93,13 +94,17 @@ export function ReaderDock({ book, prev, next, info, onPlay, onStop, onOpenPlaye
           <Icon name="close" size={18} />
         </button>
         <div className="dock-info">{info}</div>
-        <AskListeningCal book={book} compact />
-        <AudioVoiceMemo bookId={book.id} onSaved={onVoiceMemo} testId="quick-voice-memo-dock" />
+        {aside}
         <button type="button" className="icon-btn dock-expand" aria-label="Open Now in this book" aria-expanded={open} onClick={() => setOpen(true)} data-testid="dock-expand">
           <Icon name="expand" size={20} />
         </button>
       </div>
       <div className="dock-controls footer-player">
+        {/* The speed and Cal, each by name, either side of the three that move the narrator: Play
+            stays in the middle whatever is beside it (D369). */}
+        <div className="dock-side">
+          <SpeedSlot compact />
+        </div>
         {/* "What did they say?": back a little without leaving the page (D186). */}
         <button type="button" className="icon-btn" aria-label={`Back ${SKIP_BACK_SECONDS} seconds`} onClick={() => audio.seekBy(-SKIP_BACK_SECONDS)} disabled={!canSeek} data-testid="footer-skip-back">
           <Icon name="back15" size={20} />
@@ -118,7 +123,9 @@ export function ReaderDock({ book, prev, next, info, onPlay, onStop, onOpenPlaye
         <button type="button" className="icon-btn" aria-label={`Forward ${SKIP_FORWARD_SECONDS} seconds`} onClick={() => audio.seekBy(SKIP_FORWARD_SECONDS)} disabled={!canSeek} data-testid="footer-skip-forward">
           <Icon name="fwd30" size={20} />
         </button>
-        <SpeedSlot compact />
+        <div className="dock-side">
+          <AskListeningCal book={book} compact />
+        </div>
       </div>
       {next}
       {state.error && !open ? <p className="form-error" role="alert">{state.error}</p> : null}
@@ -233,7 +240,7 @@ export function NowPlayingSheet({ book, onTogglePlayback, onClose, onStop, onOpe
         </div>
         {!canSeek ? <p className="small muted">Only the host controls playback for the room.</p> : null}
         <UpcomingChapter id={upcomingId} title={next?.title} />
-        <div className="listen-tools">
+        <div className="listen-tools listen-settings">
           <button type="button" className="btn btn-small" disabled={inParty} aria-expanded={showChapters && !inParty} aria-controls={showChapters && !inParty ? chaptersId : undefined} onClick={() => setShowChapters(!showChapters)}>
             <Icon name="toc" size={16} /> Chapters
           </button>
@@ -262,7 +269,7 @@ export function NowPlayingSheet({ book, onTogglePlayback, onClose, onStop, onOpe
             <ListeningChapterList edition={edition} chapters={book.chapters} track={state.track} ms={ms} onLook={(track, seconds) => audio.look(track, seconds)} />
           </section>
         ) : null}
-        <div className="listen-tools" role="group" aria-label="At this moment">
+        <div className="listen-tools listen-moment" role="group" aria-label="At this moment">
           <AskListeningCal book={book} />
           <button type="button" className="btn btn-small" onClick={() => openNote(false)}>
             <Icon name="quill" size={16} /> Note here

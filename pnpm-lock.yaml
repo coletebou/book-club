@@ -426,6 +426,9 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@fontsource-variable/atkinson-hyperlegible-next':
+        specifier: 5.3.0
+        version: 5.3.0
       '@fontsource-variable/eb-garamond':
         specifier: 5.3.0
         version: 5.3.0
@@ -436,6 +439,9 @@ importers:
         specifier: 5.3.0
         version: 5.3.0
       '@fontsource/italianno':
+        specifier: 5.3.0
+        version: 5.3.0
+      '@fontsource/opendyslexic':
         specifier: 5.3.0
         version: 5.3.0
       '@testing-library/dom':
@@ -1653,6 +1659,9 @@ packages:
   '@fastify/websocket@11.3.4':
     resolution: {integrity: sha512-firnJtEOv6pfdoXIzFDMbd+omgWwFNfLtdM8JejNFr/9lT/9DHkEhjTShuRFeE4phqrevD2B3JRW0v6uyzWhHQ==}
 
+  '@fontsource-variable/atkinson-hyperlegible-next@5.3.0':
+    resolution: {integrity: sha512-UnLzNUy1RWoLDfydAatP4NaRm99X/WbQEph7q/PymJnCFIOOwKOx3pBmp5ys8trO0dM+CKGuJgeZP9fAR4mQpA==}
+
   '@fontsource-variable/eb-garamond@5.3.0':
     resolution: {integrity: sha512-656OJsA9Vv24yhqRZFEzXnzS2AYgKdEILLgHJYLzzXndgcWFKfSXFqzbRI5/6Yk1Yt7UfWrUeppE5nRQPQMwlQ==}
 
@@ -1664,6 +1673,9 @@ packages:
 
   '@fontsource/italianno@5.3.0':
     resolution: {integrity: sha512-zbI5nY80P4BB1OppKFFnUs8vMKgrbQW1zI0LQ74KR5sD6lmczcJdimM9X7TDIo3auanCRqgYpNSMH341v+7C/Q==}
+
+  '@fontsource/opendyslexic@5.3.0':
+    resolution: {integrity: sha512-BVYIW/ghc1U2iAghhYTN+GFWiZ3lnCy8Jf2KkZC23aHQHBNcMqKT718zckfqVxRx4qsXJmIMPWvczirRuhmtsg==}
 
   '@formatjs/ecma402-abstract@2.3.6':
     resolution: {integrity: sha512-HJnTFeRM2kVFVr5gr5kH1XP6K0JcJtE7Lzvtr3FS/so5f1kpsqqqxy5JF+FRaO6H2qmcMfAUIox7AJteieRtVw==}
@@ -7514,6 +7526,8 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
+  '@fontsource-variable/atkinson-hyperlegible-next@5.3.0': {}
+
   '@fontsource-variable/eb-garamond@5.3.0': {}
 
   '@fontsource-variable/jetbrains-mono@5.3.0': {}
@@ -7521,6 +7535,8 @@ snapshots:
   '@fontsource/cinzel@5.3.0': {}
 
   '@fontsource/italianno@5.3.0': {}
+
+  '@fontsource/opendyslexic@5.3.0': {}
 
   '@formatjs/ecma402-abstract@2.3.6':
     dependencies:

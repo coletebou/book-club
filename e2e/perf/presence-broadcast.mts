@@ -30,7 +30,7 @@ try {
       if (typeof value === 'object' && value !== null && 'type' in value && value.type === 'presence:update') {
         serializations++;
       }
-      return Reflect.apply(stringify, JSON, [value, ...options]);
+      return Reflect.apply(stringify, JSON, [value, ...options]) as string;
     };
     try {
       test.ctx.hub.announce(club.id, user.id);
