@@ -50,12 +50,14 @@ if [[ "${TEST_CI_LOW_MEM:-0}" == 1 ]] || (( mem_mib < 4096 )); then
   low_mem=1
 fi
 
-export NODE_OPTIONS=--max-semi-space-size=4
 if (( low_mem )); then
-  export UV_THREADPOOL_SIZE=2 MALLOC_ARENA_MAX=2
+  export UV_THREADPOOL_SIZE=2 MALLOC_ARENA_MAX=2 NODE_OPTIONS=--max-semi-space-size=4
   coord_heap=128
   w_shared=2 w_epub=1 w_web=2 w_mobile=1 w_server=1
 else
+  # Keep NODE_OPTIONS free of --max-old-space-size so Worker resourceLimits stay intact,
+  # and leave the young-generation semi-space at V8's default (4 MiB caused extra GC in web).
+  unset NODE_OPTIONS
   workers="${TEST_CI_WORKERS:-}"
   if ! [[ "$workers" =~ ^[1-9][0-9]*$ ]]; then
     workers="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)"
