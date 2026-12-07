@@ -75,8 +75,8 @@ export default function ListenPage() {
   const listeningRef = useRef({ userId: session.data?.user?.id, settings: listeningSettings.data });
   listeningRef.current = { userId: session.data?.user?.id, settings: listeningSettings.data };
   const presence = useClubPresence(book.data?.clubId);
-  // Ask Cal from the player's own header (D170): no floating button here, where it would sit over
-  // Play or the scrubber.
+  // Ask Cal from the player's own header (D170), or among its tools on a portrait phone (D365): no
+  // floating button here, where it would sit over Play, the scrubber or the Sleep selector.
   const cal = useClubCalContext();
   const askByVoice = useCanAskCalByVoice();
   // A portrait phone's header has no room left for Chat beside Track list (app.css, D170, D173):
@@ -418,9 +418,9 @@ export default function ListenPage() {
             ) : null}
           </button>
         ) : null}
-        {cal.enabled && cal.clubId ? (
+        {cal.enabled && cal.clubId && !narrowPlayer ? (
           <button type="button" className="icon-btn" aria-label={askByVoice ? 'Ask Cal by voice' : 'Ask Cal'} title={askByVoice ? 'Ask Cal by voice' : 'Ask Cal'} data-testid="cal-launcher" onClick={() => openCal(cal.clubId!, b.id, { voice: askByVoice })}>
-            <Icon name="sparkle" />
+            <Icon name={askByVoice ? 'talk' : 'sparkle'} />
           </button>
         ) : null}
       </header>
@@ -536,6 +536,13 @@ export default function ListenPage() {
                   {chatUnread.data.unread}
                 </span>
               ) : null}
+            </button>
+          ) : null}
+          {/* A portrait phone's header has no room for Cal (D170), and a floating button sat over the Sleep selector
+              (D365): his button is one of the tools here, the way Chat's is. */}
+          {narrowPlayer && cal.enabled && cal.clubId ? (
+            <button type="button" className="btn btn-small" aria-label={askByVoice ? 'Ask Cal by voice' : 'Ask Cal'} data-testid="cal-launcher" onClick={() => openCal(cal.clubId!, b.id, { voice: askByVoice })}>
+              <Icon name={askByVoice ? 'talk' : 'sparkle'} size={16} /> Ask Cal
             </button>
           ) : null}
           {/* Only once this book is in the player (D195): a speed chosen sooner would be the book

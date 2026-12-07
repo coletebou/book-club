@@ -109,6 +109,8 @@ Learned from a pass over the whole suite, which kept almost every test and remov
 - `dev-stack.sh` does not watch for changes: restart it after any server or web change. Its `stop`
   finds the process with `ss` (Linux only). On macOS, kill the listener on your port with
   `lsof -ti tcp:<port> -sTCP:LISTEN`, after checking that the process belongs to your checkout.
+- `dev-stack.sh` does not pass the shell's paid provider keys to the server (it prints the names it
+  dropped); set `DEV_REAL_PROVIDERS=1` for a stack that should call the real providers.
 - Demo sign-ins are in the README. Cal runs as a stand-in in the demo and needs no API key.
 - Native iOS builds (`expo prebuild`, Xcode) are slow and heavy. Do them only when native code or
   `app.config.ts` changes; see [apps/mobile/README.md](apps/mobile/README.md).

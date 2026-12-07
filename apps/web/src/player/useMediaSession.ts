@@ -1,6 +1,6 @@
 import { type RefObject, useEffect } from 'react';
 import { SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS } from '@bookclub/shared';
-import { isIos } from '../components/InstallHint';
+import { isIos } from '../lib/ios';
 import { lockScreenActions } from './media';
 import { chapterStep, chapterStops, nowPlayingMetadata, positionStateOf } from './now-playing';
 import type { AudioController, AudioState } from './AudioProvider';

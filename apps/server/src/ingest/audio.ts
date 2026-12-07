@@ -217,6 +217,23 @@ export function looksLikeAudio(head: Uint8Array): boolean {
   return false;
 }
 
+/**
+ * The concrete audio type a recording's first bytes say it is, or null: the same signatures
+ * `looksLikeAudio` accepts, each with the type a browser expects to be served under. A wildcard
+ * such as `audio/*` is not a type a browser can play from.
+ */
+export function audioMimeFromHead(head: Uint8Array): string | null {
+  const ascii = (start: number, len: number) => String.fromCharCode(...head.subarray(start, start + len));
+  if (ascii(0, 3) === 'ID3') return 'audio/mpeg';
+  if (head[0] === 0xff && head[1] !== undefined && (head[1] & 0xe0) === 0xe0) return 'audio/mpeg'; // MPEG frame sync
+  if (ascii(4, 4) === 'ftyp') return 'audio/mp4';
+  if (ascii(0, 4) === 'OggS') return 'audio/ogg';
+  if (ascii(0, 4) === 'fLaC') return 'audio/flac';
+  if (ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WAVE') return 'audio/wav';
+  if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return 'audio/webm'; // WebM/Matroska
+  return null;
+}
+
 export function looksLikePdf(head: Uint8Array): boolean {
   // "%PDF-" may be preceded by a little junk in the first KB.
   const text = String.fromCharCode(...head.subarray(0, Math.min(head.length, 1024)));

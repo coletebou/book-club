@@ -1,4 +1,4 @@
-import { calEffortDisabledReason, inheritedCalDirectModelDisabledReason, type CalBackendChoice, type CalBackendField, type CalBackendPatch, type CalBackendStatus, type CalBackendValue } from '@bookclub/shared';
+import { CAL_VOICE_OUTCOMES, calEffortDisabledReason, inheritedCalDirectModelDisabledReason, type CalBackendChoice, type CalBackendField, type CalBackendPatch, type CalBackendStatus, type CalBackendValue, type CalVoiceErrorClass, type CalVoiceErrorStage, type CalVoiceOutcome, type CalVoiceOutcomeWindow, type CalVoiceSurface } from '@bookclub/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { Link } from 'react-router';
@@ -186,6 +186,61 @@ function CalBackendAudit({ audit }: { audit: CalBackendStatus['audit'] }) {
   );
 }
 
+const OUTCOME_LABELS: Record<CalVoiceOutcome, string> = { answered: 'Answered', silent: 'Silent', stopped: 'Stopped', interrupted: 'Interrupted', failed: 'Failed' };
+const SURFACE_LABELS: Record<CalVoiceSurface, string> = { turn: 'Voice turn', dictation: 'Dictation', car: 'Spoken answer' };
+const STAGE_LABELS: Record<CalVoiceErrorStage, string> = { stt: 'Speech to text', tts: 'Text to speech', other: 'Model or other' };
+const CLASS_LABELS: Record<CalVoiceErrorClass, string> = {
+  timeout: 'Timed out', unreachable: 'Unreachable', refused: 'Refused (key, quota or budget)', rate_limited: 'Rate limited', upstream_5xx: 'Provider error (5xx)',
+  rejected: 'Request rejected (4xx)', unclear: 'Recording not understood', too_long: 'Recording too long', unknown: 'Unknown',
+};
+
+function VoiceWindow({ data }: { data: CalVoiceOutcomeWindow }) {
+  const { days, total, outcomes, failures, spokenCut } = data;
+  const failureRate = total === 0 ? null : Math.round((outcomes.failed / total) * 1000) / 10;
+  return (
+    <div className="stack" data-testid={`voice-outcomes-${days}`}>
+      <h3>Last {days} days</h3>
+      {total === 0 ? <p className="muted">No voice turns recorded.</p> : <>
+        <p>{total} {total === 1 ? 'turn' : 'turns'} · {failureRate}% failed</p>
+        <ul>{CAL_VOICE_OUTCOMES.map((outcome) => <li key={outcome}>{OUTCOME_LABELS[outcome]}: {outcomes[outcome]}</li>)}</ul>
+        {(spokenCut.tokens > 0 || spokenCut.characters > 0) && <p className="muted small">Spoken replies cut short: {spokenCut.characters} at the length cap, {spokenCut.tokens} for want of room.</p>}
+        {failures.length > 0 && <table>
+          <thead><tr><th>Where</th><th>Failed at</th><th>What</th><th>Provider</th><th>Count</th></tr></thead>
+          <tbody>{failures.map((f) => (
+            <tr key={`${f.surface}-${f.stage}-${f.errorClass}-${f.provider ?? ''}`}>
+              <td>{SURFACE_LABELS[f.surface]}</td><td>{STAGE_LABELS[f.stage]}</td><td>{CLASS_LABELS[f.errorClass]}</td><td>{f.provider ? labelFor(f.provider) : '—'}</td><td>{f.count}</td>
+            </tr>
+          ))}</tbody>
+        </table>}
+      </>}
+    </div>
+  );
+}
+
+/** How Cal's voice turns ended (D360): counts only, kept 90 days, so an error rate can be read after a deploy has replaced the logs. */
+function CalVoiceOutcomes({ viewerId }: { viewerId: string | undefined }) {
+  const report = useQuery({
+    queryKey: ['admin-cal-voice-outcomes', viewerId],
+    queryFn: ({ signal }) => api.calVoiceOutcomes(signal),
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    networkMode: 'always',
+    gcTime: 0,
+    retry: false,
+  });
+  return (
+    <section className="card stack">
+      <h2>Voice turns</h2>
+      {report.isPending ? <p role="status">Loading voice outcomes…</p> : report.isError || !report.data ? <p className="muted">Voice outcomes could not be loaded.</p> : <>
+        {report.data.windows.map((data) => <VoiceWindow key={data.days} data={data} />)}
+        <p className="muted small">Counts only: no member, club, conversation or words are kept, and the time only to the hour. Rows are removed after {report.data.retentionDays} days.</p>
+        <p className="muted small">Dictation and spoken answers are counted wherever the request ends. The voice socket is counted from the start of a turn: what it refuses before one (a rate limit, the monthly budget, a reply still pending) is not.</p>
+      </>}
+    </section>
+  );
+}
+
 export default function CalBackendPage() {
   const session = useSession();
   const queryClient = useQueryClient();
@@ -228,6 +283,7 @@ export default function CalBackendPage() {
           <FormError error={backend.error} />
           <CalBackendForm status={backend.data.settings} viewerId={viewerId} onSaved={applySaved} onStale={backend.refetch} />
           <CalBackendAudit audit={backend.data.settings.audit} />
+          <CalVoiceOutcomes viewerId={viewerId} />
         </>
       )}
     </div>

@@ -1,9 +1,13 @@
 /* Cal (Callimachus), D160-D169: kept in its own file per the look workstream's convention — every
    rule uses the shared design tokens from apps/web/src/styles/base.css, nothing hard-coded. */
 
+/* A fixed height, not the content's (U2 F18, D365): the panel's top edge used to move by up to 100px
+   at 1280 and 300px on a phone while a voice turn put its question, status and answer in, because
+   the sheet was only as tall as its messages. Now the message list takes what is left and scrolls. */
 .cal-modal {
   display: flex;
   flex-direction: column;
+  height: min(600px, 92dvh, calc(var(--seen-height, 100dvh) - 16px));
 }
 
 .cal-chat {
@@ -45,6 +49,13 @@
   white-space: pre-wrap;
 }
 
+.cal-msg .cal-voice-cut {
+  margin: 8px 0;
+  color: var(--text-muted);
+  font-size: 0.85em;
+  font-style: italic;
+}
+
 .cal-msg-user {
   align-self: flex-end;
   background: var(--gold-wash);
@@ -59,6 +70,17 @@
 
 .cal-msg-streaming {
   opacity: 0.85;
+}
+
+/* The live region Cal's words are read out from while he speaks (F9). Empty, it takes no room. With words in it, it is a column like the
+   list it sits in, so that their bubble is laid out as the saved answer's is: as wide as its text, to the left, up to the same width. */
+.cal-words:empty {
+  position: absolute;
+}
+
+.cal-words:not(:empty) {
+  display: flex;
+  flex-direction: column;
 }
 
 .cal-citations {
@@ -89,6 +111,53 @@
   position: absolute;
 }
 
+/* The listening level (D374): five bars beside "Listening…". A fixed box shorter than the line, so the status line keeps its height. */
+.cal-level {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  width: 24px;
+  height: 0.9em;
+  margin-left: 8px;
+  vertical-align: -0.1em;
+}
+
+.cal-level i {
+  flex: 1;
+  background: var(--gold-strong);
+  border-radius: 1px;
+  opacity: 0.25;
+  transition: opacity 80ms linear;
+}
+
+.cal-level i:nth-child(1) { height: 30%; }
+.cal-level i:nth-child(2) { height: 45%; }
+.cal-level i:nth-child(3) { height: 60%; }
+.cal-level i:nth-child(4) { height: 80%; }
+.cal-level i:nth-child(5) { height: 100%; }
+
+.cal-level[data-lit="1"] i:nth-child(-n + 1),
+.cal-level[data-lit="2"] i:nth-child(-n + 2),
+.cal-level[data-lit="3"] i:nth-child(-n + 3),
+.cal-level[data-lit="4"] i:nth-child(-n + 4),
+.cal-level[data-lit="5"] i:nth-child(-n + 5) {
+  opacity: 1;
+}
+
+/* High contrast: a forced background would match the page and hide the bars, so they draw in the text colour. */
+@media (forced-colors: active) {
+  .cal-level i {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cal-level i {
+    transition: none;
+  }
+}
+
 .cal-input {
   display: flex;
   flex: none;
@@ -110,7 +179,8 @@
   max-height: 140px;
 }
 
-.cal-mic.is-recording {
+.cal-mic.is-recording,
+.cal-mic.is-recording:hover {
   background: var(--danger);
   color: var(--on-gold);
 }

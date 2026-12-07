@@ -9,15 +9,15 @@ import { listeningCaptureAllowed } from '../player/native-bridge';
 import { stopCaptureOnCarPlay, stopCaptureWhenHidden } from '../lib/media-capture';
 import { useBook, useClubs, useSession } from '../lib/queries';
 import { calApi } from '../lib/cal-api';
-import { cancelCalVoiceLaunch, closeCal, openCal, useCalOpen, useCanAskCalByVoice } from './calStore';
+import { cancelCalVoiceLaunch, closeCal, openCal, useCalOpen } from './calStore';
 import './cal-launcher.css';
 import './cal.css';
 
 type CalDialogs = typeof import('./CalDialogs');
 
 /** A portrait phone's player header has no room left for a third button (app.css, D170) — nor,
- * since D173, for the fourth Chat would make it (ListenPage moves it into the player's own
- * content there instead, the way this file's floating launcher already takes Cal's place). */
+ * since D173, for the fourth Chat would make it. ListenPage moves both into the player's own
+ * content there, beside Speed and Sleep (D365: Cal's used to float over those). */
 export const NARROW_PLAYER_PX = 500;
 
 export function useNarrow(maxWidth: number): boolean {
@@ -53,27 +53,23 @@ export function useClubCalContext(): { clubId: string | undefined; bookId: strin
 /**
  * Cal, reachable from anywhere (D160): a floating button on every signed-in page except the
  * reader and the player (D170) — there it would either sit over the page's own controls (the
- * scrubber, Play) or cover the text itself, so those two pages offer "Ask Cal" from their own
- * header instead (EpubReader, PdfReader, ListenPage), opening this very same panel. Hidden
- * entirely, not just disabled, when the server has no ANTHROPIC_API_KEY (D160: "graceful
- * absence") or the page itself is a reader/player.
+ * scrubber, Play, the Sleep selector) or cover the text itself, so those two pages offer "Ask Cal"
+ * from their own header instead (EpubReader, PdfReader, ListenPage; a portrait phone's player puts
+ * it with its other tools, D365), opening this very same panel. Hidden entirely, not just
+ * disabled, when the server has no ANTHROPIC_API_KEY (D160: "graceful absence") or the page itself
+ * is a reader/player.
  */
 export function CalLauncher() {
   const location = useLocation();
   const { clubId, bookId, enabled } = useClubCalContext();
-  const narrowPlayer = useNarrow(NARROW_PLAYER_PX);
-  const canAskByVoice = useCanAskCalByVoice();
-  // The reader (/books/:id/read) and the player (/books/:id/listen) have their own header button
-  // — except a portrait phone's player, too narrow for a third header button (app.css, D170):
-  // there this floating one takes over instead, as it does everywhere outside the two readers.
+  // The reader (/books/:id/read) and the player (/books/:id/listen) have their own button, in the
+  // header or, on a portrait phone, with the player's tools (D365): never a floating one, which sat
+  // over the Sleep selector at 390px wide.
   const onReader = /^\/books\/[^/]+\/read(\/|$)/.test(location.pathname);
   const onPlayer = /^\/books\/[^/]+\/listen(\/|$)/.test(location.pathname);
-  if ((onReader || (onPlayer && !narrowPlayer)) || !clubId || !enabled) return null;
-  const askByVoice = onPlayer && canAskByVoice;
-  const label = askByVoice ? 'Ask Cal by voice' : 'Ask Cal';
+  if (onReader || onPlayer || !clubId || !enabled) return null;
   return (
-    <button type="button" className="cal-launcher" aria-label={label} title={onPlayer ? label : undefined} data-testid="cal-launcher" onClick={() => openCal(clubId, bookId, { voice: askByVoice })}>
-      {/* The sparkle, also when he will listen (D369): the microphone is for your own voice notes. */}
+    <button type="button" className="cal-launcher" aria-label="Ask Cal" data-testid="cal-launcher" onClick={() => openCal(clubId, bookId)}>
       <Icon name="sparkle" size={24} />
     </button>
   );
@@ -92,17 +88,28 @@ export function CalHost() {
   const isOpen = open !== null;
   const consent = useCalConsent(userId, isOpen);
   const audio = useAudioMaybe();
-  const [dialogs, setDialogs] = useState<CalDialogs | 'failed'>();
-  // Start loading dialog code alongside the consent check (D303).
+  const [dialogs, setDialogs] = useState<CalDialogs>();
+  // 'loading' is the first ask, 'retrying' a later one the member started with Try again. Both
+  // run `import('./CalDialogs')`; the failure sheet stays on screen through a retry so the
+  // button, and the keyboard focus on it, are not unmounted under the member (U2 F22).
+  const [load, setLoad] = useState<'loading' | 'failed' | 'retrying'>('loading');
+  const [attempt, setAttempt] = useState(0);
+  // Start loading dialog code alongside the consent check (D303). Each open of Cal with no code
+  // yet asks again, and so does each press of Try again (`attempt`): a new import(), never the
+  // rejected promise of the last one.
   useEffect(() => {
     if (!isOpen || dialogs) return;
     let active = true;
     void import('./CalDialogs').then(
       (loaded) => { if (active) setDialogs(loaded); },
-      () => { if (active) setDialogs('failed'); },
+      () => { if (active) setLoad('failed'); },
     );
     return () => { active = false; };
-  }, [isOpen, dialogs]);
+  }, [isOpen, dialogs, attempt]);
+  // Closing Cal forgets a failure: the next open shows "Opening Cal…" and asks for the code again.
+  useEffect(() => {
+    if (!isOpen) setLoad('loading');
+  }, [isOpen]);
   useEffect(() => {
     if (!open?.voice) return;
     const stopWatchingCar = stopCaptureOnCarPlay(cancelCalVoiceLaunch);
@@ -122,8 +129,32 @@ export function CalHost() {
     );
   }
   if (!consent.data.enabled) return <Modal title="Ask Cal" onClose={closeCal}><p>Cal is unavailable.</p></Modal>;
-  if (!dialogs) return <Modal title="Ask Cal" onClose={closeCal}><p role="status">Opening Cal…</p></Modal>;
-  if (dialogs === 'failed') return <Modal title="Ask Cal" onClose={closeCal}><p role="alert">Cal failed to load. Close and reopen Book Club to try again.</p></Modal>;
+  if (!dialogs && load === 'loading') return <Modal title="Ask Cal" onClose={closeCal}><p role="status">Opening Cal…</p></Modal>;
+  if (!dialogs) {
+    const retrying = load === 'retrying';
+    // The button stays mounted while the code is asked for again, `aria-disabled` rather than
+    // `disabled` so it keeps the focus (a disabled button drops it to the page behind).
+    return (
+      <Modal title="Ask Cal" onClose={closeCal}>
+        <p role="alert">Cal failed to load. Check your connection and try again.</p>
+        <button
+          type="button"
+          className="btn"
+          aria-disabled={retrying || undefined}
+          onClick={() => {
+            if (retrying) return;
+            setLoad('retrying');
+            setAttempt((n) => n + 1);
+          }}
+        >
+          {retrying ? 'Trying again…' : 'Try again'}
+        </button>
+        {/* Part of the first failure render and empty until a retry, so a screen reader hears the text arrive: the
+            button's own name changing is not reliably announced while it holds the focus and is `aria-disabled`. */}
+        <span role="status" className="visually-hidden">{retrying ? 'Trying again…' : ''}</span>
+      </Modal>
+    );
+  }
   const { CalConsentDialog, CalPanel } = dialogs;
   if (!consent.data.allowed) return <CalConsentDialog userId={userId} consent={consent.data} onClose={closeCal} />;
   return (

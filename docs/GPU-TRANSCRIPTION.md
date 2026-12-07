@@ -26,7 +26,7 @@ TRANSCRIBE_COMMAND =                172.17.0.1:8790  <--ssh -R-- 127.0.0.1:8791 
   answer for 90 s midway, as when the box stops under it) it becomes the local command instead,
   from the start. SIGTERM from the server cancels the remote job (`DELETE`) and exits 143; once it
   has fallen back, the local recogniser is the same process and gets the server's signals itself.
-  Voice notes (D-media) use the same command and the same path.
+  Voice notes (D143) use the same command and the same path.
 - `tools/align/transcribe_service.py` runs on the GPU box, on its loopback only. It is stdlib
   HTTP with a bearer token: `POST /jobs`, `PUT /jobs/<id>/tracks/<i>` (checked against the size
   and SHA-256 given), then it runs transcribe.py with `--out` and the tracks under their own base

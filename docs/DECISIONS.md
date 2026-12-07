@@ -2833,6 +2833,9 @@ Benchmarking effort went to the providers that actually fit the chosen architect
 the brief asked for real numbers against real APIs, not a guess from reputation; `cal-voice-bench.ts`
 exists specifically so this call is made from evidence.
 
+*Update 2026-12-01: `whisper-1` is what was measured above. The OpenAI speech-to-text adapter now sends
+`gpt-transcribe` (D280); `tts-1` and ElevenLabs' models are unchanged.*
+
 ## D168. Spend caps and rate limits: logged cost, a monthly cap per club, a per-minute cap per user
 
 **Decision.** Every embedding batch, chat turn, and voice STT/TTS call logs its cost
@@ -2861,6 +2864,16 @@ playback at a moment the listener did not choose, which is worse than making the
 **Rejected.** *Lowering volume instead of pausing*: still audible under Cal's voice, muddying both;
 full pause is simpler and matches the existing interruption behaviour. *Auto-resume*: a surprising
 autoplay the member did not ask for, especially were they to put the phone down mid-conversation.
+
+*Update 2026-12-01 (D355): the pause is no longer taken at `speakingStart` through `useAudio().pause()`.
+`usePauseAudiobookWhile(held, { resumeAlone: false })` holds the audiobook from the moment the listener
+starts a question (a push-to-talk press, or a hands-free session) until the reply is over, so the book is
+already paused when Cal speaks. A solo player still stays paused afterwards; a listening party rejoins the
+shared clock when the last hold lets go.*
+
+*Update 2026-12-01 (D363): the book does come back by itself in one case, when the server never heard a question (a refused
+microphone, a socket that did not open, an idle timeout). A turn that never happened is not an interruption the listener chose to
+extend; an answered turn still leaves the book paused, as above.*
 
 ---
 
@@ -7400,6 +7413,8 @@ last cover still decoded after scrolling into view.
 
 ## D273. Cal can wait for the end of a spoken question and listen again
 
+*Refined by D361: the microphone is held open through the reply, so the listener can speak over it.*
+
 **Decision.** Hands-free Cal keeps one voice connection across follow-up turns. The browser
 listens for the end of speech and sends one completed recording at a time. The server's
 `turnDone` message tells the browser when a quiet turn ends, when the answer is ready, or when
@@ -7421,7 +7436,7 @@ question or receive new audio. Revoking AI consent (D272) ends the connection be
 provider step or reply frame.
 
 The player and the reader's listening dock label the hands-free action "Ask Cal by voice" when
-capture is allowed. This includes the player's floating button in portrait.
+capture is allowed. This includes the player's button among its tools on a portrait phone (D365).
 When that book is loaded for listening, each spoken question waits for a confirmed place save
 before it is submitted. A reported CarPlay connection leaves the typed composer available.
 
@@ -7962,8 +7977,8 @@ Both player chapter lists (D254) scroll to and focus the current item when opene
 item provides the entry point if no chapter is active. The full player enables Tracks once the
 audiobook has loaded at its opening position. Opening the list leaves playback and the saved
 place alone, and the user can scroll or preview another chapter without automatic recentering
-during playback. The phone’s full list reserves space at the end so the floating Cal button
-stays clear of the focused chapter.
+during playback. The phone’s full list reserved space at the end so the floating Cal button
+stayed clear of the focused chapter; D365 took that button off the player, and the padding with it.
 
 **Rejected.** Opening at the top made someone deep into an audiobook scroll past chapters they
 had already heard. Following every chapter change would interrupt deliberate browsing.
@@ -8828,7 +8843,7 @@ turn in parallel with the first request*: it would put passages in front of the 
 changing what it sees and so how it answers, to save a tool call that takes 184 ms. *Starting a tool when its
 block closes rather than when the message ends*: the two are tens of milliseconds apart. *An output cap for
 speech* (CarPlay's 512): it does not move the first words, so it is left for its own change (a spoken reply has
-no cap today; thinking tokens count towards one). *Making the model say something while it looks things up*:
+no cap today; thinking tokens count towards one; update 2026-12-01: D357 is that change). *Making the model say something while it looks things up*:
 that is a change to the persona. *Fast mode on by default*: see above.
 
 **What this does not settle.** Fast mode shortens the thinking; it does not remove it, so a lookup turn is still
@@ -8842,6 +8857,681 @@ Tests: `anthropic.test.ts`, `cal-voice-stream.test.ts`, `mantle.test.ts`, web `u
 `oneMoment.test.ts`, `CalPanel.test.tsx` and shared `one-moment.test.ts`; benches `scripts/cal-turn-bench.ts`
 (it stops before a turn the cap cannot hold) and `e2e/perf/cal-voice-latency.mts` (its probe tells the cue
 from the reply and records when the cue starts to fade).
+
+## D357. A spoken turn has an upper bound: an output cap suited to speech, a cap on the characters read aloud, and a line that says so
+
+**Decision.** For the voice path only (text chat, CarPlay and Siri are as they were, D168 and D355), a spoken
+turn is bounded twice, and when either bound cuts a reply the listener is told in one short line instead of
+hearing it stop.
+
+1. `CAL_VOICE_MAX_OUTPUT_TOKENS` (from 512 to 16000; a value outside that, or not a whole number, stops the
+   server from starting) is the most tokens one model request of a spoken turn may write, thinking included.
+   Unset, which is the default, it follows the effort the turn runs at (the effective effort, so a change an
+   admin makes in Cal's settings counts): 2048 at `low`, then 2, 4, 6 and 8 times that at `medium`, `high`,
+   `xhigh` and `max` (4096, 8192, 12288, 16000), never above the model's own 16000 (`spokenTokenCap`). Only
+   `low` was measured; the others are a stated rule that gives more thinking more room, not a measurement. A
+   value set explicitly always wins, at every effort, and then the match with `CAL_EFFORT` is the operator's.
+   `runChatTurn` takes it as `maxRoundTokens` and sends it as `max_tokens` with adaptive
+   thinking and the configured effort kept: `maxOutputTokens` (CarPlay's 512) is a different thing, it drops
+   thinking, and this model cannot run without it (D355). Without the field the model's own 16000 stays. It is
+   per request, so a turn of six tool rounds can write at most six times as much: 12288 tokens at low, against 96000.
+2. `CAL_VOICE_MAX_SPOKEN_CHARS` (default 600 since 2026-12-01, first 2000; from 400 to 20000) is the most characters of one reply that are
+   read aloud. On the streamed path (D354) `StreamedSpeech` counts the pieces it is given (joined with a
+   space); the first piece that would pass the cap, and every piece after it, is dropped. On the whole-reply
+   path the text is cut after the last whole sentence that fits (`capSpoken`; a first sentence longer than the
+   cap is cut at a word, or before a surrogate pair, since there is no whole sentence to give, and a cut with
+   no stop is closed with one before the line). Pieces are usually sentences, so the cut falls mostly between
+   sentences (the splitter also ends the first piece at a clause break and cuts a run over 200 characters at
+   a space). The speech ends with the line: once it is queued the speaker is closed, so the last clip,
+   `speakingEnd` and with them the audio and playback the listener hears end at once, not when the model is done.
+   The model is not stopped: it goes on writing, and the stored reply and the text shown
+   in the chat are whole, which is what the line says ("The rest is in the chat"). The reply is stored only
+   when the model has finished, so `turnDone` (its `replyId`, and with it the client's hands-free listening
+   again) still comes when the model has finished writing, up to its token cap after the line was heard;
+   what waits on the model is the turn's end, not the speech. The spoiler gate, citations,
+   access and consent checks are not touched: the line is spoken as a clip like any other, so it is checked
+   before it is synthesized and it is logged in the cost log with the rest.
+3. A round that stops at `max_tokens` ends wherever the model was. `runChatTurn` reports it (`truncated`, and
+   the round's `stop_reason` to `onRoundEnd`); the splitter speaks the whole sentences written and drops the
+   fragment (`endRoundTruncated`; a last stop that is an abbreviation's or an initial's, "Dr." or "J.", does
+   not make a whole sentence, here and in `wholeSentences` alike; "version 3." does), the whole-reply path cuts at the last whole sentence (`wholeSentences`),
+   and one line follows. When the model ran out of room before one whole sentence, the line is different and
+   says so.
+4. The hand-off lines are the same text every time, plain, with no model call (so a cut turn costs no more
+   than the cap says and the text-to-speech cache holds them): after the character cap, "That is as much as I
+   will read aloud. The rest is in the chat."; after the token cut, "I had to stop there. Ask me to go on and
+   I will."; with nothing to read, "I ran out of room before I could answer. Please ask again, perhaps more
+   briefly." One line per turn: when both bounds cut, the character cap's is the one said. The line is not
+   counted in the cap, and it is English whatever the language of the reply.
+5. The cut is recorded where the turn's outcome already goes: `runVoiceTurn` returns `spokenCut:
+   'characters' | 'tokens'` (absent when the whole reply was read), `turnDone` carries it to the client (the
+   web client ignores fields it does not know), and an info line is logged. No migration: the cost log has no
+   column for an outcome, and the cost it holds (what was synthesized, what the model wrote) is already the
+   truth for a cut turn.
+6. A turn that wrote no text at all is stored as a reply with an empty text part, so the thread keeps its
+   place and the chat shows an empty bubble. `runChatTurn` leaves a history entry with no text out of what
+   the model is sent, since the provider refuses an empty message that is not the last. The question before it
+   stays, so two user messages follow each other, which the API accepts, and the next question is answered
+   with the unanswered one in view. Not checked against a real provider.
+
+**Chosen from data** (the real model, `claude-opus-5-5`, effort `low`, the voice benches of 2026-11-30 and 12-01; the raw runs are kept
+outside this repository). Output tokens per model request, thinking included: 18 requests over 13 turns,
+29 to 681 (the largest is the last round of a three-round recap); per turn 129 to 1028 in all. So 2048 is three
+times the largest request seen, cuts none of the 18, and lowers the worst case of one request from 16000 to
+2048. Characters of a spoken reply, 8 turns with stored text: 237, 379, 569, 724, 820, 837, 1311, 1428; ten
+turns of the baseline synthesized 7649 characters in all (mean 765); a real run, 1575 over three turns. So
+2000 is 1.4 times the longest and cuts none of the 8 (1500 would cut none either, 1000 would cut the two
+recaps). At the text-to-speech price in use (about 0.05 USD per 1000 characters on `eleven_flash_v2_5`) the worst
+case of one turn goes from about 64000 characters (a 16000 token reply at about 4 characters a token, about
+3.2 USD) to 2000 (about 0.10 USD).
+
+**What this does not settle.** Only effort `low` was measured. How long the model thinks on a hard question, or at
+`medium` and above, is not known, so the caps for those efforts (2, 4, 6 and 8 times 2048) are a rule that gives
+more thinking more room, not data, and a deep question can still end in the "ran out of room" line. A turn that
+wrote nothing readable is logged as its own case (a warning with the effort and the cap) so an operator can see it.
+Nor is it known how often real replies meet either cap once members use it. A piece that
+the splitter already cut inside one very long sentence (its 200-character rule) was spoken before the model ran
+out of room and cannot be taken back, so a token cut can follow half of such a sentence. The hand-off lines were
+written for English and no listener has heard them on a device. Reading a cut reply aloud does not stop the model,
+so a reply cut by the character cap is still paid for in full; stopping it early is a separate change, since the
+chat shows the whole reply.
+Tests: `spoken-cap.test.ts`, `speech-splitter.test.ts`, `cal-voice-stream.test.ts`, `anthropic.test.ts` and
+`mantle.test.ts` (the configuration).
+
+**Update 2026-12-01: the default is 600.** Driving the real Cal voice page (the U2 audit, finding F11) showed a 2000
+character reply is about two minutes of speech at a normal rate, with no Interrupt button in push-to-talk until F8 was
+fixed, and the campaign lead set the default to 600 characters (about 40 seconds), cut after a whole sentence as before.
+Against the eight replies measured above (237, 379, 569, 724, 820, 837, 1311, 1428 characters) 600 would have read the first
+three whole and cut the other five, so a recap or a long answer is now mostly read in the chat; the 2000 figure was chosen to
+cut none, and this one is chosen to be listened to, which is a product call, not a measurement. An operator who wants longer
+spoken replies sets `BOOKCLUB_CAL_VOICE_MAX_SPOKEN_CHARS` (400 to 20000). The cost ceiling of one turn falls with it, from about
+0.10 USD to about 0.03 USD at the price above. Where the voice stopped is now shown in the open chat: `turnDone` carries
+`spokenEnd`, the offset in the reply's text just after what was read, and the panel draws "The voice stopped here. The rest is
+in the text below." at that point in the reply it has open. The mark is kept in the page's memory by reply id, so the panel
+closed and opened again shows it; after a reload, or on another device, the reply is shown whole with no mark, because the stored
+reply has no field for it and this change adds no store.
+
+## D358. The voice path asks a failed provider once more, then a named second one, and says what failed
+
+**Decision.** A spoken turn's speech calls (D160, D167) are bounded, retried where that is safe, covered by a
+second provider the operator names, and when they fail the listener is told which kind of failure it was and what to
+do. The consent, access and spoiler checks, the model, the persona and what is logged are as they were (D168, D223,
+D354). The code is `cal/voice/errors.ts`, `provider-call.ts`, `resilient.ts` and the two providers.
+
+1. **Deadlines.** Speech to text has `CAL_STT_TIMEOUT_SECONDS` (default 20) for the request and its answer.
+   Text to speech has `CAL_TTS_TIMEOUT_SECONDS` (default 10) for the first audio of a sentence, one clock from the
+   request to that first piece, and again for each piece after it. The clock runs only while a provider is being waited
+   on, never while the listener is taking a piece. Each setting is at least 1 second (less would make every call fail),
+   and an empty value counts as unset. Before this, speech to text had no deadline of its own (a dictation had 20 s from its route, a spoken turn
+   none) and text to speech none at all, so a provider that went quiet held the turn open until the listener left.
+2. **One bounded retry, only where it is safe.** A call that failed on a 5xx, a 429, a 408 or a broken connection is
+   asked again once, 250 ms later. Not after a timeout (the wait is already spent: the next step is the second
+   provider), not after a refused key or an exhausted quota (asking again changes nothing), not when the listener has
+   left. A transcription is safe to repeat (it changes nothing; the bill is logged for what answered). A synthesis is
+   safe to repeat only before any of its audio has reached the listener: after the first piece it is never retried and
+   never switched, because a second voice would speak the sentence over the first. The deadline of a provider covers its
+   retry: the pause and the second request have what is left of it (`budgetMs` of the resilient wrappers, the same number
+   as the setting), and a retry that would be given less than half a second of it is not sent: a billed request that
+   cannot answer in that time only holds the turn up, so the turn goes to the second provider, or fails, at once.
+3. **A second provider, only when the operator names it.** `CAL_STT_FALLBACK_PROVIDER` and
+   `CAL_TTS_FALLBACK_PROVIDER` (`none`, `elevenlabs` or `openai`; default `none`). It is used when it is named, has a
+   key, is not the first provider and the first is real (the stand-in is never backed up). It gets the same bounded
+   tries and the same refusals. A recording the provider refused as unintelligible (400, 415, 422) or too long (413)
+   goes nowhere else: it is the listener's to fix. A narrator's reply (D223) is never spoken by a provider that cannot
+   speak that voice, nor in another audio format than the client was told at `speakingStart`; Cal's own voice is. Each
+   provider keeps its own spoken-reply copies (the cache key already names the provider), so a backup's voice is never
+   served later as the first provider's. The cost log names the provider that answered and prices it at its own rate.
+4. **What is told.** The privacy policy lists a named second provider with what it receives and when ("only when
+   ElevenLabs cannot turn it into text"), and the consent members give (D272) changes with it, so they are asked
+   again; with none named neither changes by a byte. The listener's message: the voice service is not answering (try
+   again, or type); the recording could not be made out (check the microphone); it was too long (shorter); and, when
+   the answer was written and saved but could not be spoken, where it is. A failure that is not the speech providers' keeps
+   "Cal had trouble with that. Try again." The operator sees a warn line for each provider failure the retry or the
+   second provider got past (stage, provider, status, whether it timed out; never the recording, the words, the
+   provider's answer or a key), and a refused key or quota (401, 402, 403) says so, since the listener's message cannot.
+5. **Every new request asks the turn again.** The turn checks consent and access before its first request, but a retry or
+   the second provider can start a whole deadline later. Both wrappers take a `beforeAttempt` check in the call's options
+   and run it before each request but the first (the turn's own `verifyActive`, or the consent check of a dictation or a
+   CarPlay answer, which re-runs the route's own check of the session, the book and the consent). If it throws, nothing more
+   is sent and what it threw ends the call. A member who withdrew consent, signed out or left the club, while a sentence
+   waited out a stalled provider, is not sent to the second one. A dictation whose client has gone also sends nothing
+   new: its first request may settle (so the charge is logged), but no retry and no second provider are asked.
+6. **A provider that stalled is not waited for twice in a turn.** The turn's speaker (`StreamedSpeech`, which lives for
+   exactly one turn) hands every sentence the same small `SpeechTurn` memo. When a provider times out before it sends any
+   audio, later sentences of that turn start at the other provider, so a stalled first provider costs one deadline per
+   turn, not one per sentence (it used to cost the full deadline on each of up to 2000 characters of sentences). The memo
+   is passed in the call, not kept in the provider: nothing outlives the turn, nothing is shared between turns or members,
+   and a provider that has not timed out (a 5xx, a refused key) is not remembered. When every provider has stalled in the
+   turn, all are tried again.
+
+**Why not the obvious thing.** The brief's plain reading is "fall back to the second provider whenever both have a
+key". `OPENAI_API_KEY` is set on most servers for embeddings (D161), so that would have started sending members'
+recordings to OpenAI on a server whose members consented to ElevenLabs alone; consent here is per recipient and per
+what they receive (D272). Naming it is the operator saying so, and the policy and the consent say so too.
+
+**Rejected.** Retrying on a timeout (doubles the wait of the case that already waited longest). Retrying or switching
+mid-synthesis (a double voice). One deadline for everything (a transcription of a long clip and the first byte of a
+sentence are not the same wait). Wrapping the first provider and its backup in one cache (the backup's audio would be
+served as the first provider's voice). Telling the listener the provider's own wording (it names keys and quotas).
+
+**Bounds.** Each provider gets one budget for its part of a call, its retry included. With defaults the longest a
+transcription can take before the listener is told is 20 s without a second provider and 40 s with one; the first audio of
+a sentence 10 s and 20 s, and once a first provider has stalled in a turn, 10 s once for the turn and then only the second
+provider's own time for each sentence. (The first version said 41 s and 21 s and was wrong: the first audio ran two clocks,
+one to the headers and a new one to the first piece, and a transcription that failed fast was asked again with a full new
+deadline, up to about 80 s.) These
+deadlines bound one provider call; the bound on a whole spoken turn (D357: output tokens and characters read aloud) sits
+above them and shortens what is spoken, not how long one call may take.
+
+**With the spoken-turn bounds (D357).** Both hold at once. The retry and the second provider work per sentence, so a
+sentence is still never spoken twice: when the character cap is reached while a sentence waits for its retry, that
+sentence is spoken once, by the retry or the second provider, and only then the hand-off line. The hand-off line is a
+clip like any other: it is checked for access and consent before it is synthesised, has the same deadlines, one retry and
+second provider, is logged at the price of the provider that spoke it, and if it cannot be spoken the listener gets the
+"saved in this conversation" message. A deadline is armed only while a provider is being waited on, so the time the
+speaker stays closed after the cap (the model still writing) counts against nothing. A reply cut by the cap, or by
+`max_tokens`, is whole in the chat as before.
+
+**Not done.** Dictation (`routes/dictation.ts`) shares the retry and the second provider (it asks the same
+`sttProviderFor`) and keeps its single "Could not transcribe that recording. Try again." (a 502 the web client already
+reads); it has no timer of its own now, because a signal that aborts is read as the listener leaving and a 20 s one equal to the
+provider's deadline kept it from ever reaching the second provider. CarPlay and Siri answers (`routes/car-cal.ts`) get the
+deadlines, the retry and the second provider through the same cached provider and keep their own errors. A fallback that
+answered is logged by what it cost and by its provider in the cost log, and a failure it covered by the warn line above.
+The cost log under-counts a failed attempt: a failed transcription is logged once at the first provider's rate when the
+duration is known (dictation), whatever the number of attempts or providers, and a first attempt that timed out and was
+then covered is not logged; the estimate is bounded (at most 4 calls) but the spend cap sees less than was spent. A 400 or
+422 is always read as "the recording was unclear", from the providers' documentation and not from observed bodies; one
+caused by our own request (a retired model id) would say so wrongly and skip the second provider. The deadline relies on
+the request honouring its abort, as `fetch` does; only a scripted stream has stood in for a real socket.
+
+Tests: `cal-voice-providers.test.ts` (both providers against hand-written recorded responses, errors included),
+`cal-voice-tts-cache.test.ts` (a sentence cut off by a barge-in, or one that failed part-way, is never kept; the
+sentences before it are), `cal-voice-resilience.test.ts` (classification and deadlines), `cal-voice-fallback.test.ts`
+(retry and fallback rules), `cal-voice-wiring.test.ts` (settings, the second provider only when named, its own cache
+copies, the policy and the consent), `cal-voice-errors.test.ts` (what the listener is told over the real WebSocket,
+through the real providers on a scripted network), `cal-voice-cap-resilience.test.ts` (with D357: the cap reached
+while a retry or a second provider is pending, the hand-off line through the same deadline, retry, second provider and
+access check, the closed speaker counting against no deadline; and after review: consent withdrawn while a retry or the
+second provider is pending, a stalled provider remembered for the turn, one clock for the first audio, a budget that
+covers the retry), `dictation.test.ts` (a stalled first provider, the second answers), `cal-consent.test.ts` (a version-2
+grant is not carried over to a named second speech provider).
+
+## D359. A voice note whose recording could not be prepared says why to its writer, and can be tried again
+
+**Decision.** D141 lets a voice note play as its own bytes when ffmpeg fails on it. That is kept, but
+the failure is no longer silent. The upload that hit it stores an error class on the media row
+(`comment_media.transcode_error`, migration 040): `timeout` (it ran out of time), `unreadable` (the decoder
+could not open the file), `unavailable` (ffmpeg could not be started) or `other`. It is a class chosen by
+the server (`classifyTranscodeFailure`), never the tool's own words, which can quote file names and paths.
+A note whose recording was prepared has no class. A deploy without ffmpeg is not a failure of this
+kind: D141's fallback is its intended state there.
+
+The class goes only to the note's writer, in the media entry of the comment views they are sent (the
+reply to a post, the list, the live event), as two additive fields: `transcodeError` (the class, or null
+once it is fine) and `transcodeRetriesLeft`. Everyone else the note is open to gets the entry as before,
+so a friend learns nothing new, and a client that predates the fields ignores them (the shared schema
+marks both optional). The web client shows the writer one plain sentence under the player ("This recording
+could not be read, so it is kept as you recorded it and may not have a transcript.", in a live region so a
+screen reader hears it change) and a Try again button. The sentence does not promise playback or a
+transcript: a recording no decoder could open may not play in every browser, and a private note that is
+shared later still gets a transcript attempt from the original.
+
+A recording served as recorded is served under a real audio type. Its blob used to be stored as `audio/*`,
+a wildcard that is not a media type, so a strict browser (Safari on a phone is the likely one) could refuse
+to play the very file the fallback exists for. The upload now stores the original under the type its first
+bytes say (`audioMimeFromHead`, the same signatures as the upload's audio check: MP3, MP4, Ogg, FLAC, WAV,
+WebM), and the file route reads the type off the bytes when a blob still carries a wildcard (every
+recording stored before this change), falling back to `application/octet-stream` only for a file that says
+nothing, which the upload's own check rules out for a voice note.
+
+`POST /api/notes-media/:mediaId/retry` runs the transcode again on the stored original, with no new
+recording, and answers with the note as it now stands. Only the writer may call it (anyone else, an
+unposted upload and a deleted note are 404). A recording that is fine, or has no tries left, is 409
+(`nothing_to_retry`, `retries_spent`); one already being tried is 409 `busy`. It runs inline, as the
+upload did (D142), and a try is counted before the work starts. A recording gets three tries
+(`LIMITS.voiceTranscodeRetries`). A retry that fails again keeps the note as it was and updates the
+class. A retry that works stores the web-safe copy, clears the class, and, when the note is shared
+and a recogniser is configured, queues the transcript that D143 would have queued, republishing the note
+to the club when it is done. A shared note whose transcript had failed on the original (an attempt made
+before the heal) is queued again, since the original was what failed. A private note's transcript still
+waits until its writer shares it (D347), and a private note is held to its cap on a heal: a recording
+whose length was unknown when the note was posted skipped the check at attach time, so a heal that finds
+it longer than two minutes is refused like any other failed try (class `other`).
+
+**Rejected.** *Showing the tool's last error line*: it is the useful line to an operator and the wrong one
+for a member (it can name paths and temporary files); the server log keeps it. *Showing the failure to
+everyone the note is open to*: a friend cannot act on it, and the writer's recording is theirs to explain.
+*Retrying by itself in the background*: a failure that is the file's own would be retried for nothing, and
+a member who sees "Try again" can tell whether it helped. *A cap on tries per writer across recordings*: each recording is already bounded (three tries, one at a time), the web client fires one retry per click, and the upload route allows the same fan-out with no limiter; a per-writer cap would be a second counter to keep for a case that is no worse than the upload itself. *Unlimited tries*: each runs ffmpeg for up to the
+D141 limit, and a deterministic failure never improves. *Re-recording as the only remedy*: the recording
+may be a minute of someone's voice that cannot be made again. *A background job and polling (D142)*:
+the writer is looking at the button, and the clip is short.
+
+**Consequences.** Migration 040 adds `transcode_error` (null for every existing row) and
+`transcode_retries`. Notes that failed before it carry no class, so they show no sentence and offer no retry;
+nothing is back-filled, since the reason was never recorded. The mobile shell shows the web app, so it
+gets the notice with the web client. A transcript that fails after a good transcode (`transcriptStatus:
+'failed'`) is a different failure and is not covered here.
+Tests: `note-transcode-retry.test.ts` (server) and `NoteMediaView.test.tsx` (web).
+
+## D360. How each Cal voice turn ended is counted in the database: outcome, failure stage and class, and provider, never a person, a club or a word
+
+**Decision.** Every Cal voice turn, dictation and spoken car answer leaves one row in `cal_voice_outcomes` (migration 041)
+when its request ends, so an error rate can be read after a deploy has replaced the server log. Before this, a failed speech
+call left only a log line, and `cal_cost_log` (D168) holds the calls that succeeded and has no failure column, so nobody could
+say how often voice failed.
+
+- **What a row holds.** When (`at`, rounded down to the hour), the surface (`turn`: the voice socket; `dictation`, D233;
+  `car`: the spoken answer over HTTP), the outcome, and the providers the request ran on (`stt_provider`, `tts_provider`,
+  null where it used none). The outcome is `answered`, `silent` (nothing recorded, or nothing said), `stopped` (the spoken
+  "stop" of hands-free mode, D273), `interrupted` or `failed`. A failed row also holds the stage that failed (`stt`, `tts`,
+  or `other` for the model, access, the database and the app's own limits) and a class from a closed list: `timeout`,
+  `unreachable`, `refused` (401, 402 or 403: a key, a quota or the monthly budget), `rate_limited`, `upstream_5xx`,
+  `rejected` (another 4xx), `unclear` and `too_long` (a provider's verdict on the recording) and `unknown`. An answered turn
+  also holds what cut its spoken reply short (`spoken_cut`, D357) and every row how long it took (`duration_ms`).
+- **What it never holds.** No member, no club, no conversation, message, recording or transcript, and no text a provider sent
+  back (the class is read from a status or a name and the message is dropped). `cal_cost_log` keeps the member's id because a
+  monthly spend is a per-account fact; an error rate is not, so this table has no user column at all, and no club column
+  either: nothing reads one, and a club of two or three with a minute on the clock would say who talked to Cal. The time is to
+  the hour, so a row cannot be matched to a member's own cost-log row (which has the minute) while the account exists. The
+  table references no other, so it is outside account deletion and account merging, and removing a club has nothing personal
+  to remove from it. It is the same table for every club of the instance; a per-club rate would be a new column and a new
+  decision. Rows go after 90 days: a write prunes at most once an hour, as `purgeExpiredSessions` and the speech cache already
+  do on their own clocks, so there is no new timer. The report's 7 and 30 day windows count by the stored hour, so a window
+  can miss up to an hour at its far edge.
+- **Where it is recorded.** At the request, not in the providers. `voiceRecorder` (`cal/voice/outcomes.ts`) hands a request
+  a copy of its speech providers that passes every call, option and answer through and only notes the stage of the first
+  call that failed on its own; the route settles it when the request ends. The voice socket settles from the turn's `.then`
+  and `.catch` (`voiceTurnRecorder`). Dictation and the spoken car answer settle at their route's single exit (`run`), so every
+  request that got past sign-in, access and consent counts, wherever it ends: a model failure, no passages, the monthly budget,
+  the rate limit, a recording that would not decode, a transcription or synthesis that failed, a timeout, and an answer that
+  still ends in an error status after the audio was made. The speech providers, the pipeline and `transcribeAndLog` are
+  unchanged, so a retry or a second provider inside the providers (D358) is seen as what it is for the request: one call that
+  finally answered or finally failed.
+- **Who is blamed.** A stage is noted only for a call that failed on its own. A call that was cancelled (an `AbortError`, or its
+  signal aborted by the turn or by `StreamedSpeech` cutting a clip off because the model failed) is not a provider's failure, and
+  neither is the app's own refusal (an `HttpError`, which the `beforeAttempt` of D358 throws when consent is withdrawn before a
+  retry), so a model that fails while a clip is in flight is stage `other` with the model's class and not a text-to-speech failure.
+  Only a failure that does not name a provider is `other`; a speech provider that ends with no sound is `tts`.
+  `classifyVoiceError` reads a provider error's own `failure`, `timedOut` and `status` when it has them (D358's
+  `VoiceProviderError`, read by shape, not imported), and for a plain `Error` the status on it or in its message
+  ("... failed: 503"), a `TimeoutError` name, or `fetch`'s own broken-connection error. The app's own errors are read by their
+  status, with their own 5xx left `unknown` rather than blamed on an upstream.
+- **What is `interrupted`.** Called off before the listener heard it out, and not the provider's fault: a barge-in, a new recording,
+  the connection closing, the client leaving an HTTP request, and a turn that returned an answer after any of these (its
+  `spoken_cut` is dropped). The member's access going while the request was under way (the app's own 401, 403 or 404: consent
+  withdrawn, the session or the membership gone) is `interrupted` too, as the voice socket already treats it, not `stopped`
+  (that is the member's spoken word) and not `failed` (it says nothing about the speech path, and `refused` would send an
+  operator to a provider's key). The server's own deadline for a spoken car answer (30 s for the whole answer) is `failed`,
+  stage `other`, class `timeout`: the deadline covers the model and the speech together, so no one provider is blamed, and it
+  is not the client leaving.
+- **Where it is read.** The Cal backend page shows the last 7 and 30 days (`POST /api/admin/cal-backend/voice-outcomes`,
+  instance admin only, `no-store`): the count of each outcome, the share that failed, the cuts, and each failure by
+  surface, stage, class and provider. docs/DEPLOY.md gives the same as two SQL queries for any window, and a test
+  runs those queries as written.
+- **Not recorded.** What is refused on the voice socket before a turn starts (the rate limit, the monthly budget, a reply
+  already pending), because the socket answers each in one line and stays open, and they would swamp the failures a reader
+  is looking for; a socket that closes before a turn; text chat; the Siri text answer (`delivery: 'siri'`), which has no
+  speech; a request refused before the provider is known (not signed in, not a member, no consent, the feature off, a
+  malformed request); and a server that restarts mid-request. Dictation and the car answer do record their own limit and
+  budget refusals, stage `other`, because an HTTP request that is refused is the member's whole attempt.
+
+**Rejected.** *A `failed`/`error` column on `cal_cost_log`*: a cost row is one provider call, and a request that never
+reached a provider (a model failure, a refused access) has none, so the table could not count requests, and it carries the
+member. *Counting in memory or in the log*: both die with the deploy, which is the gap. *Keeping the provider's message
+or a stack for diagnosis*: it can quote the recording's words back or a key's tail, and the server log already has it for
+the operator who is looking. *A timer to prune*: one more thing to start and stop for a table written a few times a minute.
+*Recording inside each provider*: they carry the retry and the second provider (D358), and a request's outcome (a barge-in, a
+spoken stop, a silent recording, the deadline) is not a provider's to know. *Recording the car and dictation outcome at
+the provider call*: it missed every failure before or after the call (the model, the budget, a recording that would not decode), so
+the failure share was the share of one leg. *Keeping the club*: nothing reads it, and with the time to the minute it could pick out a
+member of a small club. *Pruning on every read as well*: nothing reads rows older than 30 days, an idle server writes nothing and
+holds only rows with no club, member or minute, so a row waiting for the next write to be pruned exposes no one.
+
+**Consequences.** The counts start at the deploy that carries migration 041; there is nothing to back-fill, since the
+reasons were never recorded. A request's `stt_provider` and `tts_provider` are the providers configured at that moment, so a
+request that D358's second provider answered shows the first; the report's failure rows blame the stage's configured
+provider, which is the one that was asked. Reading which provider served the call from the `servedBy` and `onProvider` D358 provides is one
+added field here. Tests: `cal-voice-outcomes.test.ts` and `car-cal-outcomes.test.ts` (server, the retry paths against D358's own
+`ResilientSttProvider`), `CalBackendPage.test.tsx` (web).
+
+## D361. In hands-free mode the listener can stop Cal by speaking over him
+
+*Builds on D273 and D354. Row Q3 of the voice campaign.*
+*Push-to-talk's microphone and socket are kept between presses by D362.*
+
+**Decision.** Until now a spoken reply could be stopped only by the on-screen control: hands-free
+listened between turns, and D273's microphone was let go of when the question ended and asked for again
+500 ms after the reply. Now, in hands-free mode only, the microphone is kept open from the end of the
+question until the reply is over, so that the page can hear the listener begin to talk over Cal. When
+it does, the reply stops at once (`bargeIn()`, the same call the control makes: the player is paused,
+queued clips dropped, the wait cue cut, and the server is told to drop the generation), and a new
+recording begins on the same open stream without waiting for the server's acknowledgement, so the words
+that follow are not lost to the settle delay. A listener who speaks while the reply is still being
+written (nothing playing yet) is heard the same way. Push-to-talk is unchanged: it holds the microphone
+only while it records. *(Update 2026-12-01 (D362): no longer so. Push-to-talk now holds the microphone
+between presses as well, for a short idle window; see D362. What is said here about hands-free stands.)*
+
+This is off on iOS (an iPhone or an iPad, in any browser, found as the install hint finds one) and in the
+native app shell (`window.BookClubNative`), until it has been tried on a phone and with Bluetooth
+headphones: an input held open through playback can change an iPhone's audio session (the volume, the
+route, headphones dropping to the call profile) and can meet the shell's native audio engine, and none of
+that was run. There hands-free is as D273 had it: the microphone is let go of after the question and asked
+for again after the reply, and speaking over Cal does nothing. The condition is one line in `useCalVoice.ts`
+(`holdMicrophone`); turning iOS or the shell on is deleting a clause of it, after a device check.
+
+Nothing here changes the microphone request: the constraints stay `echoCancellation`, `noiseSuppression`
+and `autoGainControl` all true, so recording quality is the same, and the same stream now serves the next
+question instead of a second `getUserMedia` after the reply (no second permission or device open). The
+stream is let go of in every place it was before (a hidden page, a CarPlay connection, the end of the
+session, an error), and also when the listening over the reply cannot start (the page refuses a second audio
+context), when it goes back to the old way at once. A track that has ended or gone muted (a call or Siri
+took the microphone) is not reused. The levels the page reads for the listening never leave the device: it
+is a level read every 50 ms, as D273's silence detector already does, and nothing is recorded for it (what
+a false stop then records is in Consequences). The recording of an interruption starts when the voice is heard, so the first 100 to 250 ms of it
+are not in the clip; the room level the listening measured is handed to the end-of-speech detector so it
+does not take a voice already speaking for the room.
+
+**The rule** (`cal/speak-over.ts`). Every 50 ms it reads the microphone's level (rms of the latest 4096
+samples, 85 ms) and Cal's. Cal's level is read from the player where the browser lets a page (`captureStream`
+on the reply element and on the wait cue's, which does not change what is heard); where it does not, Cal is
+taken to play at a fixed level whenever a player runs. A streamed reply (D354) plays one clip after another
+on the one element, changing its `src` for each, and a captured stream stays with the track it was made
+with, which goes dead after its clip (in Chromium the analyser read 0
+while the clip played at full level, and the rule fell back to a plain level test). So the tap lasts one
+source: when the element's source changes the old one is dropped and a new one made from a fresh
+`captureStream()`, and until that one has filled its window (100 ms) or while it has no live audio track
+Cal's level is taken as unread, never as zero. The echo canceller leaves what is left of Cal in the
+microphone at about a fixed share of what he plays, which the reads of the last two seconds show (the level
+9 in 10 of them were at, not the loudest, so a voice that begins below the line does not teach the rule that
+it is echo); until ten such reads, the share is a poor canceller's (30%), so the first half second of a
+reply is the hardest to interrupt. A read is a voice when it is louder than 0.035 rms, than the room's
+quietest read in three seconds by 0.015, and than 1.8 times that share of Cal's level (2.4 times when his
+level is unread) by 0.02. Two voice reads out of the last three, so about 100 ms, call it: three of four,
+which the first version used, heard "Skip that" 500 ms late, because its own closure is 200 ms of near
+silence. A voice is heard 35 to 185 ms after it becomes audible in the harness below.
+
+**Measured.** `speak-over.test.ts` runs the real watcher over synthetic voices (eSpeak NG, no person's
+recording, nothing paid for; `speak-over-fixtures/`, made by `scripts/make-speak-over-fixtures.mjs`): ten
+replies of Cal's of 8 to 11 s leaking into the microphone through a seeded room response (a delay of 30 to
+120 ms and 24 reflections over 250 ms) at -8 to -26 dB, and ten phrases of 0.05 to 0.16 rms (the level a
+voice has after the browser's gain control is an assumption, as in D273) spoken over them while Cal is
+loud, at three alignments of the 50 ms clock each. Each reply is played as three clips on one element,
+the source changing between them, with a `captureStream` that goes dead after the clip it was taken in (the
+failure above: a tap built once per element, which passed when measured with one clip, gives 4 of 10 echo
+runs called a listener, at -8 to -14 dB, with this model). With the reference: no false call in 30 of 30 echo runs,
+and the voice heard 35 to 185 ms after it became audible in 30 of 30. Without it: no false call in 30 of
+30, and the voice heard in 25 of the 30 runs and within 300 ms in 24 of them (one of the 25 was heard at
+405 ms); the five it missed are the two voices
+over leaks of -8 and -10 dB, as loud as the leak. A plain level test (the shipped
+speech test, with no idea what Cal plays) calls three of the ten echo runs a listener. Beyond this range
+the rule gives way, as no level rule can: at -6 dB, with the reference, 5 of 10 echo runs are called a
+listener, and at -8 dB, 1 of 10. The sweep is in the report of row Q3.
+
+**Rejected.** *Streaming the microphone to a speech service to detect the interruption*: D273 rejects
+sending room audio between turns, and this is the same audio. *A second `getUserMedia` for the listening*: a
+second device open and, on a first run, a second permission, and the two streams would be cancelled
+against different references. *Routing the reply through Web Audio (`createMediaElementSource`) for an
+exact reference*: it changes the path every reply plays on, and a context a phone leaves suspended plays
+silence; `captureStream` reads the player without touching it and is simply absent where the browser has none.
+*An adaptive echo filter in the page*: a second canceller, which needs a dependency and a real-device test
+campaign to be better than the browser's. *A lower minimum level*: voices under 0.035 rms (the quietest
+fixture is 0.05) then share a level with Cal's leak on a laptop, and a false stop costs the listener a
+whole reply. *Starting the new recording only when the server acknowledges the interruption*:
+the words that cause it are the question.
+
+**Consequences.** The microphone indicator stays on through Cal's reply in hands-free mode; it used to blink
+off. A noise louder than 0.035 rms and well above the room (a cough, a door, someone else in the room)
+stops the reply as a voice would. The recording that starts then hears no one and, instead of ending
+hands-free, the session goes back to listening for a question with the whole 12 s wait (a silence after
+that ends it with "Cal did not hear a question", as after any reply); the reply that was stopped is not
+resumed, and the member can read it in the chat. Such a false stop also starts a recording that can be a
+television or another room, which goes to the speech provider like any question, up to 25 s. A listener quieter than 0.035 rms after the browser's
+gain control cannot interrupt and uses the control. The unit harness runs synthetic voices, not a person,
+a speaker or a room: what a real device leaves of Cal in its microphone, and whether Safari on a phone lets
+a page read the player, were not measured, nor was Firefox's `mozCaptureStream` (that it leaves playback audible
+is checked only for Chromium's `captureStream`). iOS and the shell are off until a device check. Tests: `speak-over.test.ts` (the rule, with timings),
+`useCalVoice.speak-over.test.ts` (the hook: the stop, the cancel, the recording that follows, the stream
+kept and let go of, the iOS and shell condition, a detector that cannot start, a stop that hears no one), and the hands-free case in `useCalVoice.test.ts`, whose expectations changed with
+this: it used to assert that the microphone was let go of when the question ended and asked for again after
+the reply, and now asserts that it is held and reused.
+
+## D362. Push-to-talk keeps its microphone and its socket between presses of one voice session, for 30 seconds
+
+*Builds on D361. Row L3 of the voice campaign.*
+
+**Decision.** Every press of the talk control used to ask the browser for the microphone and open a new
+`/ws/cal/voice` socket, and let both go again at the release. Within one voice session (the Cal panel open)
+a push-to-talk press now reuses what the last press left, in the browsers where D361 already holds the
+microphone: not on iOS (an iPhone, or an iPad in any browser) and not in the native app shell. There a press
+is exactly as it was: its own `getUserMedia`, its own socket, the microphone let go of at the release.
+Elsewhere the first press opens both as before, and:
+
+- At the release the recorder is let go of but the stream is kept. A new press uses it if it is still live
+  (a track that has ended or gone muted, by a call or Siri, is replaced, and the stream being replaced is
+  stopped), through the same `openMicrophone` that D361's hands-free reuse goes through.
+- The socket is kept too, and a press sends its `start`, audio and `end` on it. The server already allows
+  this: `start` begins a new turn on the socket and a turn ends with `turnDone`; hands-free puts up to eight
+  turns on one socket the same way, and a push-to-talk socket has no hands-free limit to share. The press
+  reuses the socket only when it is open, bound to the same club and thread (the server binds a socket to
+  one thread), and the server has sent `turnDone` for its last turn, so that no late frame of an earlier
+  reply can arrive as part of the next. Otherwise the press closes it and opens a new one, and keeps the
+  microphone. The press shows "recording" at once, with no wait for a socket to open.
+- **The window is 30 seconds** (`CAL_PUSH_TO_TALK_IDLE_MS`), counted from the release and again from the end
+  of the reply (the last clip played, or failed to play). Counted from the release alone, a long reply would
+  eat it; counted from the reply alone, the microphone would stay on for the whole of a long wait. When
+  it ends the microphone goes; the socket goes with it once its turn is over, and a reply still playing is
+  never cut off by it. A turn that never ends (the server hung) is given up on `CAL_PUSH_TO_TALK_STUCK_MS`
+  (5 minutes) after the microphone went, and the socket is closed then. 30 seconds covers the gap in which
+  someone reads or thinks and asks again, and a longer pause costs one microphone request, as every press did.
+- It also ends at every exit, as hands-free's microphone does: the panel closed or the hook unmounted, the
+  page hidden or left, a CarPlay connection, `cancel()`, an error from the server or the recorder, the
+  server closing the socket, and starting hands-free (its own request, with its own constraints: it never
+  takes a push-to-talk stream or socket, so a hands-free session always has its own socket and limits;
+  and a push-to-talk press never takes a hands-free stream either). Changing the club or the thread the
+  panel is on, while the session waits for a press, ends it at once as well.
+- The press re-checks that the socket is still open once the microphone is in hand, not only when it begins:
+  the wait for a permission prompt can outlast the socket, and a press on a socket that closed in the
+  meantime would show "recording" and send nothing. A closed one is dropped and a new one opened, keeping the
+  microphone.
+
+**Privacy.** The browser's microphone indicator, which used to go off at each release, now stays on from the
+first press through the answer and the window, and goes off when the window ends or the session does. That is
+the cost of this, the same as D361's in hands-free mode, and it is the reason for a short window. Nothing is
+recorded or sent in it: the recorder is stopped, and the stream is not read (the speak-over listening of D361
+is hands-free only). The panel does not show anything extra, as hands-free shows nothing; the browser's own
+indicator is the signal. A member who does not want the indicator to stay on can close the panel.
+
+**Why not longer, or always.** A longer window is a longer time with the indicator on for nothing; "until
+the panel closes" would leave it on with no one speaking. **Why not keep the socket without the microphone,
+or the other way:** the socket costs a TLS handshake on a real network and the microphone costs a permission
+check, a device open and an indicator flicker; they are the same session, so they share one window. **Why not
+on iOS:** D361's reasons (an input held open can change the audio session and meet the shell's audio), and a
+socket held on iOS dies when the page is backgrounded; it is off until a device check, in the one line of
+`useCalVoice.ts` (`mayKeepMicrophone`) that D361's hands-free also reads.
+
+**Measured** (`e2e/perf/cal-voice-latency.mts`, headless Chromium, a fake microphone and a localhost socket,
+12 sessions of 3 presses, load under 5, nothing paid for): press to "recording" 23.1 ms p50 and 30.4 ms p95
+before, 4.4 ms p50 and 26.6 ms p95 after (first press 24.8 ms p50, unchanged in kind; the second and third
+presses 3.7 and 3.4 ms p50). `getUserMedia` calls and socket opens per session of three presses: 3 and 3
+before, 1 and 1 after. The localhost latency target was met before this; the real saving is on a phone and
+a network, which this harness does not have, and on iOS and in the shell there is no change at all.
+
+**Not verified.** A real device or network, a real microphone's behaviour at the end of a window, or a
+browser other than headless Chromium. That a held microphone does not make a laptop's Bluetooth headphones drop
+to the call profile is not known (it is the same question as D361's, on non-iOS platforms).
+
+**Consequences.** Tests: `useCalVoice.reuse.test.ts` (the counts, the window and where it starts, nothing
+recorded or sent while idle, the window firing with the turn still open, a turn that never ends, a reply
+still playing, a muted or ended track, a socket that closed while idle or while the press waited for the
+microphone, another thread or club, a turn the server has not finished, a barge-in followed at once by a
+press, the one hold on the audiobook, hands-free then push-to-talk, the exits that each have a test (cancel,
+unmount, the page hidden, pagehide, a server error, a recorder fault, a car connecting, the server closing
+the socket, starting hands-free, and the club or thread changing), and the iOS and shell condition). A
+car connecting is tested by reporting it to a page that had already started its session; in the shell
+itself the session is never kept. A push-to-talk session's socket now lives for the window after a reply, so a
+server that wants to bound idle sockets can count on 30 seconds, not on a press.
+
+## D363. Fixes from driving the Cal voice page: connecting, closing, refusals, one meaning per button, the audiobook, long replies, a leaving client, a hidden tab
+
+*Row U2 of the voice campaign. The audit drove the real page against fake providers (22 findings, F1 to F22); this is what was
+changed and the choices inside it. Where a finding was a product call, the campaign lead decided it on 2026-12-01.*
+
+**Decision.**
+
+1. **Connecting (F1, F16).** The voice socket is opened first and the microphone asked for beside it; the recorder starts when
+   the microphone is there and what it records waits in order until the socket opens (`outbox` in `useCalVoice`). A socket that
+   has not opened 8 seconds after it was made ends the turn ("Could not reach Cal. Check your connection and try again."), lets
+   the microphone go and closes it; the count is on the socket only, so a long permission prompt is not cut short. The hook says
+   `connecting` until the recording begins, the panel shows "Connecting…", and the talk button then cancels. Rejected: a longer wait
+   (nobody waits longer than that on a button), and recording only after the socket opened (the old order, which lost the first
+   seconds of speech on a slow socket).
+2. **Closes and refusals (F2, F3).** A close while a turn is under way says "Cal's connection dropped. Try again."; 4004 for a
+   conversation that is gone says to start a new chat; 4004 for a server without voice says to type; a socket that had finished
+   its turn closes quietly. A refused microphone (`NotAllowedError`, `PermissionDeniedError`, `SecurityError`) says how to allow it
+   in the browser or to type; a missing or busy device uses the wording the dictation button has (`microphoneErrorMessage`).
+3. **A speech failure after the answer was saved (F4).** The server puts the saved answer's `replyId` on that error
+   (`VoiceProviderError.replyId`, set where `runVoiceTurn` saves), and the client refreshes the open chat with it and shows the line when that refresh is done
+   (or after 3 seconds, whichever comes first), so the line never points to an answer that is not there yet. The error text is unchanged. Letting clips already whole play out before the message was left, and is done in D364.
+4. **Words and one meaning (F6, F8, F10).** The status line says Connecting, Recording or Listening, Waiting for Cal, Still thinking
+   and Cal is speaking in both modes. While Cal is speaking or his reply plays the talk button says "Stop Cal" and only stops him; a
+   second press talks. After 6 seconds with no reply the line says "Still thinking…" until the first audio or text, the end of the
+   turn or an error; nothing more is played (the one cue of D355 stays the only sound of the wait).
+5. **The audiobook (F14).** The hold starts when the recording does, not while the microphone and connection are set up, and
+   `resumeAlone` may be a function the player asks when the last hold ends: Cal's hold says the book comes back unless the server
+   had the words of a question (`transcript` with text). So a refused microphone, a socket that never opened and an idle timeout no
+   longer leave a solo player paused for nothing, and an answered turn still leaves it paused (D169). After a spoken turn the panel
+   offers "Resume audiobook" while the book it was about is loaded and paused.
+6. **How much is read aloud (F11).** The default of `CAL_VOICE_MAX_SPOKEN_CHARS` is 600 (D357 has the figures); `turnDone` carries
+   `spokenEnd` and the chat marks "The voice stopped here. The rest is in the text below." in the reply it has open.
+7. **A client that leaves (F12).** The text chat already writes and saves its answer when its connection is lost (D183), within
+   `CAL_TEXT_TURN_DEADLINE_MS` and the server's shutdown, with no tie to the client. A voice turn now does the same: closing the socket
+   ends the speech (`listenerGone`: nothing more is synthesized or sent) but not the turn, which goes on to the same `insertMessage`.
+   The access checks (session, membership, consent) run for as long as it does, and a barge-in still calls it off. The turn is
+   still counted as `interrupted` (D360): the listener did not hear it. No new store or table. The turn is handed to the server's
+   agents (`ctx.agents.run`) as the text chat's answer is, so a stopping server stops it and waits for it to unwind before the database
+   closes; its deadline is `CAL_TEXT_TURN_DEADLINE_MS` counted from the start of the turn, not from the close, and a socket that
+   reports an error and then a close counts once. Consequence: the departed turn keeps the conversation's pending-reply lock (D183)
+   until it ends, so a member who closes the panel and at once asks again in that chat is told Cal is still answering there.
+8. **A hidden tab (F13).** Our own handler (`stopCaptureWhenHidden` on `visibilitychange`) reset the whole session, and the page also
+   ignored everything the server sent while hidden. A hidden page now lets go of the microphone and what listens; a question on its
+   way and a reply arriving or playing carry on in the background, and a hands-free conversation ends after that reply with "Cal
+   stopped listening because you left the app." instead of listening from a page nobody sees. Before the question is on its way, and
+   on `pagehide`, everything goes as before. A question already spoken is sent when a slow socket opens even though the page was
+   hidden meanwhile (opening the socket needs only the turn to be ours, not a visible page). What the browser itself does with a backgrounded tab or a locked phone is not ours and
+   was not tested (a headless browser only emulates `visibilitychange`).
+9. **The first listen (F15).** There was no cold start (the microphone is ready within 200 ms of the tap); the cause was the idle
+   window, 12 seconds, which the first listen of a conversation shares with every later one. The first listen of a hands-free
+   conversation now waits 30 seconds (`FIRST_LISTEN_IDLE_MS`); later ones keep 12.
+
+**Not changed here (F5 and F9 are D364).** F5 (a speech failure on a later sentence cuts the one being said), F9 (Cal's words are not readable while he speaks),
+F17's "You said" line, F18 to F22 (cosmetic; each needs more than one line).
+
+**Consequences.** Tests: `useCalVoice.friction.test.ts` (each of the above, with a socket that opens when the test says so),
+`CalPanel.test.tsx` (the status words, Stop Cal, Resume audiobook, the mark, the hint), `cal-css.test.ts`, `AudioProvider.test.tsx`
+(a hold that asks when it ends), and on the server `cal-voice-errors.test.ts` (the `replyId`), `spoken-cap.test.ts` and
+`cal-voice-stream.test.ts` (`spokenEnd`), `cal-voice-turns.test.ts` (a turn whose client left). Tests that assumed no socket exists
+before the microphone is granted, a hidden tab ending a playing reply, or a default of 2000 were changed for those intended changes.
+
+## D364. Cal's words are readable while his voice reads them, an error lets the sentence being said finish, and Talk to Cal has one glyph
+
+*Row U2 of the voice campaign, findings F5, F9 and F19 of the audit that D363 answers in part. F5 and F9 were left open there.*
+
+**Decision.**
+
+1. **The words (F9).** A reply spoken clip by clip (D354) was text-less until `turnDone`: a member with the sound off, or who cannot hear
+   well, saw nothing while Cal read. The server now puts the clip's text on its `clipStart`: `{type:"clipStart",seq,text}`, where `text` is
+   exactly the string handed to the speech provider for that clip, the hand-off line (D357) included. It is the same text as the audio, from the
+   same place in `StreamedSpeech`, so the page is sent no word that is not also in the audio, and none that the same client was not already
+   sent as `textDelta`: the spoiler gate stays where it was, on the server, ahead of the text being spoken at all, and the client filters
+   nothing. (The text goes out with `clipStart`, before the clip is synthesised, so a clip whose synthesis then fails has had its text sent;
+   the page protects the screen by showing a clip's words only when the clip is whole and reaches play.) The client holds each clip's text and adds it to
+   the words shown when that clip's turn to play comes (`pumpClips`), so the page reads along with the voice rather than ahead of it. A
+   server that sends no `text`, or a client that did not ask for clips, behaves as before (an older page ignores the extra field).
+2. **Swapping the words for the answer.** The words are one bubble at the end of the chat, in a polite live region that is always
+   in the page (a region inserted together with its text is not read out); each sentence is its own element, so a screen reader is
+   given the new sentence and not the whole text again. The saved answer is held out of the list while the words are being read, and
+   it replaces them in one render when the reading is over and the answer is in the chat (`words.replyId`, set by `turnDone` or by an error
+   after the answer was saved). The answer is outside any live region, so it is not read out a second time. Until then the answer
+   is not shown in full: the server finishes writing and synthesising well before the voice has finished saying a long reply, and
+   showing the whole text at `turnDone` would put the sentences ahead of the voice and leave the read-along to the end. The words
+   go on a barge-in, a new press, the next answer of a hands-free conversation, and the end of a session.
+   Rejected: showing the `textDelta` stream (it is the model's text, not what is read: it carries markers and runs ahead of the voice,
+   and a cut reply would show words that were never spoken); filtering on the client; making the saved answer the live region (it
+   would be read out once while the voice says it, and once more when it lands).
+3. **An error after sentences were said (F5).** `fail()` reset the session, which paused the clip being said, mid-word. A server error
+   that comes while a clip plays or whole clips wait now lets them play out, as a closing socket always did, and shows the message
+   after the last. The saved-answer refresh of D363 item 3 still runs at once and the line waits for both. Nothing playing: the
+   message shows at once. A listener who stops Cal gets the message at once too, as the reply is gone.
+   The wait is bounded: a player the system pauses (a call, a route change, another app taking the audio session) fires neither `ended` nor
+   `error`, and without a bound the message would never show and the saved answer, which is held back while Cal talks, would never come in.
+   So each clip the error waits for has a bound of its own, what is left of it at the speed it plays plus 5 seconds (30 seconds while the
+   player does not know its length: a new source has none until its metadata is in, so the bound is first the 30 seconds and is set again,
+   from the length, when `loadedmetadata` arrives), and a pause that is not the listener's (`pause` with `ended` not set; the listener's own
+   stop removes the handlers first) is waited out for 4 seconds, since a call-waiting tone, Siri or a lost audio focus ends and the clip plays
+   on: a `play` or `playing` on the same player within that time cancels it, and the reading goes on. When none comes the reading is over as
+   it is for a clip that cannot play, with or without an error waiting, the clips still to come are dropped, and the player is paused and
+   let go of, so that a late resume cannot play the rest of the clip under whatever follows. A listener who stops Cal or talks over
+   him while an error waits still sees it: the turn failed, and stopping only ends the sound, so the stop shows the message and nothing
+   else would. The message is shown and the session goes on, so a listener who spoke over Cal is still recorded and heard. Not covered: a stall where the system sends no `pause` and no error to a reply with no error waiting, which the desktop's
+   stuck-turn timer ends and an iPhone's does not.
+4. **One glyph (F19).** Talk to Cal was headphones in the panel and the microphone on the launcher. The microphone cannot be Talk to Cal
+   in the panel: it is the dictation button's glyph, beside it, and means words into a box (as for voice notes). Headphones mean listening
+   to a book (the player, "Follow the narrator", "Listen together"), which is the wrong thing to suggest on the player's own Ask Cal
+   button. So Talk to Cal gets its own `talk` glyph in `Icon`, a speech bubble with a sound wave in it. The panel, the player's Ask Cal
+   buttons (the header's "Ask Cal by voice", and the one among the tools of a phone's player, D365) and `player/ListeningActions.tsx` all
+   draw it. The floating launcher draws neither the microphone nor this glyph: it has no voice variant (D365).
+
+**Consequences.** Tests: server `cal-voice-stream.test.ts` (the text on each clip equals what was synthesised, the hand-off line and nothing
+written after the cut); web `useCalVoice.words.test.ts` (words as clips play, the id before and after the first words, barge-in and the next
+answer, an error after the clip, the bound on a clip that never ends, a pause that is not the listener's, an error shown when Cal is
+stopped, a clip with failed synthesis, no audio or a refused `play()`), `CalPanel.test.tsx` (the live region, the swap and the scroll at
+the swap, never two copies, another thread, the glyphs), `ListeningActions.test.tsx` and `e2e/tests/player-launcher.spec.ts` (the glyph), `cal-css.test.ts`
+(the words' bubble is laid out as the saved answer's). The cost is bytes: one
+sentence per clip on a socket that already carries its audio.
+
+## D365. Ask Cal never floats over the player; Cal's panel has a fixed height; a failed load can be retried
+
+Three leftovers of the voice-page audit (F18, F21, F22), none of which needed more than a line or two of each file.
+
+1. **The launcher on a phone's player (F21).** D170 hid the floating Ask Cal button on the reader and on a wide player, and let it
+   float on a portrait phone's player (under 500 px) because the header had no room for it. Driving the page found it over the
+   "Sleep: off" selector at 390 px, over Next chapter at 360 px, over Note here at 500 px (and at 320 px once the page is scrolled to
+   its end), and over a chapter of the open track list at 320 px: a button fixed to the screen's corner lands wherever a short or tall phone puts the player's own controls, and no
+   offset is right for all of them. The player now has no floating button at any width. At 500 px and under (`NARROW_PLAYER_PX`) Ask Cal is
+   a button among the player's tools (`.listen-tools`, with Chat, Speed, Sleep and Note here), the same place D173 gave Chat, with the
+   same `cal-launcher` test id and the same behaviour as the header button (voice when the device can, typed otherwise, with the `talk` glyph of D364 for voice
+   and the sparkle for typed, in both places). From 501 px
+   up it stays in the header as before; one place or the other at any width, never both. Every other page keeps the floating button: measured on the club home, chat, settings,
+   next-book, book, history and settings pages at 320, 390, 768 and 1280 px, it covers no control at the top or the end of any page
+   except a form's first fields on a 320 or 390 px phone when the page has not been scrolled (club settings, next book), which is
+   what any floating button does and which the page's bottom padding already clears at its end. D310's extra bottom padding for the
+   chapter list, which only existed to clear this button, is gone.
+2. **The panel's top edge (F18).** `.cal-modal` has a height of its own, `min(600px, 92dvh, the visible height minus 16px)`, so the
+   message list takes what is left and scrolls. Before, the sheet was as tall as its content, and during one voice turn its top edge
+   moved by 103 px at 1280 (a centred dialog), 326 px on a 390 px phone and 223 px at 320 px (a bottom sheet growing upward) as the
+   hint, the status line and the answer came and went.
+3. **A failed load (F22).** If the Cal panel's code fails to download, the sheet says so and has a "Try again" button, the same
+   `btn` as "Check AI access again" beside it. Pressing it asks for `import('./CalDialogs')` again: a new call each time, never the
+   rejected promise. The sheet and the button stay on screen while that is out (the button reads "Trying again…" and is
+   `aria-disabled`, not `disabled`), because the button holds the keyboard focus and a button taken away drops it to the page
+   behind the dialog, where Enter does nothing and Tab leaves the dialog. Closing Cal after a failure and opening it again starts
+   from "Opening Cal…" and asks for the code again, rather than showing the old failure.
+
+**Rejected.** *Moving the floating button up on the player* (the audit's first suggestion): the controls row sits at a different
+height on every screen size, so it only moves the overlap to another width. *Moving it into the player's header on a phone*: D170's
+toast-room arithmetic is why it was never there. *`min-height` on the message list instead of a fixed panel height*: the panel still
+grew once the answer was longer than the minimum, which is the common case. *A Retry that reloads the page*: it would also stop the
+audiobook that is playing under the sheet and lose any draft.
+
+**Consequences.** `CalHost.test.tsx` (a load that fails twice, then opens: three asks, with the focus on the button throughout; a
+reopen after a failure asks again), `CalLauncher.test.tsx` (no floating button on the player or the reader, one on the book page),
+`cal-css.test.ts` (the panel's height). `e2e/tests/player-launcher.spec.ts` walks the player across 501 and 500 px and checks that
+Ask Cal is in the header at one and among the tools at the other, never both and never floating. `e2e/tests/player-chapters.spec.ts`
+no longer asserts that the chapter list ends above the floating button (there is none) and checks that the player has the in-flow
+one; `cal-consent.spec.ts` expects the new failure sentence and the button. Not yet seen on WebKit or in the iOS shell: that the
+browser asks again after a failed `import()`. Chromium does (one request per ask against a server that fails the first).
 
 ## D366. A tap turns the page only in the outer fifth of the screen, each side
 
@@ -8912,12 +9602,12 @@ then say why the pages had stopped moving, the fault D184 fixed.
 **Consequences.** Ask Cal and Chat still step out of a phone's header while a chip is spelled out
 there (D170), and return with the title.
 
-## D369. A microphone records your own voice note; Cal is the sparkle
+## D369. A microphone records your own voice note; Cal is never a microphone
 
 **Decision.** On the reader and the player a microphone means one thing: record a voice note of
-your own. Ask Cal keeps his sparkle wherever he is offered, also when he will listen for the
-question (the dock, Now in this book, the full player's header, the floating launcher); the
-button's name still says "by voice". The reader shows one microphone, the header's one-tap memo
+your own. Ask Cal is never a microphone: his sparkle where he is typed to, and the talk glyph of
+D364 where he will listen for the question (the dock, Now in this book, the full player's header);
+the button's name still says "by voice". The reader shows one microphone, the header's one-tap memo
 (D347). The docked player has none: its second row is the speed, back 15 s, Play, forward 30 s and
 Cal by name, with Play in the middle whatever is beside it, and its first row is Stop, the page
 numbers and Now in this book. While this book's audiobook is playing, the header's memo is pinned
@@ -9019,3 +9709,40 @@ following was the hardest one on the page to read.
 **Rejected.** *Hiding all notes' underlines while listening*: the rest of the page loses what
 friends marked. *A coloured text instead of a band*: the book's own colours are overridden per
 theme already, and a colour alone fails readers who cannot tell it apart.
+## D374. A small level meter beside "Listening…" shows that the microphone hears the member
+
+Hands-free listening was a muted line of text, "Listening…", and nothing else moved: a member who spoke into a muted, wrong or
+distant microphone found out only when the question timed out 12 seconds (or, for the first listen, 30) later (U2 F20).
+
+1. **Five bars beside the status text.** While a hands-free question is being heard the status line reads "Listening…" followed by five
+   small bars that rise with the member's voice. Silence leaves them dim, not gone, so a quiet room reads as a meter at rest rather
+   than a missing control. The bars are `aria-hidden`: the line already says "Listening" to a screen reader, and a meter that
+   changed twenty times a second would be noise there.
+2. **The one analyser.** `watchSpeechEnd` already reads the microphone's level every 50 ms on the level tap it opens for the turn. It
+   takes an optional `onLevel` and reports each root-mean-square reading, before any decision. Nothing else about it changed: the
+   thresholds, the calibration, the silence that ends a question and the idle wait are the same, and a test runs one turn with and
+   without a listener and finds the same end. There is no second audio context and no second `getUserMedia`; the microphone request
+   and its refusal messages are untouched.
+3. **A subscribable level, not state.** `useCalVoice` owns one `ListenLevel` for its life (`listen-level.ts`): `push` takes a reading
+   (rises at once, falls to 0.7 of itself per reading), `reset` returns it to silence, `subscribe` tells a listener. The hook returns
+   that object, so a reading is never React state and never re-renders the panel. The meter component subscribes and writes one
+   `data-lit` attribute on its own element, only when the number of lit bars changes, at most every 66 ms (about 10 a second on the
+   analyser's 50 ms readings, the skipped readings kept as a peak, and a reset clearing the peak). It has no timer or animation frame of its own: it runs on the analyser's existing timer, so there
+   is nothing to cancel.
+4. **Where it stops.** The hook's meter stopper now also resets the level, and every end of a listening turn already goes through that
+   stopper: the end of the question, Stop, cancel, an error, barge-in, a hidden page and unmount. The component is rendered only
+   while `recording && handsFree`, so it also leaves the screen with the status, and its subscription goes with it.
+5. **Reduced motion.** Under `prefers-reduced-motion` the bars change at most four times a second, showing the loudest reading of the
+   quarter second, and have no fade (a `transition: none`). The bars never move the layout: the box is 24 px by 0.9 em, inside the
+   line the status text already has, under the panel's fixed height (D365).
+
+**Rejected.** *A meter for push-to-talk too*: the push-to-talk recording has no analyser, and giving it one is a second audio context
+on the microphone that D361 and D362 went out of their way to keep to one; the Talk button already turns red and says "Stop talking
+to Cal". *Driving the bars from `requestAnimationFrame`*: a second loop beside the analyser's timer, to repaint a value that changes
+twenty times a second at most. *A React state per reading*: a render of the panel (its message list included) every 50 ms for a
+decoration. *A continuous bar scaled by the level*: it needs a per-frame style write; five steps cost a write only when a step changes.
+
+**Consequences.** `listen-level.test.ts`, `speech-end.test.ts` (new: the readings, the same ending with or without a listener, no timer
+or context left), `useCalVoice.listen-level.test.ts` (one context, one request, quiet on stop, on the end of the question and on
+unmount), `ListeningLevel.test.tsx` (lit bars, throttle, reduced motion, no re-render, unsubscribe), `CalPanel.test.tsx` and
+`cal-css.test.ts`. Seen in Chromium with a fake microphone at 1280 and 390 px; not seen with a real microphone or on WebKit.

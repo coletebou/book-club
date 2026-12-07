@@ -1311,7 +1311,7 @@
 /* A look's chip (D170) takes the header's middle; Ask Cal, the newest of its buttons, steps out
    for the moment rather than crowd "Back to reading"/"Read from here" on a narrow phone — it is
    back the instant the look ends. Chat (D173), added since and always in the header otherwise
-   (never a floating launcher, unlike Cal), joins it there for the same reason: a phone has no
+   (never a floating launcher, and since D365 Cal has none on the reader either), joins it there for the same reason: a phone has no
    room left of "Read from here" for a fifth button's width, not even with Cal already gone. */
 .reader:has(.look-chip, .follow-chip) [data-testid='cal-launcher'],
 .reader:has(.look-chip, .follow-chip) .chat-sheet-btn {
@@ -1321,19 +1321,11 @@
    beside them (toast-place.ts); a third pushes a friend's answer out of the header and over the
    page, where the tracks list, scrolled, could end up under it (there is no clear strip there the
    way a reader's page keeps clear of its markers, so "over the page" is not safe here the way it
-   is in the reader). Ask Cal (D170) steps out to its own floating launcher there instead
-   (CalLauncher.tsx's own narrow check, shared by ListenPage so both agree on the same width). Chat
-   (D173) has no floating form of its own, so ListenPage itself moves that same button (same
-   testid, same badge) out of the header and into `.listen-tools`, by the transport controls,
-   rather than hide it — Cal's own feature stays reachable, so does Chat's, just from a different
-   spot on the screen. A landscape phone (the one this matters for, D170's "Play fits the first
-   screen") is wide enough to keep both in the header, and hides Cal's floating one as every
-   reader/player page does. */
-@media (max-width: 500px) {
-  .listen-page .reader-header [data-testid='cal-launcher'] {
-    display: none;
-  }
-}
+   is in the reader). So under 500px ListenPage (matching `useNarrow(NARROW_PLAYER_PX)`) does not
+   render the header's Ask Cal (D170) or Chat (D173) at all: both are buttons in `.listen-tools`,
+   beside Speed and Sleep, with the same testids. Cal used to float there instead (D170), and
+   covered the Sleep selector at 390px (D365). A landscape phone (the one this matters for, D170's
+   "Play fits the first screen") is wide enough to keep both in the header. */
 .reader .look-chip,
 .reader .follow-chip {
   min-width: 0;
@@ -1933,12 +1925,6 @@
   gap: 14px;
   padding: 14px calc(18px + var(--safe-right)) calc(28px + var(--safe-bottom)) calc(18px + var(--safe-left));
   text-align: center;
-}
-@media (max-width: 500px) {
-  .listen-main > .track-list {
-    /* D310: The end of the chapter list clears the floating launcher and its bottom offset. */
-    padding-bottom: calc(144px + var(--safe-bottom));
-  }
 }
 .listen-cover {
   /* Never so tall that Play falls below the fold on a phone. */
