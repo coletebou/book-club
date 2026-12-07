@@ -8,6 +8,7 @@ vi.mock('./AudioProvider', () => ({ useAudio: () => ({ saveNow: dependencies.sav
 vi.mock('../cal/CalLauncher', () => ({ useClubCalContext: () => ({ clubId: 'club_1', enabled: true }) }));
 vi.mock('../cal/calStore', async (actual) => ({ ...await actual<typeof import('../cal/calStore')>(), openCal: dependencies.openCal }));
 
+import { Icon } from '../components/Icon';
 import { AskListeningCal } from './ListeningActions';
 
 function reportCarPlay(connected: boolean) {
@@ -47,4 +48,21 @@ it.each([true, false])('keeps the dock launch typed after CarPlay interrupts a s
     finishSave();
   });
   await waitFor(() => expect(dependencies.openCal).toHaveBeenCalledWith('club_1', 'book_1', { voice: false }));
+});
+
+it('draws Ask Cal by voice with the talk glyph, not the microphone of dictation (U2 F19)', () => {
+  vi.stubGlobal('MediaRecorder', class {});
+  vi.stubGlobal('AudioContext', class {});
+  Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: vi.fn() }, configurable: true });
+  reportCarPlay(false);
+  const glyph = (node: Element | null) => node?.querySelector('svg path')?.getAttribute('d');
+  const drawn = (name: Parameters<typeof Icon>[0]['name']) => { const r = render(<Icon name={name} />); const d = glyph(r.container); r.unmount(); return d; };
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <AskListeningCal book={{ id: 'book_1', clubId: 'club_1' } as BookDetail} />
+    </QueryClientProvider>,
+  );
+  const button = screen.getByRole('button', { name: 'Ask Cal by voice' });
+  expect(glyph(button)).toBe(drawn('talk'));
+  expect(glyph(button)).not.toBe(drawn('mic'));
 });

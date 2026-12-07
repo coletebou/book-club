@@ -1,4 +1,9 @@
-/** A short local 'One moment' prompt so a slow response is acknowledged without a connection. */
+/**
+ * The short local "one moment" prompt, an MP3 (16 kHz, mono) as base64, played while a slow answer is on its way (D355) so the
+ * wait is acknowledged without a provider call. One copy serves the CarPlay path (apps/mobile) and the web voice mode (apps/web).
+ * The repository does not record how the clip was made or under what terms: it arrived with the CarPlay questions change (#68),
+ * whose message says nothing about its source, and the only trace in the file is an encoder tag in its header.
+ */
 export const ONE_MOMENT_MP3 =
   'SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjYwLjE2LjEwMAAAAAAAAAAAAAAA//NYwAAAAAAAAAAAAEluZm8AAAAPAAAAIQAA' +
   'CfwAGRkZICAgJycnLi4uNjY2PT09RERES0tLUlJSWlpaYWFhaGhob29vdnZ2fn5+hYWFjIyMk5OTm5uboqKiqampsLCwt7e3' +

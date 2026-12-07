@@ -291,12 +291,19 @@ app as the name without the prefix) and recreate the app:
 cat >> deploy/.env <<'EOF'
 BOOKCLUB_ANTHROPIC_API_KEY=sk-ant-...
 # BOOKCLUB_CAL_EFFORT=low                    # adaptive thinking, low effort by default
+# BOOKCLUB_CAL_VOICE_SPEED=standard           # fast: spoken turns use the provider's fast mode (claude-opus-5-5, direct, not through a gateway): the same model, answers sooner, twice the price (D355). Anything but standard or fast stops the server from starting
+# BOOKCLUB_CAL_VOICE_MAX_OUTPUT_TOKENS=            # most tokens one model request of a spoken turn may write, thinking included (512 to 16000, D357). Unset, it follows the effort the turn runs at, also when an admin changes it in Cal's settings: 2048 at low (the only effort measured), 4096 medium, 8192 high, 12288 xhigh, 16000 max. A value set here applies at every effort, so you own the match with CAL_EFFORT. Outside the range the server does not start
+# BOOKCLUB_CAL_VOICE_MAX_SPOKEN_CHARS=600     # most characters of one spoken reply read aloud (400 to 20000, D357; 600 is about 40 seconds, and was 2000 before 2026-12-01); past it Cal says the rest is in the chat, which shows the whole reply and marks where the voice stopped
 # BOOKCLUB_CAL_MODEL=claude-opus-5-5          # default; any current Claude model works
 # BOOKCLUB_CAL_EMBEDDING_PROVIDER=openai      # openai | gemini | fake (fake needs no key; tests only)
 BOOKCLUB_OPENAI_API_KEY=sk-...                # for CAL_EMBEDDING_PROVIDER=openai (the default) and/or CAL_STT_PROVIDER/CAL_TTS_PROVIDER=openai
 # BOOKCLUB_GOOGLE_API_KEY=...                 # for CAL_EMBEDDING_PROVIDER=gemini
 # BOOKCLUB_CAL_STT_PROVIDER=elevenlabs        # elevenlabs | openai | fake (default elevenlabs; D167)
 # BOOKCLUB_CAL_TTS_PROVIDER=elevenlabs        # elevenlabs | openai | fake (default elevenlabs; D167)
+# BOOKCLUB_CAL_STT_FALLBACK_PROVIDER=none     # none | elevenlabs | openai: a second provider for when the first is down (D358). It needs its own key, and it also receives members' recordings, so the privacy policy names it and members are asked for consent again
+# BOOKCLUB_CAL_TTS_FALLBACK_PROVIDER=none     # none | elevenlabs | openai: the same for Cal's spoken answers; never used for a narrator's voice
+# BOOKCLUB_CAL_STT_TIMEOUT_SECONDS=20         # how long speech to text has to answer one recording, a retry included, per provider: at most this long with one provider and twice with a second (D358). At least 1
+# BOOKCLUB_CAL_TTS_TIMEOUT_SECONDS=10         # how long text to speech has to send the first audio of a sentence (one clock from the request, a retry included), per provider, and then each piece after it (D358). At least 1
 BOOKCLUB_ELEVENLABS_API_KEY=...               # for CAL_STT_PROVIDER/CAL_TTS_PROVIDER=elevenlabs (the default)
 # BOOKCLUB_ELEVENLABS_VOICE_ID=JBFqnCBsd6RMkjVDRZzb  # default "George"; any ElevenLabs voice id from your account's /v1/voices
 # BOOKCLUB_CAL_NARRATOR_VOICES=true         # answer an audiobook's listeners in its narrator's voice, where it has one (D223)
@@ -443,8 +450,40 @@ more to configure.
 
 Every embedding batch, chat turn and voice call is logged to `cal_cost_log` with its provider's
 published price; `CAL_MONTHLY_SPEND_CAP_USD` blocks new Cal turns for a club once its calendar-
-month total reaches it (D168). Measured embedding/vector-search and voice-provider latency
-numbers: docs/DECISIONS.md D161 and D167.
+month total reaches it (D168). Every club's Cal spend together has a cap of its own,
+`CAL_INSTANCE_MONTHLY_SPEND_CAP_USD` (default 100, D176); `deploy/compose.yaml` does not pass it
+on, so a deploy runs at that default unless its compose file is overridden. Measured
+embedding/vector-search and voice-provider latency numbers: docs/DECISIONS.md D161 and D167.
+
+### How voice turns ended, and how often they fail
+
+`cal_cost_log` holds what each speech call cost and only the calls that succeeded, and the server log is
+replaced by each deploy, so neither can give an error rate. Every Cal voice turn, dictation and spoken car answer
+also leaves one row in `cal_voice_outcomes` (D360): when (to the hour), the outcome (`answered`, `silent`, `stopped`,
+`interrupted`, `failed`), for a failure its stage (`stt`, `tts`, `other`) and class (`timeout`, `unreachable`, `refused`,
+`rate_limited`, `upstream_5xx`, `rejected`, `unclear`, `too_long`, `unknown`), the speech providers, what cut a spoken
+reply short and how long it took. It holds no member, no club, no conversation and nothing that was said, and it is
+removed after 90 days (pruned by the next write after the hour is up). The car answer and dictation are counted wherever
+the request ends, including a model failure, the monthly budget and a recording that would not decode; the voice socket
+is counted from the start of a turn, so what it refuses before one (the rate limit, the monthly budget, a reply already
+pending), the Siri text answer and a request refused before sign-in, consent or access are not.
+
+The instance admin reads the last 7 and 30 days on the Cal backend page (Settings, "Cal backend", "Voice
+turns"). The same from the database (`sqlite3 "$DATA_DIR/bookclub.db"`), for any window:
+
+```sql
+-- How the last 7 days ended, and the share that failed.
+SELECT outcome, COUNT(*) AS turns,
+       ROUND(100.0 * COUNT(*) / (SELECT COUNT(*) FROM cal_voice_outcomes WHERE at >= (strftime('%s','now') - 7*86400) * 1000), 1) AS pct
+  FROM cal_voice_outcomes WHERE at >= (strftime('%s','now') - 7*86400) * 1000
+ GROUP BY outcome ORDER BY turns DESC, outcome;
+
+-- What failed, where, and with which provider (the failing stage's provider).
+SELECT surface, error_stage, error_class,
+       CASE error_stage WHEN 'stt' THEN stt_provider WHEN 'tts' THEN tts_provider END AS provider, COUNT(*) AS n
+  FROM cal_voice_outcomes WHERE outcome = 'failed' AND at >= (strftime('%s','now') - 30*86400) * 1000
+ GROUP BY 1, 2, 3, 4 ORDER BY n DESC, 1, 2, 3, 4;
+```
 
 ## Agents in chat: an agent of another service, @-mentioned
 

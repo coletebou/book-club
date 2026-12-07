@@ -266,6 +266,26 @@ const ConfigSchema = z.object({
   CAL_SOL_INPUT_USD_PER_MILLION: z.preprocess(unsetIfEmpty, z.coerce.number().positive().optional()),
   CAL_SOL_OUTPUT_USD_PER_MILLION: z.preprocess(unsetIfEmpty, z.coerce.number().positive().optional()),
   CAL_EFFORT: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).default('low'),
+  /**
+   * `fast` runs a spoken turn's model calls in the provider's fast mode (D355): the same model and settings, its output (and so
+   * its thinking) at up to 2.5 times the speed, for twice the price. Only claude-opus-5-5 on the direct API has it; text chat and
+   * every other model are unaffected. `standard` (the default) changes nothing.
+   */
+  CAL_VOICE_SPEED: z.enum(['standard', 'fast']).default('standard'),
+  /**
+   * The most tokens one model request of a spoken turn may write, thinking included (D357). Unset (the default), it follows the
+   * effort the turn runs at (`spokenTokenCap` in cal/voice/spoken-cap.ts): 2048 at `low`, the only effort measured (the largest
+   * request was 681, so 2048 cuts none of 18), and 2, 4, 6 and 8 times that at medium, high, xhigh and max, never above the model's
+   * own 16000. A value set here is used as it is at every effort, so an operator who sets it owns the match with `CAL_EFFORT`.
+   * Not below 512 (no room for thinking and an answer), not above 16000.
+   */
+  CAL_VOICE_MAX_OUTPUT_TOKENS: z.preprocess(unsetIfEmpty, z.coerce.number().int().min(512).max(16000).optional()),
+  /**
+   * The most characters of one spoken reply that are read aloud (D357): past it Cal says so and the rest stays in the chat. 600 is
+   * about a minute of speech: of the eight replies measured (237 to 1428 characters) it reads three whole and cuts five, and it
+   * bounds the text-to-speech cost of one turn to under a third of what 2000 would. See the D357 update for the figures.
+   */
+  CAL_VOICE_MAX_SPOKEN_CHARS: z.preprocess(unsetIfEmpty, z.coerce.number().int().min(400).max(20000).default(600)),
   /** Claude model for Cal's chat and voice brain. docs/claude-api skill: a strong default. */
   CAL_MODEL: z.string().default('claude-opus-5-5'),
   /** Where embeddings come from. `fake` is deterministic and used by tests; needs no key. */
@@ -277,6 +297,20 @@ const ConfigSchema = z.object({
   /** Voice: speech-to-text and text-to-speech providers (D160, architecture (b): STT -> Claude -> TTS). */
   CAL_STT_PROVIDER: z.enum(['elevenlabs', 'openai', 'fake']).default('elevenlabs'),
   CAL_TTS_PROVIDER: z.enum(['elevenlabs', 'openai', 'fake']).default('elevenlabs'),
+  /**
+   * A second speech provider for when the first is down (D358). `none` (the default) keeps every recording and
+   * every spoken sentence with the one provider members were told about: naming one sends them to it too, so the
+   * privacy policy and the consent members give name it, and it needs its own key.
+   */
+  CAL_STT_FALLBACK_PROVIDER: z.preprocess(unsetIfEmpty, z.enum(['none', 'elevenlabs', 'openai']).default('none')),
+  CAL_TTS_FALLBACK_PROVIDER: z.preprocess(unsetIfEmpty, z.enum(['none', 'elevenlabs', 'openai']).default('none')),
+  /**
+   * How long a speech-to-text provider has to answer one recording, in seconds, its retry included (D358). At least a
+   * second: a provider cannot answer faster than that over the internet, so less would make every call fail.
+   */
+  CAL_STT_TIMEOUT_SECONDS: z.preprocess(unsetIfEmpty, z.coerce.number().min(1).max(300).default(20)),
+  /** How long a text-to-speech provider has to send the first audio of a sentence, retry included, and then each piece after it, in seconds (D358). At least a second. */
+  CAL_TTS_TIMEOUT_SECONDS: z.preprocess(unsetIfEmpty, z.coerce.number().min(1).max(300).default(10)),
   ELEVENLABS_API_KEY: z.preprocess(unsetIfEmpty, z.string().optional()),
   /** "George" — warm, captivating storyteller: a fit for Cal's librarian persona (D167, measured). */
   ELEVENLABS_VOICE_ID: z.string().default('JBFqnCBsd6RMkjVDRZzb'),

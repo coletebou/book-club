@@ -1,13 +1,9 @@
 import { useId, useState } from 'react';
+import { isIos } from '../lib/ios';
 import { isNativeApp } from '../player/native-bridge';
 import { Icon } from './Icon';
 
 const HIDDEN_KEY = 'bookclub:install-hint';
-
-/** An iPhone or an iPad (an iPad's Safari says it is a Mac, but no Mac has a touch screen). */
-export function isIos(userAgent: string, maxTouchPoints: number): boolean {
-  return /iPhone|iPad|iPod/.test(userAgent) || (/Macintosh/.test(userAgent) && maxTouchPoints > 1);
-}
 
 /**
  * Opened from the Home Screen already (or installed some other way), or the real thing already

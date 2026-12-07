@@ -2,9 +2,10 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { type Locator } from '@bookclub/shared';
 import { ApiError, api, newClientId } from '../lib/api';
-import { pickVoiceMimeType, stopCaptureOnCarPlay, stopCaptureWhenHidden, suggestedFilename, supportsVoiceRecording } from '../lib/media-capture';
+import { microphoneErrorMessage, stopCaptureOnCarPlay, stopCaptureWhenHidden, suggestedFilename, supportsVoiceRecording } from '../lib/media-capture';
 import { currentUser } from '../lib/outbox';
 import { keys, mergeComment, useSession } from '../lib/queries';
+import { openVoiceRecorder } from '../lib/voice-recorder';
 import { useAudio } from '../player/AudioProvider';
 import { listeningCaptureAllowed, useListeningCaptureAllowed } from '../player/native-bridge';
 import { usePauseAudiobookWhile } from '../player/pauseWhile';
@@ -122,12 +123,12 @@ export function QuickVoiceMemo({ bookId, anchor, onSaved, testId }: {
     capture.current = active;
     liveCapture = active;
     setPhase('opening');
-    const fail = () => {
+    const fail = (error?: unknown) => {
       if (capture.current !== active) return;
       capture.current = null;
       closeCapture(active);
       setPhase('idle');
-      toast.show('Could not record. Check microphone permission and try again.', 'error');
+      toast.show(microphoneErrorMessage(error, 'Could not record. Check microphone permission and try again.'), 'error');
     };
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -141,17 +142,17 @@ export function QuickVoiceMemo({ bookId, anchor, onSaved, testId }: {
         return;
       }
       active.stream = stream;
-      const mimeType = pickVoiceMimeType();
-      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      const voice = openVoiceRecorder(stream, 'recorder-first');
+      const recorder = voice.recorder;
       active.recorder = recorder;
       const chunks: Blob[] = [];
       recorder.ondataavailable = ({ data }) => { if (data.size) chunks.push(data); };
-      recorder.onerror = fail;
+      recorder.onerror = () => fail();
       recorder.onstop = () => {
         if (capture.current !== active) return;
         capture.current = null;
         closeCapture(active);
-        const file = new Blob(chunks, { type: recorder.mimeType || mimeType || 'audio/webm' });
+        const file = new Blob(chunks, { type: voice.blobType() });
         if (!file.size || !listeningCaptureAllowed() || currentUser() !== owner) {
           setPhase('idle');
           return;
@@ -165,8 +166,8 @@ export function QuickVoiceMemo({ bookId, anchor, onSaved, testId }: {
         if (capture.current === active && recorder.state === 'recording') recorder.stop();
       }, MAX_RECORDING_MS);
       setPhase('recording');
-    } catch {
-      fail();
+    } catch (error) {
+      fail(error);
     }
   };
 

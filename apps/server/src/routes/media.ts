@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
 import { IdSchema } from '@bookclub/shared';
 import { SERVED_MEDIA_TYPES, mediaTypeForPath } from '@bookclub/epub';
 import { type FastifyInstance } from 'fastify';
@@ -7,6 +7,7 @@ import { requireUser } from '../auth/plugin';
 import { type AppContext } from '../context';
 import { notFound, parse } from '../lib/errors';
 import { sendFile } from '../lib/send';
+import { audioMimeFromHead } from '../ingest/audio';
 import { COVER_DRAWING, coverThumbnail, generatedCoverWebp, pickCoverWidth, pickSquareSize, squareCover } from '../ingest/covers';
 import { audioMimeForName, editionFile } from '../repos/books';
 import { blobById } from '../repos/blobs';
@@ -62,6 +63,26 @@ function requireOpenMedia(ctx: AppContext, mediaId: string, userId: string, repo
   return media;
 }
 
+/**
+ * The type a note's file is served under. A recording served as recorded (D141, D359) has no derived
+ * type of its own, and one stored before D359 carries a wildcard (`audio/*`) on its blob, which is
+ * not a media type a browser can play from: it is read off the file's first bytes instead, and only
+ * a file that says nothing is served as opaque bytes.
+ */
+async function servedNoteType(media: CommentMediaRow, blobMime: string, file: string): Promise<string> {
+  const declared = media.mime ?? blobMime;
+  if (!declared.endsWith('/*')) return declared;
+  if (media.kind !== 'voice') return 'application/octet-stream';
+  const handle = await open(file, 'r');
+  try {
+    const head = Buffer.alloc(16);
+    const { bytesRead } = await handle.read(head, 0, head.length, 0);
+    return audioMimeFromHead(head.subarray(0, bytesRead)) ?? 'application/octet-stream';
+  } finally {
+    await handle.close();
+  }
+}
+
 /** Never cached (by the browser or the service worker): gating can only be checked live, every time. */
 const GATED_MEDIA_CACHE = 'private, no-store';
 
@@ -75,7 +96,7 @@ export function mediaRoutes(app: FastifyInstance, ctx: AppContext): void {
     if (!blob) throw notFound();
     return sendFile(request, reply, {
       path: ctx.storage.blobPath(blob.id),
-      contentType: media.mime ?? blob.mime,
+      contentType: await servedNoteType(media, blob.mime, ctx.storage.blobPath(blob.id)),
       etag: blob.sha256,
       cacheControl: GATED_MEDIA_CACHE,
       headers: { 'Cross-Origin-Resource-Policy': 'same-origin', 'Content-Security-Policy': FILE_CSP },
