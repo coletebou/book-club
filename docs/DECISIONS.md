@@ -8858,6 +8858,22 @@ Tests: `anthropic.test.ts`, `cal-voice-stream.test.ts`, `mantle.test.ts`, web `u
 (it stops before a turn the cap cannot hold) and `e2e/perf/cal-voice-latency.mts` (its probe tells the cue
 from the reply and records when the cue starts to fade).
 
+## D356. The iOS module scan gets two minutes, not five seconds
+
+`expo-modules-autolinking` finds `@ExpoModule` classes by running a macOS scanner, and the stock
+code gives that scanner 5000 ms. A cold scan on a loaded build Mac can exceed it; the timeout is
+caught, and the autolinker then links only the modules each package's `expo-module.config.json`
+declares, silently dropping every class declared only by the annotation — `expo-application` is one,
+its config lists no `apple.modules` — so the generated `ExpoModulesProvider.swift` loses a module
+the archive needs. `patches/expo-modules-autolinking@58.0.15.patch` (pnpm `patchedDependencies`,
+applied on install) raises the timeout to two minutes and lets `EXPO_MODULES_SCAN_TIMEOUT` raise it
+further. A patch moves no package version and no native dependency, so the OTA runtime version
+(`fingerprint.config.js`, D180) is unchanged — the same hash before and after — and
+`test/autolinking-patch.test.ts` fails if a bump ever ships without re-making the patch.
+
+**Rejected.** Retrying the archive: three 10-minute archives were lost to the timeout before it was
+found. Filing an upstream issue instead of patching: it would not unblock a build today.
+
 ## D357. A spoken turn has an upper bound: an output cap suited to speech, a cap on the characters read aloud, and a line that says so
 
 **Decision.** For the voice path only (text chat, CarPlay and Siri are as they were, D168 and D355), a spoken

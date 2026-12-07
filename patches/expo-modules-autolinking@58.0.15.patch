@@ -1,0 +1,62 @@
+diff --git a/build/platforms/apple/moduleScanner.js b/build/platforms/apple/moduleScanner.js
+index 093a8f5a3bf5c7b0578b64ea112e9606d201779b..351a82ad33cc396ff4b374fe5e184cf8a6c95b9f 100644
+--- a/build/platforms/apple/moduleScanner.js
++++ b/build/platforms/apple/moduleScanner.js
+@@ -129,6 +129,16 @@ function collectPackageRoots(searchResults) {
+     }
+     return packageRoots;
+ }
++/**
++ * How long the macOS module scanner may take. The stock 5s is shorter than a cold scan on a loaded
++ * machine or a busy CI runner, and a scan that times out links only the modules declared in
++ * `expo-module.config.json`, dropping every class declared only by `@ExpoModule` (see
++ * `pickModules`). Override with EXPO_MODULES_SCAN_TIMEOUT when a machine needs even longer.
++ */ const DEFAULT_SCAN_TIMEOUT_MS = 120000;
++function scanTimeoutMs() {
++    const fromEnv = Number(process.env.EXPO_MODULES_SCAN_TIMEOUT);
++    return Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : DEFAULT_SCAN_TIMEOUT_MS;
++}
+ async function scanExpoModulesAsync(scanner, packageRoots) {
+     const roots = Object.values(packageRoots);
+     if (!roots.length) {
+@@ -137,7 +147,7 @@ async function scanExpoModulesAsync(scanner, packageRoots) {
+     let output;
+     try {
+         output = await scanner.scanModules(roots, {
+-            timeout: 5000
++            timeout: scanTimeoutMs()
+         });
+     } catch (error) {
+         console.warn(`warning: Scanning for Expo modules failed, only modules declared in expo-module.config.json will be linked: ${error.message ?? error}`);
+diff --git a/src/platforms/apple/moduleScanner.ts b/src/platforms/apple/moduleScanner.ts
+index ede2607f0bff9a96a98ccaecacb6047467d947d0..95da33f09c6ef5bc5b15187c0e28b5b88a96b793 100644
+--- a/src/platforms/apple/moduleScanner.ts
++++ b/src/platforms/apple/moduleScanner.ts
+@@ -135,6 +135,18 @@ export function collectPackageRoots(searchResults: SearchResults): Record<string
+   return packageRoots;
+ }
+ 
++/**
++ * How long the macOS module scanner may take. The stock 5s is shorter than a cold scan on a loaded
++ * machine or a busy CI runner, and a scan that times out links only the modules declared in
++ * `expo-module.config.json`, dropping every class declared only by `@ExpoModule` (see
++ * `pickModules`). Override with EXPO_MODULES_SCAN_TIMEOUT when a machine needs even longer.
++ */
++const DEFAULT_SCAN_TIMEOUT_MS = 120000;
++function scanTimeoutMs(): number {
++  const fromEnv = Number(process.env.EXPO_MODULES_SCAN_TIMEOUT);
++  return Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : DEFAULT_SCAN_TIMEOUT_MS;
++}
++
+ /**
+  * Scans all package roots in one run and prints the scanner's warnings. Returns null, with a
+  * warning, when the scan fails.
+@@ -150,7 +162,7 @@ export async function scanExpoModulesAsync(
+ 
+   let output: ScanModulesOutput;
+   try {
+-    output = await scanner.scanModules(roots, { timeout: 5000 });
++    output = await scanner.scanModules(roots, { timeout: scanTimeoutMs() });
+   } catch (error: any) {
+     console.warn(
+       `warning: Scanning for Expo modules failed, only modules declared in expo-module.config.json will be linked: ${error.message ?? error}`
