@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import type { Chapter, CommentView, MemberProgress, PresenceEntry } from '@bookclub/shared';
+import type { Chapter, CommentView, MemberProgress, PresenceEntry, Reaction } from '@bookclub/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BAR_TARGET_PX, type BarMember, ClubBar, FLAG_PX, TICK_GAP_PX, barMembers, commentTargetPx, groupOnTrack, layoutMembers, layoutNotes, memberTargetPx, placeText, reactionTally, visibleTicks } from './ClubBar';
 import { CompactClubBar } from './CompactClubBar';
@@ -704,5 +704,70 @@ describe('the notes’ lane, which the next stop’s flag stands in (FR157)', ()
     expect(left(flagEl)).toBe(50);
     const note = screen.getByTestId('bar-comment');
     expect((left(note) / 100) * 260 - BAR_TARGET_PX / 2).toBeGreaterThanOrEqual(0.5 * 260 + FLAG_PX.after);
+  });
+});
+
+/* keepOnTrack ---------------------------------------------------------------------------------- */
+
+describe('a group of notes at the book’s first or last lines (D370)', () => {
+  const crowd = (t: number): { reaction: Reaction; t: number }[] => (['😂', '😂', '😂', '😱', '😱', '😱', '❤️', '🤯'] as const).map((reaction) => ({ reaction, t }));
+  const at = (c: { t: number }) => c.t;
+  // A 390 px phone's bar: 14 px + 12 px of padding each side of a 338 px track.
+  const TRACK = 338;
+  // "😂 3 😱 3 +2", from the sizes app.css draws: two reactions with a count (30 px each), "+2"
+  // (18 px), the gaps between them and the pill's padding.
+  const PILL = 96;
+
+  it('measures that pill as it is drawn', () => {
+    expect(commentTargetPx(crowd(0))).toBe(PILL);
+  });
+
+  it('stays on the bar: no further past its end than one note alone reaches', () => {
+    const [start, ...none] = layoutNotes(crowd(0.002), at, TRACK, null, commentTargetPx);
+    expect(none).toEqual([]);
+    // Centred on its place its left edge was 47 px before the track, 21 px off this phone's screen.
+    expect(start!.t * TRACK - PILL / 2).toBeCloseTo(-13, 6);
+    const [end] = layoutNotes(crowd(0.999), at, TRACK, null, commentTargetPx);
+    expect(end!.t * TRACK + PILL / 2).toBeCloseTo(TRACK + 13, 6);
+  });
+
+  it('leaves a note alone where it is, half past the end as a marker there is', () => {
+    const alone: { reaction: Reaction; t: number }[] = [{ reaction: '😱', t: 0 }];
+    expect(layoutNotes(alone, at, TRACK, null, commentTargetPx)).toEqual([{ t: 0, items: alone }]);
+  });
+
+  it('takes in a neighbour it covers once it has moved in', () => {
+    // 70 px on: clear of the pill centred at the start (48 px), under it once it is held at 35 px.
+    const neighbour: { reaction: Reaction; t: number } = { reaction: '😢', t: 70 / TRACK };
+    const laid = layoutNotes([...crowd(0), neighbour], at, TRACK, null, commentTargetPx);
+    expect(laid).toHaveLength(1);
+    expect(laid[0]!.items).toHaveLength(9);
+    const width = commentTargetPx(laid[0]!.items);
+    expect(laid[0]!.t * TRACK - width / 2).toBeGreaterThanOrEqual(-13 - 1e-6);
+  });
+
+  it('holds every group on the bar, each note once and none over another, wherever the notes are', () => {
+    const next = random(20261201);
+    const reactions = ['😱', '😢', '😡', '😂', '❤️', '🤯', null] as const;
+    for (let run = 0; run < 400; run++) {
+      const width = 240 + Math.floor(next() * 900);
+      const n = Math.floor(next() * 16);
+      // Crowded at the ends, where a pill has the least room.
+      const pick = () => (next() < 0.35 ? next() * 0.03 : next() < 0.5 ? 1 - next() * 0.03 : next());
+      const items = Array.from({ length: n }, (_, i) => ({ id: `c${i}`, t: pick(), reaction: reactions[Math.floor(next() * reactions.length)]! }));
+      const laid = layoutNotes(items, at, width, null, commentTargetPx);
+      const context = JSON.stringify({ run, width, ts: items.map(at) });
+      expect(laid.flatMap((g) => g.items.map((c) => c.id)).sort(), context).toEqual(items.map((c) => c.id).sort());
+      laid.forEach((g, i) => {
+        const half = commentTargetPx(g.items) / 2;
+        // A pill wider than the whole bar (a very narrow one) sits in its middle.
+        if (half * 2 <= width + 26) {
+          expect(g.t * width - half, context).toBeGreaterThanOrEqual(-13 - 1e-6);
+          expect(g.t * width + half, context).toBeLessThanOrEqual(width + 13 + 1e-6);
+        } else expect(g.t, context).toBe(0.5);
+        const prev = laid[i - 1];
+        if (prev) expect(g.t * width - half, context).toBeGreaterThanOrEqual(prev.t * width + commentTargetPx(prev.items) / 2 - 1e-6);
+      });
+    }
   });
 });
