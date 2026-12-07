@@ -105,6 +105,15 @@ BOOKCLUB_SERVER_URL=http://127.0.0.1:47140 apps/mobile/scripts/prebuild.sh
 apps/mobile/scripts/run-simulator.sh
 ```
 
+**The module scan is patched** (D356). `patches/expo-modules-autolinking@58.0.15.patch` (pnpm
+`patchedDependencies`, applied on install) raises `moduleScanner.js`'s 5000 ms scan timeout to two
+minutes: a cold scan on a loaded build Mac can exceed the stock value, and a scan that times out
+links only the modules a package's `expo-module.config.json` declares, silently dropping
+annotation-only ones like `expo-application`'s, which fails the archive. `EXPO_MODULES_SCAN_TIMEOUT`
+raises it further. A patch moves no package version, so it does not change the OTA runtime version
+(`fingerprint.config.js`); `test/autolinking-patch.test.ts` guards it. Bumping
+expo-modules-autolinking means re-making the patch (`pnpm patch expo-modules-autolinking@<version>`).
+
 ### Dev stack
 
 The simulator is told to use `BOOKCLUB_SERVER_URL`. The simplest dev stack is the server (and the

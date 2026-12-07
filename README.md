@@ -107,7 +107,7 @@ the read-along recogniser are in [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
 ## Develop
 
-Node 24, pnpm 11, Python 3 (the recogniser tools), Docker for the demo stack.
+Node 24, pnpm 12, Python 3 (the recogniser tools), Docker for the demo stack.
 
 ```sh
 pnpm install

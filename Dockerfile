@@ -9,7 +9,7 @@
 ARG TRANSCRIBER_MODEL=
 
 FROM node:24-trixie-slim AS base
-RUN npm install -g pnpm@11.18.0 && apt-get update && apt-get install -y --no-install-recommends tar ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN npm install -g pnpm@12.25.1 && apt-get update && apt-get install -y --no-install-recommends tar ca-certificates && rm -rf /var/lib/apt/lists/*
 
 FROM base AS build
 WORKDIR /src
