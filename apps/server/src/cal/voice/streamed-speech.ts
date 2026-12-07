@@ -1,9 +1,11 @@
-import { type TtsProvider, type TtsVoice } from './types';
+import { type VoiceProviderError } from './errors';
+import { newSpeechTurn, type ProviderIdentity, type TtsProvider, type TtsVoice } from './types';
 
 /**
  * The speaker of a reply that is spoken while it is still being written (D354): pieces of text go
  * in as they are cut (`offer`), and one at a time, in order, each is synthesised and sent as a clip
- * of its own: `onClipStart(seq)`, its audio chunks, `onClipEnd(seq)`. At most one synthesis is
+ * of its own: `onClipStart(seq, text)`, its audio chunks, `onClipEnd(seq)`. `text` is exactly what that clip is synthesised from, so a client
+ * can show the words as the clip plays. At most one synthesis is
  * under way at any moment, so a long reply never opens a crowd of provider calls, and a piece
  * waits its turn while the one before it is spoken.
  *
@@ -19,12 +21,23 @@ export interface StreamedSpeechOptions {
   /** Throws when the turn may not go on (aborted, access or consent gone). Checked before each synthesis, as the reply's own provider calls are. */
   readonly verify: () => void;
   readonly onStart: () => void;
-  readonly onClipStart: (seq: number) => void;
+  readonly onClipStart: (seq: number, text: string) => void;
   readonly onChunk: (chunk: Uint8Array) => void;
   readonly onClipEnd: (seq: number) => void;
   readonly onEnd: () => void;
-  /** One synthesis was requested of the provider (whatever became of its delivery): for the cost log. */
-  readonly onSynthesized: (text: string, fromCache: boolean) => void;
+  /** One synthesis was requested of the provider (whatever became of its delivery): for the cost log. `servedBy` is set when a second provider spoke it (D358). */
+  readonly onSynthesized: (text: string, fromCache: boolean, servedBy?: ProviderIdentity) => void;
+  /**
+   * The most characters of the reply to speak (D357), counted over the pieces as they are joined with a space. The first piece that
+   * would pass it, and every piece after, is dropped, and `cutLine` is spoken instead. Pieces are usually whole sentences (the
+   * splitter also ends the first one at a clause break and cuts a run over 200 characters at a space), so the cut falls between
+   * pieces, mostly between sentences. The line is not counted and goes through the same checks as any clip. Once it is queued the
+   * speaker is closed: the line is the last clip, and `onEnd` follows it without waiting for `finish` (the model is still writing).
+   */
+  readonly maxChars?: number;
+  readonly cutLine?: string;
+  /** A provider failure the retry and the second provider got past, for the operator's log (D358). */
+  readonly onProviderFailure?: (error: VoiceProviderError) => void;
 }
 
 export class StreamedSpeech {
@@ -35,17 +48,53 @@ export class StreamedSpeech {
   private closed = false;
   private started = false;
   private failure: { readonly error: unknown } | null = null;
+  private offered = 0;
+  /** The pieces that were accepted, in order: what the listener is read (without the hand-off line). */
+  private readonly accepted: string[] = [];
+  private capped = false;
   private readonly done: Promise<void>;
+  /** What this turn's providers have done so far (D358): this speaker is one turn, so it is dropped with it. */
+  private readonly turn = newSpeechTurn();
 
   constructor(private readonly options: StreamedSpeechOptions) {
     this.signal = AbortSignal.any([options.signal, this.stop.signal]);
     this.done = this.run();
   }
 
-  /** Pieces to speak after those already offered. Ignored once the speaker is stopped. */
+  /** Whether the character cap cut the reply: what is offered after is ignored, the cut line is spoken, and the speech ends with it. */
+  get cut(): boolean {
+    return this.capped;
+  }
+
+  /** What was accepted to be read aloud, joined as the cap counts it: the start of the reply, in whole pieces. */
+  get spokenText(): string {
+    return this.accepted.join(' ');
+  }
+
+  /** Pieces to speak after those already offered. Ignored once the speaker is stopped or the character cap has cut the reply. */
   offer(pieces: readonly string[]): void {
-    if (this.closed || pieces.length === 0) return;
-    this.queue.push(...pieces);
+    if (this.closed || this.capped || pieces.length === 0) return;
+    const { maxChars, cutLine } = this.options;
+    for (const piece of pieces) {
+      const length = piece.length + (this.offered > 0 ? 1 : 0);
+      if (maxChars !== undefined && this.offered + length > maxChars) {
+        this.capped = true;
+        if (cutLine) this.queue.push(cutLine);
+        // Nothing more will be spoken after the line, so the speech ends with it, not when the model is done writing.
+        this.closed = true;
+        break;
+      }
+      this.offered += length;
+      this.accepted.push(piece);
+      this.queue.push(piece);
+    }
+    this.wake?.();
+  }
+
+  /** A closing line spoken after everything offered (a hand-off, D357). Not counted by the cap; ignored when the cap has already cut the reply, which has its own. */
+  append(line: string): void {
+    if (this.closed || this.capped || line === '') return;
+    this.queue.push(line);
     this.wake?.();
   }
 
@@ -102,15 +151,29 @@ export class StreamedSpeech {
       this.started = true;
       this.options.onStart();
     }
-    this.options.onClipStart(seq);
+    this.options.onClipStart(seq, text);
     let fromCache = false;
+    let servedBy: ProviderIdentity | undefined;
     try {
-      for await (const chunk of this.options.tts.speak(text, { signal: this.signal, voice: this.options.voice, onCacheHit: () => { fromCache = true; } })) {
+      const speak = this.options.tts.speak(text, {
+        signal: this.signal,
+        voice: this.options.voice,
+        onCacheHit: () => { fromCache = true; },
+        onProvider: (provider) => { servedBy = provider; },
+        // A retry, or the second provider, is a new request to a recipient: the turn is asked again whether it may send it (D358).
+        beforeAttempt: () => {
+          this.options.verify();
+          this.signal.throwIfAborted();
+        },
+        turn: this.turn,
+        ...(this.options.onProviderFailure ? { onFailure: this.options.onProviderFailure } : {}),
+      });
+      for await (const chunk of speak) {
         if (this.signal.aborted) break;
         this.options.onChunk(chunk);
       }
     } finally {
-      this.options.onSynthesized(text, fromCache);
+      this.options.onSynthesized(text, fromCache, servedBy);
     }
     if (!this.signal.aborted) this.options.onClipEnd(seq);
   }

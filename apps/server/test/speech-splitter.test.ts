@@ -214,3 +214,43 @@ describe('speech splitter: text is never held without bound (D354)', () => {
     }
   });
 });
+
+describe('speech splitter: a round that stopped for want of room (D357)', () => {
+  const truncated = (deltas: readonly string[]): string[] => {
+    const splitter = new SpeechSplitter();
+    const out = deltas.flatMap((delta) => splitter.push(delta));
+    out.push(...splitter.endRoundTruncated());
+    out.push(...splitter.flush());
+    return out;
+  };
+
+  it('speaks the whole sentences written and drops the fragment the model was in the middle of', () => {
+    expect(truncated(['First one is here. Second one is here. Third one was cu'])).toEqual(['First one is here.', 'Second one is here.']);
+    expect(truncated(['First one is here. Second one is here and then it was cu'])).toEqual(['First one is here.']);
+  });
+
+  it('drops a last stop that is an abbreviation or an initial, as the whole-reply cut does, and keeps a number or a name that may end a sentence', () => {
+    expect(truncated(['First one is here. Then he asked Dr.'])).toEqual(['First one is here.']);
+    expect(truncated(['First one is here. Then he asked J.'])).toEqual(['First one is here.']);
+    expect(truncated(['First one is here. It was version 3.'])).toEqual(['First one is here.', 'It was version 3.']);
+    expect(truncated(['First one is here. Then he asked whom?'])).toEqual(['First one is here.', 'Then he asked whom?']);
+  });
+
+  it('speaks a last sentence that has its full stop but no space after it yet', () => {
+    expect(truncated(['First one is here. Second one is here.'])).toEqual(['First one is here.', 'Second one is here.']);
+    expect(truncated(['Yes it is. Ok.'])).toEqual(['Yes it is.', 'Ok.']);
+  });
+
+  it('drops a fragment of a marker held back, and says nothing when no sentence was finished', () => {
+    expect(truncated(['First one is here. Then it was cu [[cit'])).toEqual(['First one is here.']);
+    expect(truncated(['It was a dark and stormy'])).toEqual([]);
+  });
+
+  it('leaves the splitter ready for nothing more: the dropped fragment is not spoken at the flush', () => {
+    const splitter = new SpeechSplitter();
+    splitter.push('Whole one is here. Half of a sec');
+    splitter.endRoundTruncated();
+    expect(splitter.flush()).toEqual([]);
+  });
+});
+

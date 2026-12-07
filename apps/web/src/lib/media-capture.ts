@@ -33,6 +33,23 @@ export function supportsVoiceRecording(): boolean {
 }
 
 /**
+ * The sentence for a microphone request or recorder that threw. Only the names that plainly mean
+ * "not a permission problem" get their own words: a missing or unmatched device, and one that
+ * another app holds or that would not start. Everything else, a permission refusal included, keeps
+ * the caller's own `fallback` sentence unchanged.
+ */
+export function microphoneErrorMessage(error: unknown, fallback: string): string {
+  const name = typeof error === 'object' && error !== null ? (error as { name?: unknown }).name : undefined;
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'OverconstrainedError') {
+    return 'No microphone was found. Check that one is connected.';
+  }
+  if (name === 'NotReadableError' || name === 'TrackStartError') {
+    return 'The microphone is in use by another app or could not start. Close other apps that use it and try again.';
+  }
+  return fallback;
+}
+
+/**
  * The mimeType to record voice in: iOS Safari/WKWebView only ever offers audio/mp4 (AAC); Chrome
  * and Firefox offer audio/webm with Opus. Tried in the order a browser is most likely to accept,
  * so the first supported one is used; undefined lets MediaRecorder pick its own default.

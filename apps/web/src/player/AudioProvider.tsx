@@ -115,9 +115,11 @@ export interface AudioController {
    * audiobook and keep party sync from restarting it, without a shared Pause. The returned release
    * (idempotent) ends this hold; when the last one ends, a party player resyncs to the shared clock
    * at once, and a solo player resumes if a hold paused it (unless every such hold said
-   * `resumeAlone: false`).
+   * `resumeAlone: false`). `resumeAlone` may be a function, asked once when the last hold ends: a
+   * hold that cannot tell at the start whether it will have been worth the interruption (Cal, when
+   * no question was ever asked) decides then whether the book comes back.
    */
-  hold(options?: { resumeAlone?: boolean }): () => void;
+  hold(options?: { resumeAlone?: boolean | (() => boolean) }): () => void;
   /** Whether any local interruption currently holds the audiobook. */
   readonly held: boolean;
   setSleep(mode: 'off' | 'track' | number): void;
@@ -234,6 +236,8 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   }, [native, locallyHeld]);
   /** Set when a hold paused a playing solo player: the edition to resume once every hold ends. */
   const resumeAfterHold = useRef<string | null>(null);
+  /** Asked when the last hold ends: false keeps a solo player paused, as `resumeAlone: false` would have. */
+  const resumeWhen = useRef<(() => boolean) | null>(null);
   const pendingSeek = useRef<number | null>(null);
   const pendingSleep = useRef<string | null>(null);
   const autoplayNext = useRef(false);
@@ -905,7 +909,10 @@ export function AudioProvider({ children }: { children: ReactNode }) {
         if (hidePlayTap) patch({});
         // A track still loading to autoplay counts as playing: the hold must win over that too.
         if (s.playing || (!!el && !el.paused) || autoplayNext.current) {
-          if (!partyRef.current && options.resumeAlone !== false && s.edition) resumeAfterHold.current = s.edition.id;
+          if (!partyRef.current && options.resumeAlone !== false && s.edition) {
+            resumeAfterHold.current = s.edition.id;
+            resumeWhen.current = typeof options.resumeAlone === 'function' ? options.resumeAlone : null;
+          }
           ctl.pause();
         }
         let released = false;
@@ -914,8 +921,9 @@ export function AudioProvider({ children }: { children: ReactNode }) {
           released = true;
           holds.current = Math.max(0, holds.current - 1);
           if (holds.current > 0) return;
-          const resume = resumeAfterHold.current;
+          const resume = resumeAfterHold.current && (resumeWhen.current?.() ?? true) ? resumeAfterHold.current : null;
           resumeAfterHold.current = null;
+          resumeWhen.current = null;
           const p = partyRef.current;
           // In a party the shared clock decides: seek to where everyone is now, playing or not.
           if (p) {

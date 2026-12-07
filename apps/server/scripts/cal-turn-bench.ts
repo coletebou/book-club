@@ -16,7 +16,7 @@
  * `--variants` names an experiment other than `none`, which rewrites the request body of that turn's
  * model calls (to compare request shapes interleaved, turn by turn, on one clock) and says so in the output.
  *
- *   ANTHROPIC_API_KEY=... OPENAI_API_KEY=... pnpm --filter @bookclub/server exec tsx \
+ *   BOOKCLUB_REAL_PROVIDERS=1 ANTHROPIC_API_KEY=... OPENAI_API_KEY=... pnpm --filter @bookclub/server exec tsx \
  *     scripts/cal-turn-bench.ts --runs 2 --out results.json [--label baseline] [--max-usd 0.35]
  *
  * This spends money (the model, and OpenAI for the embeddings of the one seeded book): it stops
@@ -249,6 +249,8 @@ const config = loadConfig({
   CAL_TTS_CACHE_MB: '0',
   CAL_RATE_LIMIT_PER_MINUTE: '1000',
 });
+// Every turn here is a real, paid model call: like the latency harness's --real, it runs only when asked for by name.
+if (process.env.BOOKCLUB_REAL_PROVIDERS !== '1') throw new Error('this bench makes real, paid model calls: set BOOKCLUB_REAL_PROVIDERS=1 to run it');
 if (!config.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY is not set in the environment');
 
 const app = await buildApp({ config, logger: false, background: false });

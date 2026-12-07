@@ -55,6 +55,89 @@ describe('runChatTurn', () => {
     expect(costs[0]?.cost_usd).toBeCloseTo(0.00012, 8);
   });
 
+  it('caps a request’s output, thinking included, when the caller asks, and keeps adaptive thinking at the configured effort (D357)', async () => {
+    const { owner, club } = await setupOwner(t);
+    const ask = async (extra: { maxRoundTokens?: number; maxOutputTokens?: number }) => {
+      const model = new ScriptedModel([textOnly('Hello there.')]);
+      await runChatTurn(
+        { ctx: t.ctx, embeddings: null, model },
+        { clubId: club.id, userId: await userId(owner), wholeSeries: false, contextLine: '', history: [], message: 'hi', ...extra },
+      );
+      return model.params[0]!;
+    };
+    expect(await ask({ maxRoundTokens: 2048 })).toMatchObject({ max_tokens: 2048, thinking: { type: 'adaptive' }, output_config: { effort: 'low' } });
+    // Text chat sets none: the model's own default stays.
+    expect(await ask({})).toMatchObject({ max_tokens: 16_000, thinking: { type: 'adaptive' } });
+    // The small single-answer budget (CarPlay, D168's route) is a different thing and still drops thinking.
+    const small = await ask({ maxOutputTokens: 512 });
+    expect(small).toMatchObject({ max_tokens: 512 });
+    expect(small).not.toHaveProperty('thinking');
+  });
+
+  it('says when a reply stopped for want of room, and tells the round end why (D357)', async () => {
+    const { owner, club } = await setupOwner(t);
+    const run = async (stop: Anthropic.Message['stop_reason'], text: string) => {
+      const reasons: unknown[] = [];
+      const final: FinalMessage = { ...textOnly(text), stop_reason: stop };
+      const result = await runChatTurn(
+        { ctx: t.ctx, embeddings: null, model: new ScriptedModel([final]) },
+        { clubId: club.id, userId: await userId(owner), wholeSeries: false, contextLine: '', history: [], message: 'hi', onRoundEnd: (reason) => reasons.push(reason) },
+      );
+      return { result, reasons };
+    };
+    const cut = await run('max_tokens', 'It was a dark and stormy');
+    expect(cut.result.truncated).toBe(true);
+    expect(cut.reasons).toEqual(['max_tokens']);
+    // The text it did write is kept as it is: only what is spoken is cut short, never what is stored.
+    expect(cut.result.content).toEqual([{ type: 'text', text: 'It was a dark and stormy' }]);
+    const whole = await run('end_turn', 'Hello there.');
+    expect(whole.result.truncated).toBeFalsy();
+    expect(whole.reasons).toEqual(['end_turn']);
+  });
+
+  it('does not send an empty earlier reply back to the model, so a turn that ran out of room before any text cannot break the thread (D357)', async () => {
+    const { owner, club } = await setupOwner(t);
+    const thinkingOnly: FinalMessage = {
+      content: [{ type: 'thinking', thinking: 'Let me think about chapter one at length.', signature: 'sig' }] as unknown as Anthropic.ContentBlock[],
+      stop_reason: 'max_tokens',
+      usage,
+    };
+    const first = await runChatTurn(
+      { ctx: t.ctx, embeddings: null, model: new ScriptedModel([thinkingOnly]) },
+      { clubId: club.id, userId: await userId(owner), wholeSeries: false, contextLine: '', history: [], message: 'Tell me about chapter one.' },
+    );
+    // The starved turn stores a reply with no words in it.
+    expect(first.truncated).toBe(true);
+    expect(first.content).toEqual([{ type: 'text', text: '' }]);
+
+    // The next turn replays the thread the way the routes build it, empty reply included.
+    const second = new ScriptedModel([textOnly('Chapter one opens at the harbour.')]);
+    await runChatTurn(
+      { ctx: t.ctx, embeddings: null, model: second },
+      {
+        clubId: club.id,
+        userId: await userId(owner),
+        wholeSeries: false,
+        contextLine: '',
+        history: [
+          { role: 'user', text: 'Tell me about chapter one.' },
+          { role: 'assistant', text: '' },
+          { role: 'user', text: 'Tell me about chapter one.' },
+          { role: 'assistant', text: '   ' },
+        ],
+        message: 'Try again.',
+      },
+    );
+    const sent = second.params[0]!.messages;
+    // No message with nothing in it (the provider refuses one that is not last), and nothing else lost.
+    expect(sent.filter((m) => (typeof m.content === 'string' ? m.content.trim() === '' : m.content.length === 0))).toEqual([]);
+    expect(sent).toEqual([
+      { role: 'user', content: 'Tell me about chapter one.' },
+      { role: 'user', content: 'Tell me about chapter one.' },
+      { role: 'user', content: 'Try again.' },
+    ]);
+  });
+
   it('counts a cancelled provider stream that emitted part of its answer', async () => {
     const { owner, club } = await setupOwner(t);
     const controller = new AbortController();

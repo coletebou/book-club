@@ -8,6 +8,7 @@ import {
   type RevealedComment,
   type Span,
   type SyncMap,
+  LIMITS,
   RANGE_EPSILON,
   chapterNameAt,
   formatPercent,
@@ -456,7 +457,7 @@ export class Gate {
     // A note at a place you have not read comes to you only roughly placed (D80): its exact place
     // is its passage, there to be looked up in the book you can download.
     const rough = access === 'ahead' && !rangesContain(this.timelineRead(reading), comment.t) ? this.roughPlace(comment) : null;
-    return toCommentView(comment, access === 'open', told ? this.horizonLabel(comment) : null, rough, media);
+    return toCommentView(comment, access === 'open', told ? this.horizonLabel(comment) : null, rough, media, viewerId);
   }
 
   /** What a member has read, on the shared timeline, as the app shows them (cached per reading). */
@@ -699,7 +700,7 @@ export function writerHorizon(db: Db, gate: Gate, book: BookRow, userId: string,
  * `/media/notes/:id/...` checks the same gate on every request (routes/media.ts): this address
  * is useless to anyone it is not already open to.
  */
-function noteMediaView(m: CommentMediaRow): NonNullable<RevealedComment['media']>[number] {
+function noteMediaView(m: CommentMediaRow, forWriter: boolean): NonNullable<RevealedComment['media']>[number] {
   return {
     id: m.id,
     kind: m.kind,
@@ -712,6 +713,10 @@ function noteMediaView(m: CommentMediaRow): NonNullable<RevealedComment['media']
     height: m.height,
     transcript: m.transcript,
     transcriptStatus: m.transcript_status,
+    // Why a recording could not be prepared, and what is left to try, is for its writer alone (D359).
+    ...(forWriter && m.kind === 'voice'
+      ? { transcodeError: m.transcode_error, transcodeRetriesLeft: m.transcode_error ? Math.max(0, LIMITS.voiceTranscodeRetries - m.transcode_retries) : 0 }
+      : {}),
   };
 }
 
@@ -727,6 +732,7 @@ export function toCommentView(
   horizon: string | null = null,
   rough: { t: number; locator: Locator } | null = null,
   media: readonly CommentMediaRow[] = [],
+  viewerId?: string,
 ): CommentView {
   const base = {
     id: comment.id,
@@ -753,7 +759,7 @@ export function toCommentView(
       endT: gone ? null : comment.end_t,
       quote: gone ? null : comment.quote,
       text: gone ? null : comment.text,
-      media: gone ? [] : media.map(noteMediaView),
+      media: gone ? [] : media.map((m) => noteMediaView(m, viewerId === comment.user_id)),
       ...(horizon && !gone ? { horizon } : {}),
     };
   }

@@ -292,9 +292,8 @@ test.describe('a toast covers no control in the reader or the player (fidelity r
       const toast = page.getByTestId('toast').filter({ hasText: 'Ana replied' });
       await expect(toast).toBeVisible({ timeout: 5000 });
       await hold(toast);
-      // Between the header's two buttons, over the title, on a phone too: Ask Cal (D170) is the
-      // floating launcher there instead (CalLauncher.tsx); Chat (D173, no floating form of its
-      // own) moves into the player's own content there instead (live.spec.ts), so the header
+      // Between the header's two buttons, over the title, on a phone too: Ask Cal (D170) and Chat
+      // (D173) move into the player's own content there (D365, live.spec.ts), so the header
       // still has only Back and Track list for the toast to sit beside.
       await expect(region(page)).toHaveAttribute('data-place', 'header');
       expect(await coveredControls(page)).toEqual([]);
