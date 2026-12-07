@@ -2,6 +2,7 @@
 import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from 'workbox-precaching';
 import { changeModerationGeneration, clearModeratedResponses, moderatedResponsePath, moderationGeneration } from './lib/moderation-cache';
 import { PDFJS_MODULE_URL, PDFJS_WORKER_URL } from './lib/pdf-runtime';
+import { isReadingFontPath } from './lib/reading-fonts';
 
 declare const self: ServiceWorkerGlobalScope & { __WB_MANIFEST: (string | { url: string; revision: string | null })[] };
 
@@ -14,6 +15,8 @@ declare const self: ServiceWorkerGlobalScope & { __WB_MANIFEST: (string | { url:
  *     or by opening a book; byte-range requests (audio seeking) are cut from the cached file.
  *  4. pdf.js's runtime, decoders, fonts and maps (/assets/pdfjs-<version>/) are answered from
  *     `bc-pdfjs`, where keeping a PDF puts them all (lib/pdf-resources.ts).
+ *  5. A reading face a reader chose (D371) is kept in `reading-fonts` from its first fetch: left
+ *     out of the install, which every device pays for, and there for a book read offline.
  * Writes never touch the cache: offline progress is queued in IndexedDB by the page.
  */
 
@@ -170,6 +173,27 @@ async function pdfjsResource(request: Request): Promise<Response> {
   }
 }
 
+/**
+ * The files of a chosen reading face (D371): public, the same for everyone and nothing of a club's,
+ * so the name is outside `bc-` and signing out leaves them (the next reader here may want the same
+ * face). Kept from the first time, answered from there for good.
+ */
+const FONT_CACHE = 'reading-fonts';
+async function readingFont(request: Request): Promise<Response> {
+  const cached = await caches.match(request.url, { cacheName: FONT_CACHE });
+  if (cached) return cached;
+  try {
+    const response = await fetch(request);
+    if (response.ok) {
+      const cache = await caches.open(FONT_CACHE);
+      void cache.put(request.url, response.clone());
+    }
+    return response;
+  } catch {
+    return new Response(null, { status: 504, statusText: 'Offline' });
+  }
+}
+
 /** Bumped by every wipe: an answer fetched before it must not be cached after it. */
 let generation = 0;
 
@@ -242,6 +266,10 @@ self.addEventListener('fetch', (event) => {
   }
   if (url.pathname.startsWith('/assets/pdfjs-')) {
     event.respondWith(pdfjsResource(request));
+    return;
+  }
+  if (isReadingFontPath(url.pathname)) {
+    event.respondWith(readingFont(request));
     return;
   }
   if (url.pathname.startsWith('/api/')) {

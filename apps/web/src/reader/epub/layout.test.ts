@@ -162,3 +162,40 @@ describe('readerCss', () => {
     expect(css).toContain('font-size: min(1em, 344px / var(--bc-row, 1)) !important');
   });
 });
+
+describe('the reading faces in a section’s stylesheet (D371)', () => {
+  const g = pageGeometry(390, 844);
+  const css = (font: ReaderSettings['font']) => readerCss(g, { ...DEFAULT_SETTINGS, font });
+  const body = (sheet: string) => /\nbody \{[^}]*\}/.exec(sheet)![0];
+
+  it('reads in EB Garamond, Atkinson Hyperlegible or OpenDyslexic, or leaves the book its own faces', () => {
+    expect(body(css('serif'))).toContain("font-family: 'EB Garamond Variable',");
+    expect(body(css('sans'))).toContain("font-family: 'Atkinson Hyperlegible Next Variable',");
+    expect(body(css('dyslexic'))).toContain("font-family: 'OpenDyslexic',");
+    expect(body(css('publisher'))).not.toContain('font-family');
+  });
+
+  it('declares a chosen face in the section, which has none of the app’s stylesheet, and only that one', () => {
+    expect(css('dyslexic')).toContain('url(/fonts/opendyslexic-latin-400-normal.woff2)');
+    expect(css('dyslexic')).toContain('url(/fonts/opendyslexic-latin-700-italic.woff2)');
+    expect(css('dyslexic')).not.toContain('atkinson-hyperlegible');
+    expect(css('sans')).toContain('url(/fonts/atkinson-hyperlegible-next-latin-wght-italic.woff2)');
+    expect(css('sans')).not.toContain('opendyslexic');
+    // The serif's own stylesheet carries neither, so the pages a device has counted in it stay
+    // counted (its hash is in the layout signature).
+    for (const font of ['serif', 'publisher'] as const) {
+      expect(css(font)).not.toContain('opendyslexic');
+      expect(css(font)).not.toContain('atkinson-hyperlegible');
+    }
+  });
+
+  it('sets OpenDyslexic ragged and unhyphenated whatever the book asks, and no other face', () => {
+    expect(css('dyslexic')).toContain('p, li, dd, blockquote { text-align: start !important; }');
+    expect(css('dyslexic')).toContain('body { hyphens: manual !important; -webkit-hyphens: manual !important; }');
+    for (const font of ['serif', 'sans', 'publisher'] as const) {
+      expect(css(font)).not.toContain('text-align: start');
+      expect(css(font)).not.toContain('hyphens: manual');
+    }
+  });
+});
+

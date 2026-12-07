@@ -1,6 +1,7 @@
 /** Reader settings, themes and the page geometry derived from the screen. */
 
 import { hashCode } from '@bookclub/shared';
+import { READING_FACES, isKeptFont, readingFontFaceCss } from '../../lib/reading-fonts';
 
 /**
  * Renamed from 'night'/'day' to 'lucerna'/'vellum' (D121): the reading surface now carries the
@@ -10,7 +11,7 @@ import { hashCode } from '@bookclub/shared';
  * for that (its `Object.hasOwn(THEMES, ...)` check), so nothing breaks, it just resets once.
  */
 export type ThemeName = 'lucerna' | 'dusk' | 'sepia' | 'vellum';
-export type FontChoice = 'serif' | 'sans' | 'publisher';
+export type FontChoice = 'serif' | 'sans' | 'dyslexic' | 'publisher';
 
 export interface ReaderSettings {
   /** Root font size in percent. */
@@ -42,12 +43,18 @@ export const THEMES: Record<ThemeName, Theme> = {
   vellum: { label: 'Vellum', bg: '#f4ead2', text: '#2a1c12', muted: '#634e3a', link: '#93361c', selection: 'rgba(147,54,28,0.2)', mark: '#b8552f', dark: false },
 };
 
-/** 'serif' is EB Garamond Variable now (D122, self-hosted, see READER_FONT_FACES below), where it
- * was the OS's own serif; the three choices (and which is the default) are unchanged. */
-export const FONTS: Record<FontChoice, { label: string; stack: string | null }> = {
-  serif: { label: 'Serif', stack: "'EB Garamond Variable', 'EB Garamond', ui-serif, 'Iowan Old Style', Charter, Georgia, 'Times New Roman', serif" },
-  sans: { label: 'Sans', stack: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, 'Helvetica Neue', Arial, sans-serif" },
-  publisher: { label: 'Book', stack: null },
+/**
+ * The faces a book can be read in (D371). 'serif' is EB Garamond Variable (D122, self-hosted, see
+ * READER_FONT_FACES below) and still the default. 'sans' is Atkinson Hyperlegible Next, where it
+ * was whatever sans the device had: the same letters on every phone, drawn to be told apart.
+ * 'dyslexic' is OpenDyslexic. 'publisher' leaves the book's own faces alone (`stack: null`).
+ * `face` names what is drawn, under the choice's name in the reading settings.
+ */
+export const FONTS: Record<FontChoice, { label: string; face: string; stack: string | null }> = {
+  serif: { label: 'Serif', face: 'EB Garamond', stack: "'EB Garamond Variable', 'EB Garamond', ui-serif, 'Iowan Old Style', Charter, Georgia, 'Times New Roman', serif" },
+  sans: { label: 'Sans', face: 'Atkinson Hyperlegible', stack: `'${READING_FACES.sans.family}', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif` },
+  dyslexic: { label: 'Dyslexia-friendly', face: 'OpenDyslexic', stack: `'${READING_FACES.dyslexic.family}', '${READING_FACES.sans.family}', Verdana, 'Trebuchet MS', sans-serif` },
+  publisher: { label: 'Publisher’s', face: 'The book’s own', stack: null },
 };
 
 /**
@@ -112,8 +119,14 @@ export function pageAtX(x: number, g: PageGeometry): number {
 export function readerCss(g: PageGeometry, s: ReaderSettings): string {
   const theme = THEMES[s.theme];
   const font = FONTS[s.font].stack;
+  // A chosen face's own rules, only when it is the one chosen (D371): the serif's stylesheet stays
+  // byte for byte what it was, so the pages a device has counted in it stay counted.
+  const chosen = isKeptFont(s.font) ? `${readingFontFaceCss(s.font)}\n` : '';
+  // OpenDyslexic is wide, and is chosen by readers whom uneven gaps between words hinder most: its
+  // paragraphs are set ragged and unhyphenated, whatever the book's own stylesheet asks (D371).
+  const ragged = s.font === 'dyslexic' ? '\nbody { hyphens: manual !important; -webkit-hyphens: manual !important; }\np, li, dd, blockquote { text-align: start !important; }' : '';
   return `
-${READER_FONT_FACES}
+${READER_FONT_FACES}${chosen}
 html {
   margin: 0 !important; padding: 0 !important;
   width: ${g.width}px !important; height: ${g.height}px !important; min-height: 0 !important; max-height: none !important;
@@ -147,6 +160,6 @@ h1, h2, h3, h4, h5, h6 { break-after: avoid; break-inside: avoid; }
   white-space: nowrap !important; overflow-wrap: normal !important; letter-spacing: -0.15em !important; word-spacing: normal !important;
   font-size: min(1em, ${g.width}px / var(--bc-row, 1)) !important; text-indent: 0 !important; text-align: center !important; break-inside: avoid;
 }
-::selection { background: ${theme.selection}; }
+::selection { background: ${theme.selection}; }${ragged}
 `;
 }

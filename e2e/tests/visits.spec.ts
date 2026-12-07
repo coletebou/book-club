@@ -27,10 +27,14 @@ async function closed(page: Page, bookId: string, id: string): Promise<boolean> 
   return all.find((c) => c.id === id)!.hidden;
 }
 
-/** A tap on the right of the text, as on a phone (not in the margin, where notes have their markers): the next page. */
+/**
+ * A tap on the right of the text, as on a phone (not in the margin, where notes have their markers):
+ * the next page. In the strip at the page's edge that turns it (the outer fifth, D366: three
+ * quarters of the way across is the middle now, and shows or hides the bars).
+ */
 async function tapNext(page: Page) {
   const box = (await page.locator('.epub-viewport').boundingBox())!;
-  await page.mouse.click(box.x + box.width * 0.75, box.y + box.height / 2);
+  await page.mouse.click(box.x + box.width * 0.86, box.y + box.height / 2);
 }
 
 test.describe('going somewhere is not reading there', () => {

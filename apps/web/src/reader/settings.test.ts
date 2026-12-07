@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS, FONTS, FONT_SCALES, type ReaderSettings, THEMES } from './epub/layout';
-import { loadSettings, saveSettings } from './settings';
+import { applyReadingFont, loadSettings, saveSettings } from './settings';
 
 const KEY = 'bookclub:reader-settings';
 const store = (value: unknown) => localStorage.setItem(KEY, typeof value === 'string' ? value : JSON.stringify(value));
@@ -63,5 +63,51 @@ describe('reader settings', () => {
   it.each(['toString', 'constructor', '__proto__', 'hasOwnProperty'])('treat an inherited property name (%s) as an unknown theme or font', (name) => {
     store({ ...DEFAULT_SETTINGS, theme: name, font: name });
     expect(loadSettings()).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it.each(['serif', 'sans', 'dyslexic', 'publisher'])('keep the %s face a reader chose, under the name it was stored by', (font) => {
+    localStorage.setItem('bookclub:reader-settings', JSON.stringify({ fontScale: 110, theme: 'sepia', lineHeight: 1.8, font }));
+    expect(loadSettings()).toEqual({ fontScale: 110, theme: 'sepia', lineHeight: 1.8, font });
+  });
+});
+
+describe('the reading face outside the book’s pages (D371)', () => {
+  const fetched = () => vi.mocked(fetch).mock.calls.map(([url]) => url);
+  beforeEach(() => vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response()))));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('draws the read-along lines in the chosen face', () => {
+    const root = document.createElement('div');
+    applyReadingFont({ font: 'dyslexic' }, root);
+    expect(root.style.getPropertyValue('--font-read')).toMatch(/^'OpenDyslexic', /);
+    applyReadingFont({ font: 'sans' }, root);
+    expect(root.style.getPropertyValue('--font-read')).toMatch(/^'Atkinson Hyperlegible Next Variable', /);
+    applyReadingFont({ font: 'serif' }, root);
+    expect(root.style.getPropertyValue('--font-read')).toMatch(/^'EB Garamond Variable', /);
+  });
+
+  it('leaves them in the app’s serif for the publisher’s faces, which are in the book’s files alone', () => {
+    const root = document.createElement('div');
+    applyReadingFont({ font: 'dyslexic' }, root);
+    applyReadingFont({ font: 'publisher' }, root);
+    expect(root.style.getPropertyValue('--font-read')).toBe('');
+  });
+
+  it('fetches every file of a face that is not installed with the app, so it is there offline', () => {
+    applyReadingFont({ font: 'dyslexic' }, document.createElement('div'));
+    expect(fetched()).toEqual(['/fonts/opendyslexic-latin-400-normal.woff2', '/fonts/opendyslexic-latin-400-italic.woff2', '/fonts/opendyslexic-latin-700-normal.woff2', '/fonts/opendyslexic-latin-700-italic.woff2']);
+  });
+
+  it('fetches nothing for the serif, which is installed, nor for the publisher’s', () => {
+    applyReadingFont({ font: 'serif' }, document.createElement('div'));
+    applyReadingFont({ font: 'publisher' }, document.createElement('div'));
+    expect(fetched()).toEqual([]);
+  });
+
+  it('is quiet with no network: the choice is still made', () => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new TypeError('Failed to fetch'))));
+    const root = document.createElement('div');
+    expect(() => applyReadingFont({ font: 'sans' }, root)).not.toThrow();
+    expect(root.style.getPropertyValue('--font-read')).toMatch(/^'Atkinson Hyperlegible Next Variable', /);
   });
 });

@@ -310,6 +310,46 @@ test.describe('reacting to a passage', () => {
     await ctx.close();
   });
 
+  test('on a phone the menu takes the footer’s place, clear of the passage and of the system’s own menu beside it (D372)', async ({ browser }) => {
+    const { club, book } = await clubWithAlice([]);
+    const epub = book.editions.find((e) => e.kind === 'epub')!;
+    const { viewport, deviceScaleFactor, isMobile, hasTouch } = devices['iPhone 15'];
+    const ctx = await browserAs(browser, club.owner, { viewport, deviceScaleFactor, isMobile, hasTouch });
+    const page = await ctx.newPage();
+    await page.goto(`/books/${book.id}/read?edition=${epub.id}&at=0.3`);
+    await expect(page.getByTestId('page-number')).toHaveAttribute('data-ready', 'true', { timeout: 30_000 });
+    // The menu keeps away from the selection where a finger makes it: an engine that calls this
+    // emulated phone's pointer fine floats the menu by the passage, as on a computer (above).
+    test.skip(!(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)), 'this engine reports a fine pointer for an emulated phone');
+    const text = (await page.locator('.epub-viewport').boundingBox())!;
+    const foot = (await page.locator('.reader-footer').boundingBox())!;
+    for (const where of ['left', 'middle', 'right'] as const) {
+      await selectWord(page, where);
+      const menu = page.getByTestId('selection-menu');
+      await expect(menu).toBeVisible();
+      const box = (await menu.boundingBox())!;
+      // Under the text, in the footer, wherever on the line the passage is.
+      expect(box.y, where).toBeGreaterThanOrEqual(text.y + text.height - 2);
+      expect(box.y, where).toBeGreaterThanOrEqual(foot.y - 2);
+      // Whole on the screen, with room either side.
+      expect(box.x, where).toBeGreaterThanOrEqual(8);
+      expect(box.x + box.width, where).toBeLessThanOrEqual(viewport.width - 8);
+      expect(box.y + box.height, where).toBeLessThanOrEqual(viewport.height);
+      // The footer's own controls make way for it: nothing shows through or takes the tap.
+      await expect(page.getByTestId('next-page')).toHaveCSS('opacity', '0');
+      await expect(page.getByTestId('next-page')).toHaveCSS('pointer-events', 'none');
+    }
+    // A reaction from there is pinned to the passage, and the footer is back.
+    const menu = page.getByTestId('selection-menu');
+    const reaction = menu.locator('.reaction-btn').first();
+    const emoji = (await reaction.textContent())!.trim();
+    await reaction.click();
+    await expect(page.getByText(`${emoji} pinned here.`)).toBeVisible();
+    await expect(menu).toHaveCount(0);
+    await expect(page.getByTestId('next-page')).toHaveCSS('opacity', '1');
+    await ctx.close();
+  });
+
   test('in the PDF on a small phone too, and a reaction from it is pinned to the passage', async ({ browser }) => {
     const { club, book } = await clubWithAlice([], { pdf: true });
     const pdf = book.editions.find((e) => e.kind === 'pdf')!;

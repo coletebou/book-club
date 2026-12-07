@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { defaultRangeExtractor, type Range, useVirtualizer } from '@tanstack/react-virtual';
-import { type ComponentPropsWithRef, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ComponentPropsWithRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import {
   type BookDetail,
@@ -83,11 +83,18 @@ export function SettingsPanel({ settings, onChange, onClose, audio }: { settings
         </fieldset>
         <fieldset className="setting-row">
           <legend>Font</legend>
-          <div className="segmented">
+          {/* Each face shown in itself, with its name under what it is for (D371). */}
+          <div className="font-choices">
             {(Object.keys(FONTS) as FontChoice[]).map((f) => (
-              <label key={f}>
-                <input type="radio" name="font" value={f} checked={settings.font === f} onChange={() => onChange({ ...settings, font: f })} />
-                <span>{FONTS[f].label}</span>
+              <label key={f} className="font-choice">
+                <input type="radio" name="font" value={f} checked={settings.font === f} onChange={() => onChange({ ...settings, font: f })} data-testid={`font-${f}`} />
+                <span className="font-sample" aria-hidden="true" style={FONTS[f].stack ? { fontFamily: FONTS[f].stack } : undefined}>
+                  Aa
+                </span>
+                <span className="font-choice-text">
+                  <span className="font-choice-name">{FONTS[f].label}</span>
+                  <span className="font-choice-face">{FONTS[f].face}</span>
+                </span>
               </label>
             ))}
           </div>
@@ -199,7 +206,22 @@ export function TocPanel({ items, onClose, onReadUpToHere }: { items: readonly T
   );
 }
 
-/** Reactions and "Note" for a selected passage, floating near it. */
+/**
+ * How far down the screen the selection's menu goes on a touch screen (D372): in the reader's
+ * footer, on the screen's own coordinates (the menu is fixed there, so a zoomed PDF page scrolling
+ * under it does not carry it off; the stylesheet centres it and keeps it inside the safe area).
+ * `foot` is the footer's box, the menu `height` tall. It starts just inside the footer's top edge;
+ * in a footer with no room to spare (no audiobook, no home indicator: 44 px, the menu's own
+ * height docked) it fills it, held by the footer's bottom edge, on screen and still off the text.
+ */
+export function dockedTop(foot: { top: number; bottom: number }, height: number): number {
+  return Math.max(0, Math.min(foot.top + 6, foot.bottom - height));
+}
+
+/**
+ * Reactions and "Note" for a selected passage: floating by it where a mouse made the selection, in
+ * the footer's place where a finger did.
+ */
 export function SelectionMenu({
   rect,
   onReact,
@@ -210,33 +232,41 @@ export function SelectionMenu({
   onNote: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
+  const [place, setPlace] = useState<{ left?: number; top: number; docked: boolean } | null>(null);
   // Measured, so the whole menu stays on screen wherever the passage is (a phone is barely wider
-  // than it). On a touch screen the system's own menu sits above a selection: this one goes below.
+  // than it).
   useLayoutEffect(() => {
     const el = ref.current;
     const area = el?.offsetParent;
     if (!el || !area) return;
     const width = el.offsetWidth;
     const height = el.offsetHeight;
+    // A touch screen puts its own menu (Copy, Look Up, Translate) against the selection, above it
+    // or below it as it finds room, and nothing here can move or remove it. So this one keeps away
+    // from the passage altogether (D372): in the reader's footer, whose controls step aside for it
+    // (app.css), never over the text and never under the system's menu.
+    const foot = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches ? el.closest('.reader')?.querySelector('.reader-footer') : null;
+    if (foot) {
+      // Measured as it will be drawn: docked, it is shorter than it is floating (app.css).
+      el.classList.add('is-docked');
+      setPlace({ top: dockedTop(foot.getBoundingClientRect(), el.offsetHeight), docked: true });
+      return;
+    }
     // Within the part of the area on screen: a zoomed-in PDF page scrolls inside it.
-    const { scrollLeft, scrollTop, clientWidth, clientHeight } = area;
+    const { scrollLeft, scrollTop, clientWidth } = area;
     const centre = rect.left + rect.width / 2;
     const left = Math.max(scrollLeft + 8, Math.min(centre - width / 2, scrollLeft + clientWidth - width - 8));
     const above = rect.top - height - 10;
     const below = rect.top + rect.height + 10;
-    const fitsBelow = below + height <= scrollTop + clientHeight - 8;
-    const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
-    const top = touch ? (fitsBelow ? below : Math.max(scrollTop + 8, above)) : above >= scrollTop + 8 ? above : below;
-    setPlace({ left, top });
+    setPlace({ left, top: above >= scrollTop + 8 ? above : below, docked: false });
   }, [rect.left, rect.top, rect.width, rect.height]);
   return (
     <div
       ref={ref}
-      className="selection-menu"
+      className={`selection-menu${place?.docked ? ' is-docked' : ''}`}
       role="toolbar"
       aria-label="React to the selected passage"
-      style={place ? { left: `${place.left}px`, top: `${place.top}px` } : { left: 0, top: 0, visibility: 'hidden' }}
+      style={place ? { ...(place.left === undefined ? {} : { left: `${place.left}px` }), top: `${place.top}px` } : { left: 0, top: 0, visibility: 'hidden' }}
       data-testid="selection-menu"
     >
       {REACTIONS.map((r) => (
@@ -401,13 +431,56 @@ export function LookChip({ label, onBack, onStay, onFollow, elsewhere = false }:
       {onFollow ? (
         // Listening meanwhile: the other way out of the look is back to the narrator (D184, D186).
         <button type="button" className="btn btn-small look-stay" data-testid="follow-audio" onClick={onFollow}>
-          <Icon name="headphones" size={16} /> Follow the narrator
+          <Icon name="headphones" size={16} />
+          <span className="chip-label">Follow the narrator</span>
         </button>
       ) : (
         <button type="button" className="btn btn-small look-stay" data-testid="read-from-here" onClick={onStay}>
-          {elsewhere ? 'Stay here' : 'Read from here'}
+          <span className="chip-label">{elsewhere ? 'Stay here' : 'Read from here'}</span>
         </button>
       )}
+    </div>
+  );
+}
+
+/** How long "Follow the narrator" is spelled out in the header before it makes way for the title. */
+export const FOLLOW_CHIP_MS = 6000;
+
+/**
+ * Whether something that has just begun is still new: true from the moment `active` turns true
+ * until `ms` later, each time it does, and false whenever it is not active.
+ */
+export function useBriefly(active: boolean, ms: number): boolean {
+  const [brief, setBrief] = useState(active);
+  useEffect(() => {
+    setBrief(active);
+    if (!active) return;
+    const id = setTimeout(() => setBrief(false), ms);
+    return () => clearTimeout(id);
+  }, [active, ms]);
+  return active && brief;
+}
+
+/**
+ * Reading along, and you have turned away from the narrator's page (D184): the way back to it. It
+ * is said in words for a moment in the reader's header, where the title was and in the header's own
+ * row (D368). Then (`compact`) it is a button beside the audiobook's controls, and the title comes
+ * back. It never leaves while the pages are not following: it is all that says so on screen.
+ */
+export function FollowChip({ onFollow, compact = false }: { onFollow: () => void; compact?: boolean }) {
+  if (compact) {
+    return (
+      <button type="button" className="icon-btn follow-compact" aria-label="Follow the narrator" title="Follow the narrator" data-testid="follow-audio" onClick={onFollow}>
+        <Icon name="headphones" size={20} />
+      </button>
+    );
+  }
+  return (
+    <div className="reader-middle">
+      <button type="button" className="btn btn-small follow-chip" data-testid="follow-audio" onClick={onFollow}>
+        <Icon name="headphones" size={16} />
+        <span className="chip-label">Follow the narrator</span>
+      </button>
     </div>
   );
 }
