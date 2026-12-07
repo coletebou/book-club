@@ -867,9 +867,13 @@ Browser E2E (`e2e.yml`, run by hand: the demo stack and Playwright on a GitHub-h
 coverage and a native archive remain separate developer/release tasks, not this basic gate.
 
 The CI scripts are written to fit in a 1 GiB job, the size of the self-hosted runners they were
-first tuned on, and keep that bound on any runner. `scripts/test-ci.sh` (also `pnpm test:ci`) uses
-one server/EPUB fork, two web forks and two shared worker threads (whose files share one module
-graph per thread) under a 128 MiB Vitest coordinator. The forks get no
+first tuned on. `scripts/test-ci.sh` (also `pnpm test:ci`) keeps that bound by default: one
+server/EPUB/mobile fork, two web forks and two shared worker threads (whose files share one module
+graph per thread) under a 128 MiB Vitest coordinator. It runs wider only on CI with 4 GiB or more
+(GitHub's hosted runners: up to four workers per suite under a 256 MiB
+coordinator) or when `TEST_CI_WORKERS` names a count; a developer machine stays capped whatever its size,
+since its total memory says nothing about what else is running there, and `TEST_CI_LOW_MEM=1`
+forces the cap anywhere. The forks get no
 old-generation heap flag and size it from the machine (or the job's cgroup): on Node 24 any
 process-wide old-space flag, in `NODE_OPTIONS` or on the command line, replaces the
 `resourceLimits` of every Worker that process starts, even one with `execArgv: []` (32 MiB asked,

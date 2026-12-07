@@ -10,13 +10,24 @@ cd "$(dirname "$0")/.."
 # from the runner's cgroup instead. Vitest hands none of its own flags to its forks, so capping the
 # coordinator is safe. No resident package manager during the large fixtures.
 #
-# Memory/worker sizing:
-# - On 1 GiB cgroup runners (TEST_CI_LOW_MEM=1 or < 4 GiB available), keep the tight 1-2 worker
-#   profile with UV_THREADPOOL_SIZE=2 and MALLOC_ARENA_MAX=2 so no file exceeds ~650 MB inside the
-#   1 GiB cgroup.
-# - On larger runners (such as GitHub-hosted ubuntu-latest: 4 vCPUs, 16 GiB RAM), scale workers up
-#   to CPU count (capped at 4, or TEST_CI_WORKERS). apps/server/vitest.config.ts already isolates
-#   the 4 timing-sensitive responsiveness files in a serial groupOrder: 1 project.
+# Two profiles:
+# - Capped (the default): one server/EPUB/mobile fork, two web forks and two shared threads, sized
+#   for a 1 GiB job. It is used off CI (a developer machine shared with other work), under a cgroup
+#   below 4 GiB, and whenever TEST_CI_LOW_MEM=1. The runner's own processes take about 200 MB of
+#   that cgroup, so no test file may come near 800 MB. Three settings that leave every app limit
+#   as it is keep the heaviest under ~650 MB:
+#   - two libuv threads: each sign-in checked against the 128 MB scrypt hash (N=2^17, r=8, also
+#     the dummy hash for unknown emails) holds its memory on a pool thread, and the sign-in limit
+#     tests fire them at once: 758 -> 507 MB for security.test.ts;
+#   - two glibc malloc arenas instead of eight per core: freed worker-thread memory goes back
+#     instead of staying resident;
+#   - a 4 MiB semi-space for every isolate's young generation (the app's workers set only
+#     old-generation limits, so this replaces none of them). These two: 815 -> 641 MB for
+#     readalong-limits.test.ts, a 400,000-word transcript read and lined up in worker threads.
+# - Scaled: on CI with 4 GiB or more (GitHub-hosted ubuntu-latest: 4 vCPUs, 16 GiB), or when
+#   TEST_CI_WORKERS is set, every suite gets that many workers (CPU count, at most 4, by default).
+#   apps/server/vitest.config.ts keeps its 4 timing-sensitive responsiveness files serial in a
+#   groupOrder: 1 project.
 
 avail_mib() {
   local cg_limit="" host_kib="" host_bytes=""
@@ -47,6 +58,9 @@ avail_mib() {
 mem_mib="$(avail_mib)"
 low_mem=0
 if [[ "${TEST_CI_LOW_MEM:-0}" == 1 ]] || (( mem_mib < 4096 )); then
+  low_mem=1
+elif [[ -z "${CI:-}" && -z "${TEST_CI_WORKERS:-}" ]]; then
+  # A host's total memory says nothing about what other work on it is using.
   low_mem=1
 fi
 
