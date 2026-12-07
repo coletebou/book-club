@@ -587,7 +587,8 @@ describe('Cal voice replies played clip by clip (D354)', () => {
     vi.stubGlobal('WebSocket', FakeSocket);
     vi.stubGlobal('Audio', FakeAudio);
     vi.stubGlobal('MediaRecorder', Object.assign(class { state = 'recording'; start = vi.fn(); stop = vi.fn(); }, { isTypeSupported: () => true }));
-    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }) }, configurable: true });
+    const getUserMedia = vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] });
+    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia }, configurable: true });
     // The recording now starts with the microphone, not with the socket's opening (F1), so a hands-free turn has a meter to watch: a quiet room.
     vi.stubGlobal('AudioContext', class {
       createMediaStreamSource = () => ({ connect() {} });
@@ -599,7 +600,7 @@ describe('Cal voice replies played clip by clip (D354)', () => {
     vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => { blobs.push(blob as Blob); return `blob:${blobs.length}`; });
     const revoked: string[] = [];
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url) => { revoked.push(url); });
-    return { blobs, revoked };
+    return { blobs, revoked, getUserMedia };
   }
 
   const say = (ws: FakeSocket, message: Record<string, unknown>) => ws.onmessage?.({ data: JSON.stringify(message) });
@@ -789,11 +790,10 @@ describe('Cal voice replies played clip by clip (D354)', () => {
   it('keeps a hands-free session from listening again until the last clip has played', async () => {
     vi.useFakeTimers();
     try {
-      stubClipDevices();
+      const { getUserMedia } = stubClipDevices();
       const { result } = renderHook(() => useCalVoice('club', 'conversation'));
       await act(async () => { await result.current.start(undefined, 'hands-free'); });
       const ws = FakeSocket.last!;
-      const getUserMedia = navigator.mediaDevices.getUserMedia as ReturnType<typeof vi.fn>;
       act(() => {
         say(ws, { type: 'speakingStart' });
         clip(ws, 0, 2);

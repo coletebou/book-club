@@ -142,7 +142,7 @@ describe('Cal’s spoken answers for CarPlay', () => {
     const allowed = await post();
     expect(allowed.statusCode, allowed.body).toBe(200);
     expect(allowed.headers['cache-control']).toBe('private, no-store');
-    expect(allowed.json()).toEqual({ answer: expect.stringContaining('silver scarf') });
+    expect(allowed.json()).toEqual({ answer: (expect.stringContaining('silver scarf') as unknown) });
     expect(allowed.body).not.toMatch(/copper key|emerald crown|audioBase64/);
   });
 
@@ -164,7 +164,7 @@ describe('Cal’s spoken answers for CarPlay', () => {
       expect(body).toEqual({ answer: 'a'.repeat(400) });
       expect(speak).not.toHaveBeenCalled();
       expect(stream.mock.calls[0]?.[0].messages).toEqual(expect.arrayContaining([
-        expect.objectContaining({ role: 'user', content: expect.stringContaining('q'.repeat(400)) }),
+        expect.objectContaining({ role: 'user', content: (expect.stringContaining('q'.repeat(400)) as unknown) }),
       ]));
     } finally {
       stream.mockRestore();
@@ -574,7 +574,7 @@ describe('Cal’s spoken answers for CarPlay when the speech provider fails once
     const realFetch = globalThis.fetch;
     const asked: string[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
-      const url = String(input);
+      const url = input instanceof Request ? input.url : String(input);
       if (!url.startsWith(speech)) return realFetch(input, options);
       asked.push(url);
       if (asked.length > 1) return new Response(Uint8Array.of(1, 2, 3), { status: 200, headers: { 'content-type': 'audio/mpeg' } });

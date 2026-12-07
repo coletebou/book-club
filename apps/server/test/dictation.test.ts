@@ -366,7 +366,7 @@ describe('dictation', () => {
       const realFetch = globalThis.fetch;
       const asked: string[] = [];
       vi.spyOn(globalThis, 'fetch').mockImplementation((input, options) => {
-        const url = String(input);
+        const url = input instanceof Request ? input.url : String(input);
         if (url.startsWith(`${both.baseUrl}/`)) return realFetch(input, options);
         asked.push(url);
         if (url.startsWith('https://api.elevenlabs.io/')) {
@@ -390,7 +390,7 @@ describe('dictation', () => {
       const realFetch = globalThis.fetch;
       const asked: string[] = [];
       vi.spyOn(globalThis, 'fetch').mockImplementation((input, options) => {
-        const url = String(input);
+        const url = input instanceof Request ? input.url : String(input);
         if (url.startsWith(`${paid.baseUrl}/`)) return realFetch(input, options);
         asked.push(url);
         // The first try fails in a way worth another; the member withdraws consent while the retry waits.
@@ -417,7 +417,7 @@ describe('dictation', () => {
       const realFetch = globalThis.fetch;
       const asked: string[] = [];
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
-        const url = String(input);
+        const url = input instanceof Request ? input.url : String(input);
         if (url.startsWith(`${both.baseUrl}/`)) return realFetch(input, options);
         asked.push(url);
         // The first try fails in a way worth another, and the client goes away while it does.
