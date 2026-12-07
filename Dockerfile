@@ -8,7 +8,7 @@
 # default, leaves it out and the image is the one it was without it, layer for layer.
 ARG TRANSCRIBER_MODEL=
 
-FROM node:24-bookworm-slim AS base
+FROM node:24-trixie-slim AS base
 RUN npm install -g pnpm@12.25.1 && apt-get update && apt-get install -y --no-install-recommends tar ca-certificates && rm -rf /var/lib/apt/lists/*
 
 FROM base AS build
@@ -39,7 +39,7 @@ RUN --mount=type=cache,id=bookclubv2-pnpm-store,target=/pnpm-store \
 # The recogniser (tools/align/transcribe.py): faster-whisper and the packages locked with their
 # hashes in tools/align/requirements.txt, in a venv on Debian's Python, and the model's files,
 # each checked against its SHA-256 as it is fetched. Built only when TRANSCRIBER_MODEL is set.
-FROM node:24-bookworm-slim AS recogniser-build
+FROM node:24-trixie-slim AS recogniser-build
 RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv && rm -rf /var/lib/apt/lists/*
 COPY tools/align/requirements.txt /opt/align/requirements.txt
 RUN --mount=type=cache,id=bookclubv2-pip-cache,target=/root/.cache/pip \
@@ -53,7 +53,7 @@ RUN /opt/align/venv/bin/python -I /opt/align/fetch_model.py "$TRANSCRIBER_MODEL"
 
 # What `runtime` is built on: the Node image alone, or with the recogniser beside it, run by the
 # server on each new audiobook (TRANSCRIBE_COMMAND) under nice, offline, as the server's own user.
-FROM node:24-bookworm-slim AS runtime-base
+FROM node:24-trixie-slim AS runtime-base
 FROM runtime-base AS runtime-base-with-recogniser
 RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
 COPY --from=recogniser-build /opt/align/venv /opt/align/venv
@@ -90,7 +90,7 @@ HEALTHCHECK --interval=5s --timeout=3s --start-period=10s --retries=12 \
 CMD ["node", "dist/main.mjs"]
 
 # The upstream's stand-in of the demo stack (tools/fake-upstream, D116): one file, no dependencies.
-FROM node:24-bookworm-slim AS fake-upstream
+FROM node:24-trixie-slim AS fake-upstream
 WORKDIR /upstream
 COPY tools/fake-upstream/server.mjs ./
 USER node
@@ -101,7 +101,7 @@ HEALTHCHECK --interval=5s --timeout=3s --start-period=5s --retries=12 \
 CMD ["node", "server.mjs"]
 
 # The Google stand-in of the demo stack (tools/fake-google, D178): one file, no dependencies.
-FROM node:24-bookworm-slim AS fake-google
+FROM node:24-trixie-slim AS fake-google
 WORKDIR /google
 COPY tools/fake-google/server.mjs ./
 USER node
@@ -112,7 +112,7 @@ HEALTHCHECK --interval=5s --timeout=3s --start-period=5s --retries=12 \
 CMD ["node", "server.mjs"]
 
 # An agent's stand-in of the demo stack (tools/fake-agent, D205): one file, no dependencies.
-FROM node:24-bookworm-slim AS fake-agent
+FROM node:24-trixie-slim AS fake-agent
 WORKDIR /agent
 COPY tools/fake-agent/server.mjs ./
 USER node

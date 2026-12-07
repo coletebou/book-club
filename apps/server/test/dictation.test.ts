@@ -350,6 +350,94 @@ describe('dictation', () => {
     }
   });
 
+  it('reaches the second provider when the first stalls: the route\'s own timeout is not the listener leaving (D358)', async () => {
+    const both = await makeTestApp({
+      CAL_STT_PROVIDER: 'elevenlabs', ELEVENLABS_API_KEY: 'test-only', CAL_STT_FALLBACK_PROVIDER: 'openai', OPENAI_API_KEY: 'test-only', CAL_STT_TIMEOUT_SECONDS: '2',
+    });
+    try {
+      const { owner: member, club: testClub } = await setupOwner(both);
+      await allowCal(member);
+      // The route used to hand the provider a 20 s signal of its own: the same as the provider's default deadline, so it could cut the
+      // call off before the second provider was asked, and the cut-off read as the listener leaving. Shrink that one wait only, so a
+      // provider deadline longer than it shows the same thing in two seconds.
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => timeout(ms === 20_000 ? 500 : ms));
+      const realFetch = globalThis.fetch;
+      const asked: string[] = [];
+      vi.spyOn(globalThis, 'fetch').mockImplementation((input, options) => {
+        const url = String(input);
+        if (url.startsWith(`${both.baseUrl}/`)) return realFetch(input, options);
+        asked.push(url);
+        if (url.startsWith('https://api.elevenlabs.io/')) {
+          return new Promise((_resolve, reject) => options?.signal?.addEventListener('abort', () => reject(options.signal!.reason as Error), { once: true }));
+        }
+        return Promise.resolve(Response.json({ text: 'From the second provider.' }));
+      });
+      expect(await member.json(dictate(member, testClub.id), 200)).toEqual({ text: 'From the second provider.' });
+      expect(asked).toEqual(['https://api.elevenlabs.io/v1/speech-to-text', 'https://api.openai.com/v1/audio/transcriptions']);
+      expect(both.ctx.db.all<{ provider: string }>("SELECT provider FROM cal_cost_log WHERE kind = 'voice_stt'")).toEqual([{ provider: 'openai' }]);
+    } finally {
+      await closeApp(both);
+    }
+  });
+
+  it('does not ask the provider again once consent is withdrawn between the tries, and says why (D358)', async () => {
+    const paid = await makeTestApp({ CAL_STT_PROVIDER: 'elevenlabs', ELEVENLABS_API_KEY: 'test-only' });
+    try {
+      const { owner: member, club: testClub } = await setupOwner(paid);
+      await allowCal(member);
+      const realFetch = globalThis.fetch;
+      const asked: string[] = [];
+      vi.spyOn(globalThis, 'fetch').mockImplementation((input, options) => {
+        const url = String(input);
+        if (url.startsWith(`${paid.baseUrl}/`)) return realFetch(input, options);
+        asked.push(url);
+        // The first try fails in a way worth another; the member withdraws consent while the retry waits.
+        paid.ctx.db.exec('UPDATE cal_settings SET ai_consent_version = NULL');
+        return Promise.resolve(new Response('unavailable', { status: 503 }));
+      });
+      const refused = await dictate(member, testClub.id);
+      expect(refused.statusCode).toBe(403);
+      expect(refused.json()).toMatchObject({ error: { code: 'cal_consent_required' } });
+      expect(asked).toEqual(['https://api.elevenlabs.io/v1/speech-to-text']);
+    } finally {
+      await closeApp(paid);
+    }
+  });
+
+  it('sends no retry and asks no second provider once the client has left (D358)', async () => {
+    const both = await makeTestApp({
+      CAL_STT_PROVIDER: 'elevenlabs', ELEVENLABS_API_KEY: 'test-only', CAL_STT_FALLBACK_PROVIDER: 'openai', OPENAI_API_KEY: 'test-only',
+    });
+    try {
+      const { owner: member, club: testClub } = await setupOwner(both);
+      await allowCal(member);
+      const leaving = new AbortController();
+      const realFetch = globalThis.fetch;
+      const asked: string[] = [];
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
+        const url = String(input);
+        if (url.startsWith(`${both.baseUrl}/`)) return realFetch(input, options);
+        asked.push(url);
+        // The first try fails in a way worth another, and the client goes away while it does.
+        leaving.abort();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return new Response('unavailable', { status: 503 });
+      });
+      const body = new FormData();
+      body.append('file', new Blob([new Uint8Array(tone)], { type: 'audio/wav' }), 'clip.wav');
+      const response = await realFetch(`${both.baseUrl}/api/clubs/${testClub.id}/dictation`, {
+        method: 'POST', headers: { cookie: member.cookieHeader, origin: both.baseUrl }, body, signal: leaving.signal,
+      }).catch((err: unknown) => err);
+      expect(response).toMatchObject({ name: 'AbortError' });
+      // Long enough for the retry's pause (250 ms) to end and the retry, or the second provider, to be sent if anything would send it.
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      expect(asked).toEqual(['https://api.elevenlabs.io/v1/speech-to-text']);
+    } finally {
+      await closeApp(both);
+    }
+  });
+
   it('sends decoded dictation to the supported OpenAI file-transcription model and logs its rate', async () => {
     const openai = await makeTestApp({ CAL_STT_PROVIDER: 'openai', OPENAI_API_KEY: 'test-only' });
     try {

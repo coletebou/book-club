@@ -60,3 +60,5 @@ jobs:
         run: python3 -I -m unittest discover -s tools/align -p 'test_*.py'
       - name: Deploy script regression tests
         run: bash scripts/test-auto-deploy.sh
+      - name: Dev stack keeps real provider keys out unless asked
+        run: bash scripts/test-dev-stack-keys.sh

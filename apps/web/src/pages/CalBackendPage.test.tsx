@@ -1,4 +1,4 @@
-import { type CalBackendStatus } from '@bookclub/shared';
+import { type CalBackendStatus, type CalVoiceOutcomeReport } from '@bookclub/shared';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
@@ -8,7 +8,7 @@ import CalBackendPage from './CalBackendPage';
 
 vi.mock('../lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof apiModule>();
-  return { ...actual, api: { ...actual.api, calBackend: vi.fn(), previewCalBackend: vi.fn(), updateCalBackend: vi.fn() } };
+  return { ...actual, api: { ...actual.api, calBackend: vi.fn(), calVoiceOutcomes: vi.fn(), previewCalBackend: vi.fn(), updateCalBackend: vi.fn() } };
 });
 
 vi.mock('../lib/queries', () => ({ useSession: () => ({ data: { user: { id: 'admin-fixture' } } }) }));
@@ -40,8 +40,13 @@ const fixture: CalBackendStatus = {
   audit: [],
 };
 
-function openPage(status: CalBackendStatus) {
+const noTurns = { days: 7, total: 0, outcomes: { answered: 0, silent: 0, stopped: 0, interrupted: 0, failed: 0 }, failures: [], spokenCut: { tokens: 0, characters: 0 } } as const;
+const emptyReport: CalVoiceOutcomeReport = { retentionDays: 90, windows: [noTurns, { ...noTurns, days: 30 }] };
+
+function openPage(status: CalBackendStatus, voice: CalVoiceOutcomeReport | Error = emptyReport) {
   vi.mocked(apiModule.api.calBackend).mockResolvedValue(status);
+  if (voice instanceof Error) vi.mocked(apiModule.api.calVoiceOutcomes).mockRejectedValue(voice);
+  else vi.mocked(apiModule.api.calVoiceOutcomes).mockResolvedValue(voice);
   vi.mocked(apiModule.api.previewCalBackend).mockReset().mockResolvedValue({ requiresConsent: false });
   const queryClient = new QueryClient();
   render(<QueryClientProvider client={queryClient}><MemoryRouter><CalBackendPage /></MemoryRouter></QueryClientProvider>);
@@ -204,4 +209,46 @@ it('keeps edits after a stale save and previews them against the refreshed setti
   expect(await screen.findByText('Members will need to re-allow AI access after this change.')).toBeTruthy();
   expect(search.value).toBe('false');
   expect(vi.mocked(apiModule.api.previewCalBackend).mock.calls.at(-1)?.slice(0, 2)).toEqual([{ webSearch: false }, 'newer']);
+});
+
+it('shows how voice turns ended over the last 7 and 30 days, with each failure by where, what and which provider', async () => {
+  openPage(fixture, {
+    retentionDays: 90,
+    windows: [
+      {
+        days: 7, total: 40, outcomes: { answered: 30, silent: 4, stopped: 1, interrupted: 2, failed: 3 },
+        failures: [
+          { surface: 'turn', stage: 'stt', errorClass: 'upstream_5xx', provider: 'elevenlabs', count: 2 },
+          { surface: 'turn', stage: 'other', errorClass: 'timeout', provider: null, count: 1 },
+        ],
+        spokenCut: { tokens: 1, characters: 3 },
+      },
+      { days: 30, total: 200, outcomes: { answered: 180, silent: 10, stopped: 2, interrupted: 3, failed: 5 }, failures: [{ surface: 'dictation', stage: 'stt', errorClass: 'refused', provider: 'openai', count: 5 }], spokenCut: { tokens: 0, characters: 0 } },
+    ],
+  });
+  const week = within(await screen.findByTestId('voice-outcomes-7'));
+  expect(week.getByText('40 turns · 7.5% failed')).toBeTruthy();
+  expect(week.getByText('Answered: 30')).toBeTruthy();
+  expect(week.getByText('Interrupted: 2')).toBeTruthy();
+  expect(week.getByText('Failed: 3')).toBeTruthy();
+  expect(week.getByText(/3 at the length cap, 1 for want of room/)).toBeTruthy();
+  const rows = week.getAllByRole('row').map((row) => within(row).queryAllByRole('cell').map((cell) => cell.textContent));
+  expect(rows.slice(1)).toEqual([
+    ['Voice turn', 'Speech to text', 'Provider error (5xx)', 'ElevenLabs', '2'],
+    ['Voice turn', 'Model or other', 'Timed out', '—', '1'],
+  ]);
+  const month = within(screen.getByTestId('voice-outcomes-30'));
+  expect(month.getByText('200 turns · 2.5% failed')).toBeTruthy();
+  expect(month.getByText('Refused (key, quota or budget)')).toBeTruthy();
+  expect(screen.getByText(/no member, club, conversation or words are kept.*to the hour.*removed after 90 days/)).toBeTruthy();
+  expect(screen.getByText(/counted from the start of a turn: what it refuses before one/)).toBeTruthy();
+});
+
+it('says so when no voice turn was recorded, and keeps the settings when the counts cannot be read', async () => {
+  openPage(fixture);
+  expect((await screen.findAllByText('No voice turns recorded.')).length).toBe(2);
+  cleanup();
+  openPage(fixture, new Error('down'));
+  expect(await screen.findByText('Voice outcomes could not be loaded.')).toBeTruthy();
+  expect(screen.getByRole('combobox', { name: 'Speech to text' })).toBeTruthy();
 });

@@ -1,6 +1,6 @@
 import { type Config } from '../config';
 import { embeddingsProviderFor } from '../cal/embeddings';
-import { speechProviderAvailable } from '../cal/voice';
+import { speechFallbackFor, speechProviderAvailable } from '../cal/voice';
 import { calEnabled } from './chat-agents';
 
 /**
@@ -86,6 +86,9 @@ function servicesOf(config: Config) {
   const embeddings = cal && config.CAL_EMBEDDING_PROVIDER !== 'fake' && embeddingsProviderFor(config) ? config.CAL_EMBEDDING_PROVIDER : null;
   const stt = config.CAL_STT_PROVIDER !== 'fake' && speechProviderAvailable(config, config.CAL_STT_PROVIDER) ? config.CAL_STT_PROVIDER : null;
   const tts = cal && config.CAL_TTS_PROVIDER !== 'fake' && speechProviderAvailable(config, config.CAL_TTS_PROVIDER) ? config.CAL_TTS_PROVIDER : null;
+  // A second provider receives the same as the first, only when the first cannot do it (D358).
+  const sttFallback = stt ? speechFallbackFor(config, 'stt') : null;
+  const ttsFallback = tts ? speechFallbackFor(config, 'tts') : null;
   return {
     cal,
     calModel,
@@ -95,6 +98,8 @@ function servicesOf(config: Config) {
     embeddings,
     stt,
     tts,
+    sttFallback,
+    ttsFallback,
     ttsCacheDays: tts && config.CAL_TTS_CACHE_MB > 0 ? config.CAL_TTS_CACHE_DAYS : null,
     // Voice notes and audiobooks share one recogniser (services/note-media.ts, services/readalong.ts).
     transcription: Boolean(config.TRANSCRIBE_COMMAND),
@@ -151,9 +156,19 @@ export function calProviderRows(config: Config, s = servicesOf(config)): Provide
         : 'your recording when you dictate a draft (Book Club does not keep it)',
       purpose: 'turning your speech into text',
     });
+    if (s.sttFallback) {
+      rows.push({
+        name: PROVIDER_NAMES[s.sttFallback],
+        receives: `${s.cal ? 'the recording of what you say when you talk to Cal or dictate a draft' : 'your recording when you dictate a draft'} (Book Club does not keep it), only when ${PROVIDER_NAMES[s.stt]} cannot turn it into text`,
+        purpose: 'a backup for turning your speech into text',
+      });
+    }
   }
   if (s.tts) {
     rows.push({ name: PROVIDER_NAMES[s.tts], receives: 'the text of Cal’s spoken answers', purpose: 'reading Cal’s answers aloud' });
+    if (s.ttsFallback) {
+      rows.push({ name: PROVIDER_NAMES[s.ttsFallback], receives: `the text of Cal’s spoken answers, only when ${PROVIDER_NAMES[s.tts]} cannot speak them`, purpose: 'a backup for reading Cal’s answers aloud' });
+    }
   }
   return rows;
 }
