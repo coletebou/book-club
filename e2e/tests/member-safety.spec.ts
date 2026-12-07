@@ -24,11 +24,11 @@ test('a voice-only report shows its kind in the owner’s preview', async ({ bro
     multipart: { file: { name, mimeType: 'audio/mpeg', buffer: await readFile(path.join(SYNTHETIC_DIR, name)) } },
   });
   expect(response.status()).toBe(201);
-  const clip = await response.json();
+  const clip = (await response.json()) as { id: string; status: string };
   expect(clip.status).toBe('ready');
   const posted = await ben.api.post(chat, { data: { attachmentIds: [clip.id] } });
   expect(posted.status()).toBe(201);
-  const message = await posted.json();
+  const message = (await posted.json()) as { id: string };
   expect((await ana.api.post(`/api/clubs/${club.id}/reports`, { data: { kind: 'chat', targetId: message.id, reason: 'spam' } })).status()).toBe(204);
   expect((await club.owner.api.put(`/api/clubs/${club.id}/blocks/${ben.id}`, { data: {} })).status()).toBe(200);
 

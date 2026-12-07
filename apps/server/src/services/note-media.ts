@@ -115,7 +115,7 @@ function run(bin: string, args: readonly string[], timeoutMs: number, signal?: A
     child.on('close', (code) => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
-      if (signal?.aborted) reject(signal.reason);
+      if (signal?.aborted) reject(signal.reason instanceof Error ? signal.reason : new Error('Aborted'));
       else if (code === 0) resolve();
       else if (timedOut) reject(new ToolFailure(`took longer than ${Math.round(timeoutMs / 1000)}s`, 'timeout'));
       else reject(new ToolFailure(stderr.trim().split('\n').pop() ?? `exited with ${code}`, 'unreadable'));
@@ -163,7 +163,7 @@ function probe(file: string, formats: string, timeoutMs: number, signal?: AbortS
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
       if (signal?.aborted) {
-        reject(signal.reason);
+        reject(signal.reason instanceof Error ? signal.reason : new Error('Aborted'));
         return;
       }
       if (code !== 0) {
@@ -260,7 +260,7 @@ const NOTE_VOICE_TOO_LONG = `That recording is longer than ${Math.round(LIMITS.v
 
 async function processVoice(ctx: AppContext, mediaId: string, file: string, bytes: Buffer, size: number): Promise<ProcessedMedia> {
   if (!looksLikeAudio(headBytes(bytes))) return failed('That is not an audio recording we can play.');
-  let durationMs: number | null = null;
+  let durationMs: number | null;
   try {
     durationMs = Math.round(((await parseFile(file, { duration: true, skipCovers: true })).format.duration ?? 0) * 1000) || null;
   } catch {

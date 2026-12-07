@@ -32,7 +32,7 @@ test('chat dictation adds editable words to the draft and only sends after confi
     await expect(dictate).toHaveAttribute('data-phase', 'idle');
     await expect(input).toHaveValue('I have a question:');
     await dictate.click();
-    const enabled = page.waitForResponse(async (r) => r.url().endsWith('/cal/status') && r.ok() && (await r.json()).dictation === true);
+    const enabled = page.waitForResponse(async (r) => r.url().endsWith('/cal/status') && r.ok() && ((await r.json()) as { dictation?: boolean }).dictation === true);
     await disclosure.getByRole('button', { name: 'Allow', exact: true }).click();
     await enabled;
     await expect(disclosure).toHaveCount(0);

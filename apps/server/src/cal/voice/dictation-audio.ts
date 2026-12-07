@@ -31,7 +31,7 @@ export async function decodeDictationAudio(audio: Buffer, mimeType: string, sign
       { encoding: 'buffer', timeout: 5000, killSignal: 'SIGKILL', maxBuffer: (MAX_SECONDS + 2) * BYTES_PER_SECOND, env: { PATH: process.env.PATH } },
       (error, stdout) => {
         signal.removeEventListener('abort', stop);
-        if (signal.aborted) reject(signal.reason);
+        if (signal.aborted) reject(signal.reason instanceof Error ? signal.reason : new Error('Aborted'));
         else if (error?.code === 'ENOENT') reject(new HttpError(503, 'unavailable', 'Dictation is unavailable on this server.'));
         else if (error?.killed) reject(new HttpError(503, 'decoder_timeout', 'The recording service took too long. Try again shortly.'));
         else if (error || stdout.length === 0) reject(badRequest('That recording could not be read. Try recording again.'));

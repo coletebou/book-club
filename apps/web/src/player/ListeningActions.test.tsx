@@ -1,3 +1,4 @@
+import type * as CalStore from '../cal/calStore';
 import { type BookDetail } from '@bookclub/shared';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -6,7 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 const dependencies = vi.hoisted(() => ({ saveNow: vi.fn(), openCal: vi.fn() }));
 vi.mock('./AudioProvider', () => ({ useAudio: () => ({ saveNow: dependencies.saveNow }) }));
 vi.mock('../cal/CalLauncher', () => ({ useClubCalContext: () => ({ clubId: 'club_1', enabled: true }) }));
-vi.mock('../cal/calStore', async (actual) => ({ ...await actual<typeof import('../cal/calStore')>(), openCal: dependencies.openCal }));
+vi.mock('../cal/calStore', async (actual) => ({ ...await actual<typeof CalStore>(), openCal: dependencies.openCal }));
 
 import { Icon } from '../components/Icon';
 import { AskListeningCal } from './ListeningActions';

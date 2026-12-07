@@ -196,7 +196,7 @@ export interface CalVoiceState {
   start(inConversation?: string, mode?: CalVoiceMode): Promise<void>;
   stop(): void;
   cancel(): void;
-  bargeIn(): void;
+  bargeIn: () => void;
 }
 
 /**

@@ -8427,11 +8427,11 @@ without type information, no `no-console`. A probe file of deliberate violations
 findings from both tools, apart from the differences below.
 
 **Differences kept.** Rules oxlint adds that ESLint never ran stay on where the tree is clean (its
-correctness set; `no-var` and `prefer-const` now also cover `.mjs`). Ten that fire on code written
+correctness set; `no-var` and `prefer-const` now also cover `.mjs`). Twelve that fire on code written
 on purpose are off, each listed with its reason in `.oxlintrc.json`: four type-aware ones
 (`no-misused-spread` on `[...s]` code-point splits, `no-meaningless-void-operator` on `void _`,
 `require-array-sort-compare` on `.sort()` of ids in tests, `no-useless-default-assignment`) and
-six React Compiler rules this project does not use. oxlint's `no-misused-promises` does not exempt
+eight React Compiler rules this project does not use. oxlint's `no-misused-promises` does not exempt
 `Promise.prototype.finally` as typescript-eslint does, so the three `.finally(() => navigate(...))`
 calls carry a disable comment naming that. Its `exhaustive-deps` does not ask for a function that
 only touches refs, so `VoiceRecorder`'s unmount effect no longer needs the comment it had.
