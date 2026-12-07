@@ -18,7 +18,7 @@ drop_provider_keys() {
       *_API_KEY | ANTHROPIC_AUTH_TOKEN | TRANSCRIBE_REMOTE_URL | TRANSCRIBE_REMOTE_TOKEN) dropped+=("$name") ;;
     esac
   done < <(compgen -e)
-  if [[ " ${dropped[*]} " == *" ANTHROPIC_API_KEY "* && -n "${CAL_SOL_BASE_URL+set}" ]]; then dropped+=(CAL_SOL_BASE_URL); fi
+  if [[ " ${dropped[*]:-} " == *" ANTHROPIC_API_KEY "* && -n "${CAL_SOL_BASE_URL+set}" ]]; then dropped+=(CAL_SOL_BASE_URL); fi
   ((${#dropped[@]} == 0)) && return 0
   for name in "${dropped[@]}"; do unset "$name"; done
   echo "dev-stack: real provider keys not passed to the server (DEV_REAL_PROVIDERS=1 keeps them): ${dropped[*]}"
