@@ -1,6 +1,6 @@
 import { type Config } from '../config';
 import { embeddingsProviderFor } from '../cal/embeddings';
-import { sttProviderFor, ttsProviderFor } from '../cal/voice';
+import { speechFallbackFor, speechProviderAvailable } from '../cal/voice';
 import { calEnabled } from './chat-agents';
 
 /**
@@ -84,8 +84,11 @@ function servicesOf(config: Config) {
   const calModel = Boolean(config.ANTHROPIC_API_KEY) && !config.CAL_TEST_FAKE_MODEL;
   // Background book embeddings require a current grant from a club member (cal/indexer.ts).
   const embeddings = cal && config.CAL_EMBEDDING_PROVIDER !== 'fake' && embeddingsProviderFor(config) ? config.CAL_EMBEDDING_PROVIDER : null;
-  const stt = config.CAL_STT_PROVIDER !== 'fake' && sttProviderFor(config) ? config.CAL_STT_PROVIDER : null;
-  const tts = cal && config.CAL_TTS_PROVIDER !== 'fake' && ttsProviderFor(config) ? config.CAL_TTS_PROVIDER : null;
+  const stt = config.CAL_STT_PROVIDER !== 'fake' && speechProviderAvailable(config, config.CAL_STT_PROVIDER) ? config.CAL_STT_PROVIDER : null;
+  const tts = cal && config.CAL_TTS_PROVIDER !== 'fake' && speechProviderAvailable(config, config.CAL_TTS_PROVIDER) ? config.CAL_TTS_PROVIDER : null;
+  // A second provider receives the same as the first, only when the first cannot do it (D358).
+  const sttFallback = stt ? speechFallbackFor(config, 'stt') : null;
+  const ttsFallback = tts ? speechFallbackFor(config, 'tts') : null;
   return {
     cal,
     calModel,
@@ -95,6 +98,8 @@ function servicesOf(config: Config) {
     embeddings,
     stt,
     tts,
+    sttFallback,
+    ttsFallback,
     ttsCacheDays: tts && config.CAL_TTS_CACHE_MB > 0 ? config.CAL_TTS_CACHE_DAYS : null,
     // Voice notes and audiobooks share one recogniser (services/note-media.ts, services/readalong.ts).
     transcription: Boolean(config.TRANSCRIBE_COMMAND),
@@ -151,9 +156,19 @@ export function calProviderRows(config: Config, s = servicesOf(config)): Provide
         : 'your recording when you dictate a draft (Book Club does not keep it)',
       purpose: 'turning your speech into text',
     });
+    if (s.sttFallback) {
+      rows.push({
+        name: PROVIDER_NAMES[s.sttFallback],
+        receives: `${s.cal ? 'the recording of what you say when you talk to Cal or dictate a draft' : 'your recording when you dictate a draft'} (Book Club does not keep it), only when ${PROVIDER_NAMES[s.stt]} cannot turn it into text`,
+        purpose: 'a backup for turning your speech into text',
+      });
+    }
   }
   if (s.tts) {
     rows.push({ name: PROVIDER_NAMES[s.tts], receives: 'the text of Cal’s spoken answers', purpose: 'reading Cal’s answers aloud' });
+    if (s.ttsFallback) {
+      rows.push({ name: PROVIDER_NAMES[s.ttsFallback], receives: `the text of Cal’s spoken answers, only when ${PROVIDER_NAMES[s.tts]} cannot speak them`, purpose: 'a backup for reading Cal’s answers aloud' });
+    }
   }
   return rows;
 }
@@ -167,6 +182,16 @@ export function calConsentProviders(config: Config): string[] | null {
   return [...new Set(names)];
 }
 
+/** D272: the consent fingerprint follows the disclosure's recipients and the data they receive. */
+export function calDisclosureDetails(config: Config) {
+  const services = servicesOf(config);
+  return {
+    rows: calProviderRows(config, services).map(({ name, receives }) => ({ name, receives })),
+    modelGateway: services.calGateway && config.ANTHROPIC_BASE_URL ? hostOf(config.ANTHROPIC_BASE_URL) : null,
+    solGateway: services.calFallback && config.CAL_SOL_BASE_URL ? hostOf(config.CAL_SOL_BASE_URL) : null,
+  };
+}
+
 /** The table of everyone who receives something, in the order a reader meets them. */
 function providerRows(config: Config, s: ReturnType<typeof servicesOf>): ProviderRow[] {
   const endpoints = config.PRIVACY_POLICY?.endpoints ?? {};
@@ -174,7 +199,7 @@ function providerRows(config: Config, s: ReturnType<typeof servicesOf>): Provide
   if (s.remoteTranscription) {
     rows.push({
       name: endpoints.transcription ?? 'A speech recogniser on another computer, set up by this server’s operator',
-      receives: 'audiobooks uploaded to a club, and voice notes',
+      receives: 'audiobooks uploaded to a club, and shared voice notes',
       purpose: 'transcripts, so you can read along and read voice notes',
     });
   }
@@ -287,7 +312,7 @@ export function buildPrivacyPolicy(config: Config, origin: string | null): Priva
       // services/note-media.ts processPhoto and chat-images.ts re-encode without metadata; the note's
       // original upload is kept; processVideo's ffmpeg run keeps the container's metadata.
       ' Pictures you attach are resized, and the copies your club sees have their metadata, such as where a photo was taken, removed; for a note we also keep the file you uploaded. Videos are converted to a common format and keep the metadata your device recorded in them, which can include where a video was made.',
-      s.transcription ? ' Voice notes are transcribed so your club can read them.' : '',
+      s.transcription ? ' Shared voice notes are transcribed so your club can read them.' : '',
     ],
     [
       { strong: 'Books and files.' },
@@ -404,10 +429,11 @@ export function buildPrivacyPolicy(config: Config, origin: string | null): Priva
           [
             { strong: 'Deleted.' },
             ` Your name, email address, password, the links to any outside account you signed in with, every sign-in on every device, your notification tokens, where you are in each book and your reading history, your settings, your meet-up calendar link${s.cal ? ', your conversations with Cal' : ''}, your reactions, votes and meet-up answers, your notifications, and uploads you had not finished.`,
+            ' Private notes and their attached media are erased when you delete your account.',
           ],
           [
             { strong: 'Stays in your clubs.' },
-            ' The notes, chat messages and pictures you wrote, the books you added and the meet-up questions you asked stay where your club can read them, shown as “Former member” and no longer tied to your name or email address. Delete the ones you do not want to leave behind before you delete your account.',
+            ' The notes, chat messages and pictures you shared, the books you added and the meet-up questions you asked stay where your club can read them, shown as “Former member” and no longer tied to your name or email address. Delete the ones you do not want to leave behind before you delete your account.',
           ],
           [
             { strong: 'Clubs you own.' },

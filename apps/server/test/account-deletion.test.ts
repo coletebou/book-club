@@ -1,6 +1,8 @@
-import { ApiErrorSchema, type BookDetail, type ClubDetail } from '@bookclub/shared';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { ApiErrorSchema, type BookDetail, type ClubDetail, type UploadedNoteMedia } from '@bookclub/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ALICE_EPUB, type Client, PASSWORD, type Res, type TestApp, bookDetail, closeApp, createImport, fileFrom, joinClub, makeTestApp, openSocket, readEpubTo, setupOwner, signIn, uploadBook } from './helpers';
+import { ALICE_EPUB, type Client, FIXTURES, PASSWORD, type Res, type TestApp, bookDetail, closeApp, createImport, fileFrom, joinClub, makeTestApp, openSocket, readEpubTo, setupOwner, signIn, uploadBook, uploadNoteMedia } from './helpers';
 
 /*
  * A person deletes their own account (D229): POST /api/me/delete. The App Store asks that an app
@@ -103,17 +105,38 @@ describe('deleting your own account (D229)', () => {
     expect(await idOf(again)).not.toBe(id);
   });
 
-  it('leaves their notes and messages in the club, shown as a Former member, and their books with it', async () => {
+  it('erases private notes and recordings while keeping shared notes, messages and books as a Former member', async () => {
     const pat = await person('Pat');
     const id = await idOf(pat);
     const epub = book.editions.find((e) => e.kind === 'epub')!;
-    const note = await pat.json<{ id: string }>(pat.post(`/api/books/${book.id}/comments`, { editionId: epub.id, locator: { kind: 'epub', section: 0, offset: 5 }, text: 'a note of mine' }), 201);
+    const notesUrl = `/api/books/${book.id}/comments`;
+    const place = { editionId: epub.id, locator: { kind: 'epub', section: 0, offset: 5 } };
+    const note = await pat.json<{ id: string }>(pat.post(notesUrl, { ...place, text: 'a note of mine' }), 201);
+    const privateText = await pat.json<{ id: string }>(pat.post(notesUrl, { ...place, text: 'a personal note', visibility: 'private' }), 201);
+    const audio = readFileSync(path.join(FIXTURES, 'audio/synthetic/01 - The Beginning.mp3'));
+    const upload = await pat.json<UploadedNoteMedia>(uploadNoteMedia(pat, book.id, 'voice', audio, 'memo.mp3', 'audio/mpeg'), 201);
+    expect(upload.status).toBe('ready');
+    const privateVoice = await pat.json<{ id: string }>(pat.post(notesUrl, { ...place, visibility: 'private', mediaIds: [upload.id] }), 201);
+    const media = t.ctx.db.get<{ original_blob_id: string; derived_blob_id: string }>(
+      'SELECT original_blob_id, derived_blob_id FROM comment_media WHERE id = ? AND comment_id = ?', [upload.id, privateVoice.id],
+    )!;
+    const privateBlobs = new Set([media.original_blob_id, media.derived_blob_id]);
+    for (const blobId of privateBlobs) {
+      expect(count('SELECT COUNT(*) AS n FROM blobs WHERE id = ?', blobId)).toBe(1);
+      expect(existsSync(t.ctx.storage.blobPath(blobId))).toBe(true);
+    }
     const message = await pat.json<{ id: string }>(pat.post(`/api/clubs/${club.id}/chat`, { text: 'hello from Pat' }), 201);
     const { bookId } = await uploadBook(pat, club.id, 'epub', [fileFrom(ALICE_EPUB, 'main', 'application/epub+zip')], { title: 'Pat’s pick', author: 'Anon' });
     await t.settle();
 
     expect((await remove(pat)).statusCode).toBe(204);
 
+    expect(count('SELECT COUNT(*) AS n FROM comments WHERE id IN (?, ?)', privateText.id, privateVoice.id)).toBe(0);
+    expect(count('SELECT COUNT(*) AS n FROM comment_media WHERE id = ?', upload.id)).toBe(0);
+    for (const blobId of privateBlobs) {
+      expect(count('SELECT COUNT(*) AS n FROM blobs WHERE id = ?', blobId)).toBe(0);
+      expect(existsSync(t.ctx.storage.blobPath(blobId))).toBe(false);
+    }
     expect(t.ctx.db.get<{ user_id: string }>('SELECT user_id FROM comments WHERE id = ?', [note.id])?.user_id).toBe(id);
     expect(t.ctx.db.get<{ user_id: string }>('SELECT user_id FROM chat_messages WHERE id = ?', [message.id])?.user_id).toBe(id);
     expect(t.ctx.db.get<{ created_by: string; deleted_at: number | null }>('SELECT created_by, deleted_at FROM books WHERE id = ?', [bookId])).toMatchObject({ created_by: id, deleted_at: null });
@@ -229,14 +252,14 @@ describe('deleting your own account (D229)', () => {
       'chat_reactions.user_id', 'meeting_rsvps.user_id', 'meetup_question_votes.user_id', 'nomination_votes.user_id', 'notifications.user_id', 'notifications.actor_id',
       'member_blocks.blocker_id', 'content_reports.reporter_id',
     ];
-    // Some of each: a membership goes (a club they were alone in keeps its row, disbanded), and an
-    // import still uploading goes with its files while a finished one is a book the club has.
-    const mixed = ['memberships.user_id', 'imports.user_id', 'uploads.user_id'];
+    // Some of each: memberships and imports depend on club/upload state. Private notes and
+    // their media are erased, while shared notes and media stay as a Former member.
+    const mixed = ['memberships.user_id', 'imports.user_id', 'uploads.user_id', 'comments.user_id', 'comment_media.user_id'];
     // Emptied: the row is not theirs, it only says who asked.
     const cleared = ['chat_messages.spoiler_user_id', 'agent_deliveries.asker_id'];
     // Kept, shown as a Former member: what they shared with a club, and what the club's own rows name.
     const kept = [
-      'comments.user_id', 'chat_messages.user_id', 'comment_media.user_id', 'chat_attachments.user_id', 'clubs.created_by', 'books.created_by', 'editions.created_by', 'invites.created_by',
+      'chat_messages.user_id', 'chat_attachments.user_id', 'clubs.created_by', 'books.created_by', 'editions.created_by', 'invites.created_by',
       'series.created_by', 'nominations.created_by', 'nomination_rounds.opened_by', 'nomination_rounds.closed_by', 'meeting_points.set_by', 'meetup_questions.author_id',
       'meetup_questions.asked_by', 'meetup_question_asks.user_id', 'cal_shelf_items.user_id', 'users.merged_into',
       'member_blocks.blocked_id', 'content_reports.author_id',

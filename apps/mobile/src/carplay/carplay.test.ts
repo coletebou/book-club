@@ -94,7 +94,7 @@ describe('what CarPlay lists (D221)', () => {
       queues: [queue('b1', 5, ['Chapter 1', 'Chapter 2'])],
       nowPlaying: { bookId: 'b1', track: 1, playing: true },
       nav: { seq: 3, to: 'nowPlaying' },
-      controls: { buttons: [{ id: 'cal', symbol: 'sparkles' }, { id: 'speed', system: 'rate' }], upNext: 'Chapters' },
+      controls: { buttons: [{ id: 'cal', symbol: 'sparkles' }, { id: 'speed', system: 'rate', text: '1.75×' }], upNext: 'Chapters' },
     });
     expect(m).toEqual(vectors.model);
   });
@@ -376,6 +376,28 @@ describe('a tap in the car (D221)', () => {
     expect(nav()?.to).toBe('nowPlaying');
   });
 
+  it('dismisses only the current car message after its own three seconds', () => {
+    vi.useFakeTimers();
+    try {
+      const { driver, nav } = setup();
+      driver.message('First message');
+      vi.advanceTimersByTime(2_999);
+      expect(nav()).toMatchObject({ to: 'message', message: 'First message' });
+      driver.message('New message');
+      vi.advanceTimersByTime(1);
+      expect(nav()).toMatchObject({ to: 'message', message: 'New message' });
+      vi.advanceTimersByTime(2_999);
+      expect(nav()?.to).toBe('dismiss');
+
+      driver.message('Another message');
+      driver.menu('Sleep timer', [{ id: 'sleep:off', title: 'Turn off sleep timer' }]);
+      vi.advanceTimersByTime(3_000);
+      expect(nav()).toMatchObject({ to: 'sheet', message: 'Sleep timer' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('continues the book on the tapped row when a newer book becomes active', async () => {
     const { driver, engine, queues, serverPlace } = setup();
     await queues.ready;
@@ -390,6 +412,41 @@ describe('a tap in the car (D221)', () => {
     expect(serverPlace).toHaveBeenCalledOnce();
     expect(serverPlace).toHaveBeenCalledWith('book01');
     expect(engine.playFromCar).toHaveBeenCalledWith(expect.objectContaining({ bookId: 'book01' }), expect.anything(), 0, 0);
+  });
+
+  it('dismisses the sleep message even when a pending start opens Now Playing underneath', async () => {
+    vi.useFakeTimers();
+    try {
+      const { driver, engine, nav } = setup();
+      let finish!: (started: boolean) => void;
+      engine.playFromCar.mockImplementationOnce(() => new Promise<boolean>((resolve) => { finish = resolve; }));
+      const starting = driver.command('continue');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(engine.playFromCar).toHaveBeenCalledOnce();
+      driver.message('Playback stops in 30 minutes');
+      finish(true);
+      await starting;
+      expect(nav()?.to).toBe('nowPlaying');
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(nav()?.to).toBe('dismiss');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('dismisses a late voice presentation without closing a newer sheet', async () => {
+    const { driver, nav, native } = setup();
+    driver.voiceMessage('Listening place has not synced');
+    driver.dismiss();
+    await driver.command('continue');
+    expect(nav()?.to).toBe('nowPlaying');
+    const dismissCount = native.setCarPlayModel.mock.calls.length;
+    await driver.command('voice:shown');
+    expect(nav()?.to).toBe('dismiss');
+    expect(native.setCarPlayModel).toHaveBeenCalledTimes(dismissCount + 1);
+    driver.menu('Sleep timer', [{ id: 'sleep:off', title: 'Turn off sleep timer' }]);
+    await driver.command('voice:shown');
+    expect(nav()?.to).toBe('sheet');
   });
 
   it('only opens Now Playing after a track starts and shows a message when its start fails', async () => {
@@ -558,6 +615,26 @@ describe('a tap in the car (D221)', () => {
     expect(reopened.engine.playFromCar).not.toHaveBeenCalled();
   });
 
+  it('saves a held bookmark without replacing a newer menu with the confirmation', async () => {
+    const { driver, queues } = setup();
+    await queues.ready;
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const save = queues.saveBookmark.bind(queues);
+    const held = vi.spyOn(queues, 'saveBookmark').mockImplementation(async (place) => {
+      await pending;
+      return save(place);
+    });
+    const saving = driver.saveBookmark({ ...kept('book01', 0, 5_000, 50), trackUrl: queue('book01', 5).tracks[0]!.url });
+    await vi.waitFor(() => expect(held).toHaveBeenCalledOnce());
+    driver.menu('Sleep timer', [{ id: 'sleep:off', title: 'Turn off sleep timer' }]);
+    const menu = driver.model().nav;
+    release();
+    await saving;
+    expect(queues.get('book01')?.bookmark?.ms).toBe(5_000);
+    expect(driver.model().nav).toBe(menu);
+  });
+
   it('keeps the tapped file when its queue is reordered before saving', async () => {
     let release!: (json: string) => void;
     const first = new Promise<string>((resolve) => { release = resolve; });
@@ -662,12 +739,12 @@ describe('a tap in the car (D221)', () => {
     const vectors = JSON.parse(readFileSync(path.join(__dirname, 'carplay-vectors.json'), 'utf8')) as { navs: unknown[] };
     const { driver, models, queues } = setup();
     await queues.ready;
-    driver.sheet('React', [{ id: 'react:heart', title: 'Loved that' }, { id: 'react:none', title: 'Cancel', style: 'cancel' }]);
+    driver.menu('React', [{ id: 'react:heart', title: 'Loved that' }]);
     driver.voice({ states: [{ id: 'listening', title: 'Listening…', symbol: 'waveform' }, { id: 'thinking', title: 'Thinking…' }], state: 'listening', cancel: 'Done' });
     driver.dismiss();
     expect(models.map((m) => m.nav)).toEqual(vectors.navs);
     const sent = models.length;
-    driver.sheet('Nothing to choose', []); // a sheet with no choices is never shown
+    driver.menu('Nothing to choose', []); // a menu with no choices is never shown
     expect(models).toHaveLength(sent);
   });
 

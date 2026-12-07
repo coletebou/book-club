@@ -1,8 +1,12 @@
 import { type SyntheticEvent, useContext, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { NoteSheetRetention, useNoteSheetRetention } from './note-sheet-retention';
-import { type CommentView, type HiddenNoteMedia, type NoteMediaView as NoteMediaViewModel } from '@bookclub/shared';
+import { type CommentView, type HiddenNoteMedia, type NoteMediaView as NoteMediaViewModel, type NoteTranscodeError, formatDuration } from '@bookclub/shared';
+import { api } from '../lib/api';
+import { keys, mergeComment } from '../lib/queries';
 import { usePauseAudiobookWhile } from '../player/pauseWhile';
 import { Icon } from './Icon';
+import { useToast } from './Toasts';
 
 const KIND_LABEL: Record<HiddenNoteMedia['kind'], string> = { voice: 'a voice note', photo: 'a photo', video: 'a video' };
 const KIND_ICON: Record<HiddenNoteMedia['kind'], 'mic' | 'camera' | 'video'> = { voice: 'mic', photo: 'camera', video: 'video' };
@@ -51,19 +55,69 @@ function hasTranscript(media: NoteMediaViewModel): boolean {
   return media.transcriptStatus === 'ready' && !!media.transcript;
 }
 
-function VoiceNotePlayer({ media }: { media: NoteMediaViewModel }) {
-  const [showTranscript, setShowTranscript] = useState(false);
-  const controls = useNoteMediaControls(media.id, showTranscript);
+/** Why a recording could not be prepared, in a member's words (D359). */
+const TRANSCODE_REASON: Record<NoteTranscodeError, string> = {
+  timeout: 'Preparing this recording took too long',
+  unreadable: 'This recording could not be read',
+  unavailable: 'The server could not prepare this recording just now',
+  other: 'Something went wrong preparing this recording',
+};
+
+/**
+ * What a voice note's writer sees when its recording could not be made web-safe (D359): why, that
+ * it still plays as they made it, and a way to try again from what the server kept, a few times.
+ * Only the writer is ever sent the failure, so only the writer sees this.
+ */
+function VoiceTranscodeNotice({ media, bookId }: { media: NoteMediaViewModel; bookId: string | undefined }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [trying, setTrying] = useState(false);
+  if (!media.transcodeError) return null;
+  const left = media.transcodeRetriesLeft ?? 0;
+  const retry = async () => {
+    setTrying(true);
+    try {
+      const note = await api.retryNoteTranscode(media.id);
+      if (bookId) {
+        mergeComment(qc, bookId, note);
+        void qc.invalidateQueries({ queryKey: keys.comments(bookId) });
+      }
+    } catch (err) {
+      toast.show(err instanceof Error ? err.message : 'Could not try again.', 'error');
+    } finally {
+      setTrying(false);
+    }
+  };
+  return (
+    <div className="note-voice-failure" data-testid="note-voice-failure">
+      <p className="muted small" role="status" data-testid="note-voice-failure-reason">
+        {TRANSCODE_REASON[media.transcodeError]}, so it is kept as you recorded it and may not have a transcript.
+        {left === 0 ? ' It was tried several times without luck. Delete this note and record it again if you want a transcript.' : ''}
+      </p>
+      {left > 0 ? (
+        <button type="button" className="btn btn-small" disabled={trying} onClick={() => void retry()} data-testid="note-voice-retry">
+          {trying ? 'Trying again…' : 'Try again'}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function VoiceNotePlayer({ media, transcriptExpanded, bookId }: { media: NoteMediaViewModel; transcriptExpanded: boolean; bookId?: string }) {
+  const [transcriptChoice, setTranscriptChoice] = useState<boolean>();
+  const showTranscript = transcriptChoice ?? transcriptExpanded;
+  const controls = useNoteMediaControls(media.id, transcriptChoice === true && hasTranscript(media));
   return (
     <div className="note-voice" data-testid="note-voice">
       {media.url ? (
-        <audio controls src={media.url} {...controls} data-testid="note-voice-player" />
+        <audio controls preload="none" aria-label="Play voice note" src={media.url} {...controls} data-testid="note-voice-player" />
       ) : (
         <p className="muted small">This voice note could not be made playable.</p>
       )}
+      {media.durationMs !== null ? <span className="small muted" data-testid="note-voice-duration">{formatDuration(media.durationMs)}</span> : null}
       {hasTranscript(media) ? (
         <>
-          <button type="button" className="btn btn-ghost btn-small" onClick={() => setShowTranscript((s) => !s)} data-testid="note-voice-transcript-toggle">
+          <button type="button" className="btn btn-ghost btn-small" onClick={() => setTranscriptChoice(!showTranscript)} data-testid="note-voice-transcript-toggle">
             {showTranscript ? 'Hide transcript' : 'Show transcript'}
           </button>
           {showTranscript ? <p className="note-voice-transcript small" data-testid="note-voice-transcript">{media.transcript}</p> : null}
@@ -71,6 +125,7 @@ function VoiceNotePlayer({ media }: { media: NoteMediaViewModel }) {
       ) : media.transcriptStatus === 'queued' ? (
         <p className="muted small">Transcribing…</p>
       ) : null}
+      {media.transcodeError ? <VoiceTranscodeNotice media={media} bookId={bookId} /> : null}
     </div>
   );
 }
@@ -91,10 +146,10 @@ function VideoNotePlayer({ media }: { media: NoteMediaViewModel }) {
 
 /** A note's media, in full, once it is open to you (D140): the voice player with its transcript
  * under it, a photo grid, or a video with its poster frame. */
-export function NoteMediaGallery({ media }: { media: readonly NoteMediaViewModel[] }) {
+export function NoteMediaGallery({ media, transcriptExpanded = false, bookId }: { media: readonly NoteMediaViewModel[]; transcriptExpanded?: boolean; bookId?: string }) {
   if (media.length === 0) return null;
   const kind = media[0]!.kind;
-  if (kind === 'voice') return <VoiceNotePlayer media={media[0]!} />;
+  if (kind === 'voice') return <VoiceNotePlayer media={media[0]!} transcriptExpanded={transcriptExpanded} bookId={bookId} />;
   if (kind === 'video') return <VideoNotePlayer media={media[0]!} />;
   return (
     <ul className="note-photos" data-testid="note-photos" aria-label={`${media.length} ${media.length === 1 ? 'photo' : 'photos'}`}>
@@ -116,13 +171,13 @@ export function NoteMediaGallery({ media }: { media: readonly NoteMediaViewModel
 }
 
 /** Either side of the gate (D140): the gallery when a note is open, else its kind alone. */
-export function NoteMedia({ comment }: { comment: CommentView }) {
+export function NoteMedia({ comment, transcriptExpanded = false }: { comment: CommentView; transcriptExpanded?: boolean }) {
   if (comment.hidden) {
     const media = comment.media ?? [];
     return media.length > 0 ? <HiddenNoteMediaMarker media={media} /> : null;
   }
   const media = comment.media ?? [];
-  return media.length > 0 ? <NoteMediaGallery media={media} /> : null;
+  return media.length > 0 ? <NoteMediaGallery media={media} transcriptExpanded={transcriptExpanded} bookId={comment.bookId} /> : null;
 }
 
 /** Matches the links, players and transcript toggle rendered by the gallery. */

@@ -30,6 +30,7 @@ const ReaderPage = lazy(() => import('./reader/ReaderPage'));
 const ListenPage = lazy(() => import('./player/ListenPage'));
 const ChatPage = lazy(() => import('./live/ChatPage'));
 const NextBookPage = lazy(() => import('./pages/NextBookPage').then((m) => ({ default: m.NextBookPage })));
+const CalBackendPage = lazy(() => import('./pages/CalBackendPage'));
 
 // Keep one shared chunk for these routes so cold Home and the library skip their code (D275).
 function secondaryPage(name: keyof typeof SecondaryPages, loadingLabel = 'Opening Book Club') {
@@ -105,6 +106,7 @@ export function App() {
                     <Route path="/books/:bookId/history" element={historyPage} />
                     <Route path="/history" element={historyPage} />
                     <Route path="/settings" element={settingsPage} />
+                    <Route path="/admin/cal-backend" element={<Suspense fallback={<Splash label="Opening Cal backend" />}><CalBackendPage /></Suspense>} />
                   </Route>
                   <Route
                     path="/books/:bookId/read"

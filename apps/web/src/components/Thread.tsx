@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useState } from 'react';
 import { type BookProgress, type CommentView, type HiddenComment, LIMITS, formatWhen } from '@bookclub/shared';
-import { api, newClientId } from '../lib/api';
+import { api, getPageUserGeneration, newClientId } from '../lib/api';
 import { askToDelete } from '../lib/confirm';
 import { fromFurtherOn, notAsFar, notAsFarLine } from '../lib/further';
 import { keys, mergeComment, removeComment } from '../lib/queries';
@@ -52,8 +52,37 @@ export function Replies({
   const [clientId, setClientId] = useState(newClientId);
   const [sending, setSending] = useState(false);
   const [attachments, setAttachments] = useState<MediaAttachment[]>([]);
+  const [sharing, setSharing] = useState(false);
   useNoteSheetRetention(!note.deleted && (open || text.length > 0 || sending || attachments.length > 0));
   if (note.hidden) return null;
+  if (note.visibility === 'private') {
+    const share = async () => {
+      const session = getPageUserGeneration();
+      setSharing(true);
+      try {
+        const shared = await api.shareComment(note.id);
+        if (getPageUserGeneration() !== session) return;
+        mergeComment(qc, note.bookId, shared);
+        void qc.invalidateQueries({ queryKey: keys.comments(note.bookId) });
+        void qc.invalidateQueries({ queryKey: keys.book(note.bookId) });
+      } catch (error) {
+        if (getPageUserGeneration() === session) toast.show(error instanceof Error ? error.message : 'Could not share the note.', 'error');
+      } finally {
+        setSharing(false);
+      }
+    };
+    return (
+      <div className="note-row">
+        <span className="small muted"><Icon name="lock" size={14} /> Private</span>
+        {actions}
+        {!note.deleted && selfId === note.userId ? (
+          <button type="button" className="btn btn-small" disabled={sharing} onClick={() => void share()}>
+            {sharing ? 'Sharing…' : 'Share with club'}
+          </button>
+        ) : null}
+      </div>
+    );
+  }
   // Read well past the note: the answer waits for friends to read as far (D69), unless it is
   // only about the note's passage, which its writer may say. Asked only while some friend has not
   // read as far, and saying who: with everyone as far, the answer would wait for nobody.

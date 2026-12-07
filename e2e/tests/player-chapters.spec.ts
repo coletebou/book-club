@@ -292,10 +292,9 @@ for (const surface of ['full player', 'reader sheet'] as const) {
       await expect(current).toBeInViewport({ ratio: 0.9, timeout: 2_000 });
       await expect(current).toBeFocused();
       if (surface === 'full player') {
-        const launcher = page.locator('button.cal-launcher');
-        await expect(launcher).toBeVisible();
-        const [chapterBounds, calBounds] = await Promise.all([current.boundingBox(), launcher.boundingBox()]);
-        expect(chapterBounds!.y + chapterBounds!.height).toBeLessThan(calBounds!.y);
+        // D365: Cal is one of the player's tools on a phone, not a floating button over the chapter list or the Sleep selector.
+        await expect(page.getByTestId('listen-page').getByTestId('cal-launcher')).toBeVisible();
+        await expect(page.locator('button.cal-launcher')).toHaveCount(0);
       }
       const audio = page.getByTestId('audio-element');
       await expect(audio).toHaveAttribute('src', /\/tracks\/10$/);

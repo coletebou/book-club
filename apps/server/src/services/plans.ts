@@ -49,15 +49,17 @@ function planRow(db: Db, clubId: string): PlanRow {
  * under way have said they will bring, so two uploads at once cannot pass a limit together. A
  * file two clubs share counts for each: either may keep it alone.
  */
-export function clubStorageBytes(db: Db, clubId: string, uploadExpiryHours: number): number {
+export function clubStorageBytes(db: Db, clubId: string, uploadExpiryHours: number, sharedOnly = false): number {
+  // D347: Quotas account for all stored bytes. The member-facing total omits private and unattached notes.
+  const notes = sharedOnly ? "JOIN comments c ON c.id = m.comment_id AND c.visibility = 'club' AND c.deleted_at IS NULL" : '';
   const stored = db.get<{ n: number }>(
     `SELECT COALESCE(SUM(size), 0) AS n FROM blobs WHERE id IN (
        SELECT ef.blob_id FROM edition_files ef JOIN editions e ON e.id = ef.edition_id JOIN books b ON b.id = e.book_id
         WHERE b.club_id = ? AND b.deleted_at IS NULL
        UNION SELECT b.cover_blob_id FROM books b WHERE b.club_id = ? AND b.deleted_at IS NULL AND b.cover_blob_id IS NOT NULL
-       UNION SELECT m.original_blob_id FROM comment_media m JOIN books b ON b.id = m.book_id WHERE b.club_id = ? AND b.deleted_at IS NULL AND m.original_blob_id IS NOT NULL
-       UNION SELECT m.derived_blob_id FROM comment_media m JOIN books b ON b.id = m.book_id WHERE b.club_id = ? AND b.deleted_at IS NULL AND m.derived_blob_id IS NOT NULL
-       UNION SELECT m.poster_blob_id FROM comment_media m JOIN books b ON b.id = m.book_id WHERE b.club_id = ? AND b.deleted_at IS NULL AND m.poster_blob_id IS NOT NULL)`,
+       UNION SELECT m.original_blob_id FROM comment_media m JOIN books b ON b.id = m.book_id ${notes} WHERE b.club_id = ? AND b.deleted_at IS NULL AND m.original_blob_id IS NOT NULL
+       UNION SELECT m.derived_blob_id FROM comment_media m JOIN books b ON b.id = m.book_id ${notes} WHERE b.club_id = ? AND b.deleted_at IS NULL AND m.derived_blob_id IS NOT NULL
+       UNION SELECT m.poster_blob_id FROM comment_media m JOIN books b ON b.id = m.book_id ${notes} WHERE b.club_id = ? AND b.deleted_at IS NULL AND m.poster_blob_id IS NOT NULL)`,
     [clubId, clubId, clubId, clubId, clubId],
   );
   // An upload left unfinished past its expiry is gone from the disk: it no longer counts.
@@ -93,7 +95,7 @@ export function assertRoomToStore(ctx: AppContext, clubId: string, bytes: number
   throw new HttpError(
     413,
     'storage_full',
-    `This club has room for ${formatBytes(Math.max(0, max - used))} more, and this is ${formatBytes(bytes)}. Remove a book you have finished to make room.${upgradeHint(ctx, plan)}`,
+    `This club does not have room for this ${formatBytes(bytes)} upload. Remove a book you have finished to make room.${upgradeHint(ctx, plan)}`,
   );
 }
 
@@ -113,7 +115,7 @@ export function planView(ctx: AppContext, clubId: string, owner: boolean): ClubP
   return {
     name: plan,
     until: plan === 'pro' && row.plan_until !== null ? new Date(row.plan_until).toISOString() : null,
-    storage: { usedBytes: clubStorageBytes(ctx.db, clubId, ctx.config.UPLOAD_EXPIRY_HOURS), maxBytes: limits.storageBytes },
+    storage: { usedBytes: clubStorageBytes(ctx.db, clubId, ctx.config.UPLOAD_EXPIRY_HOURS, true), maxBytes: limits.storageBytes },
     members: { count: clubMemberCount(ctx.db, clubId), max: limits.members },
     proUrl: owner && plan === 'free' ? proUrl(ctx.config, clubId) : null,
   };

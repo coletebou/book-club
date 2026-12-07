@@ -26,6 +26,9 @@ note is refused outright, with a reason, until the image is rebuilt with it.
 
 ### A real deployment
 
+Once migration 039 has run, keep rollback images at or above the release that added the newer-schema
+startup guard. Earlier releases can expose private notes to the club.
+
 The deploy kit does all of this on one host, with HTTPS, daily backups, a speech recogniser for
 reading along and a rehearsed restore: see [DEPLOY.md](DEPLOY.md) (`deploy/compose.yaml`,
 `scripts/deploy-drill.sh`) and "Reading along" below. By hand, build the `runtime` target (no demo

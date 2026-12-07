@@ -18,7 +18,7 @@ function file() {
   };
 }
 
-function controls(reactions: ReactionOutbox, sheets = true) {
+function controls(reactions: ReactionOutbox, sheets = true, now = () => 60_000, list = sheets) {
   const engine = {
     hasAudiobookSource: vi.fn(() => true),
     livePlace: vi.fn(() => ({ userId: ENTRY.userId, bookId: ENTRY.bookId, editionId: ENTRY.editionId, locator: ENTRY.locator, trackUrl: `${URL}/media/editions/edition-a/tracks/2`, playing: true })),
@@ -32,12 +32,12 @@ function controls(reactions: ReactionOutbox, sheets = true) {
     carDisconnected: vi.fn(),
     keptPlace: vi.fn(async () => null),
   };
-  const cal = { open: vi.fn(), ask: vi.fn(), active: vi.fn(() => false) };
+  const cal = { open: vi.fn(), ask: vi.fn(), explainSiri: vi.fn(), active: vi.fn(() => false) };
   const queues = new KeptQueues({ read: async () => null, write: async () => {}, remove: async () => {} });
   const driver = new CarPlayDriver({
-    native: { setCarPlayModel: vi.fn(), widgetSnapshot: () => null },
+    native: { setCarPlayModel: vi.fn(), widgetSnapshot: () => null, ...(list && { supportsCarPlayMenus: () => true }) },
     queues, engine, serverPlace: async () => null,
-    onControl: (id, car) => carControl(id, car, { engine, reactions, cal, sheets, newId: () => ENTRY.clientId, now: () => 60_000 }),
+    onControl: (id, car) => carControl(id, car, { engine, reactions, cal, sheets, newId: () => ENTRY.clientId, now }),
   });
   driver.setControls(CAR_CONTROLS);
   return { engine, driver, cal };
@@ -69,14 +69,14 @@ describe('Now Playing from the car', () => {
     expect(driver.model().controls).toEqual({
       buttons: [
         { id: 'cal', symbol: 'sparkles' },
-        { id: 'react', symbol: 'heart' }, { id: 'speed', system: 'rate' },
+        { id: 'react', symbol: 'heart' }, { id: 'speed', system: 'rate', text: '1×' },
         { id: 'sleep', symbol: 'moon.zzz' }, { id: 'bookmark', symbol: 'bookmark' },
       ],
       upNext: 'Chapters',
     });
     await driver.command('control:react');
     const nav = driver.model().nav;
-    expect(nav?.to === 'sheet' && nav.actions.map(({ title }) => title)).toEqual(['😱 Shocked', '😢 Sad', '😡 Angry', '😂 Funny', '❤️ Love', '🤯 Mind blown', 'Cancel']);
+    expect(nav?.to === 'menu' && nav.actions.map(({ title }) => title)).toEqual(['😱 Shocked', '😢 Sad', '😡 Angry', '😂 Funny', '❤️ Love', '🤯 Mind blown']);
     await driver.command('control:cancel');
     expect(fetch).not.toHaveBeenCalled();
     await driver.command('control:react');
@@ -120,13 +120,38 @@ describe('Now Playing from the car', () => {
   it('applies a native sheet rejection once', async () => {
     const disk = file();
     const outbox = new ReactionOutbox({ serverUrl: URL, file: disk, fetch: vi.fn().mockResolvedValue(new Response(null, { status: 201 })) });
-    const { driver } = controls(outbox);
+    const { driver } = controls(outbox, true, undefined, false);
     await driver.command('control:react');
     await driver.command('sheet:unavailable');
     await driver.command('sheet:unavailable');
     expect(disk.write).toHaveBeenCalledTimes(1);
     expect(disk.write).toHaveBeenCalledWith(expect.objectContaining({ reaction: '❤️' }));
     expect(driver.model().nav).toMatchObject({ to: 'message', message: 'Reaction saved' });
+  });
+
+  it.each([
+    ['react', ['react:0', 'react:1', 'react:2', 'react:3', 'react:4', 'react:5']],
+    ['sleep', ['sleep:off', 'sleep:15', 'sleep:30', 'sleep:45', 'sleep:60']],
+  ] as const)('keeps every %s choice reachable with at most three visible legacy actions', async (id, expected) => {
+    const outbox = new ReactionOutbox({ serverUrl: URL, file: file(), fetch: vi.fn() });
+    const { driver, engine } = controls(outbox, true, undefined, false);
+    await driver.command(`control:${id}`);
+    const seen: string[] = [];
+    for (let page = 0; page < expected.length; page++) {
+      const nav = driver.model().nav;
+      if (nav?.to !== 'sheet') throw new Error('Expected legacy action sheet');
+      expect(nav.actions.length).toBeLessThanOrEqual(3);
+      expect(nav.actions.at(-1)).toEqual({ id: 'cancel', title: 'Cancel' });
+      seen.push(...nav.actions.map(({ id }) => id).filter((id) => !['cancel', 'menu-more'].includes(id)));
+      if (!nav.actions.some(({ id }) => id === 'menu-more')) break;
+      await driver.command('control:menu-more');
+    }
+    expect(seen).toEqual(expected);
+    await driver.command('control:cancel');
+    expect(engine.setSleepTimer).not.toHaveBeenCalled();
+    const last = driver.model().nav;
+    await driver.command('control:menu-more');
+    expect(driver.model().nav).toBe(last);
   });
 
   it('preserves a newer sleep confirmation while the quick heart finishes saving', async () => {
@@ -139,7 +164,7 @@ describe('Now Playing from the car', () => {
     await vi.waitFor(() => expect(disk.write).toHaveBeenCalledOnce());
     await driver.command('control:sleep');
     const sleep = driver.model().nav;
-    expect(sleep).toMatchObject({ to: 'message', message: 'Sleep timer set for 30 minutes' });
+    expect(sleep).toMatchObject({ to: 'message', message: 'Playback stops in 30 minutes' });
     finish();
     await saved;
     expect(driver.model().nav).toEqual(sleep);
@@ -171,11 +196,61 @@ describe('Now Playing from the car', () => {
     expect(engine.setRate).toHaveBeenLastCalledWith(1, 'car');
     await driver.command('control:sleep');
     const nav = driver.model().nav;
-    expect(nav?.to === 'sheet' && nav.actions.map(({ title }) => title)).toEqual(['15 minutes', '30 minutes', '45 minutes', '60 minutes', 'Off', 'Cancel']);
+    expect(nav).toMatchObject({ to: 'menu', message: 'Sleep timer' });
+    expect(nav?.to === 'menu' && nav.actions).toEqual([
+      { id: 'sleep:off', title: 'Turn off sleep timer' },
+      { id: 'sleep:15', title: '15 minutes' }, { id: 'sleep:30', title: '30 minutes' },
+      { id: 'sleep:45', title: '45 minutes' }, { id: 'sleep:60', title: '60 minutes' },
+    ]);
     await driver.command('control:sleep:30');
     expect(engine.setSleepTimer).toHaveBeenLastCalledWith(1_860_000);
+    expect(driver.model().nav).toMatchObject({ to: 'message', message: 'Playback stops in 30 minutes' });
     await driver.command('control:sleep:off');
     expect(engine.setSleepTimer).toHaveBeenLastCalledWith(null);
+    expect(driver.model().nav).toMatchObject({ to: 'message', message: 'Sleep timer off' });
+  });
+
+  it('updates the minutes left whenever the driver reopens Sleep', async () => {
+    const outbox = new ReactionOutbox({ serverUrl: URL, file: file(), fetch: vi.fn() });
+    let now = 60_000;
+    const { driver, engine } = controls(outbox, true, () => now);
+    const at = now + 22 * 60_000 + 10_000;
+    engine.sleepTimer.mockReturnValue({ at, trackEnd: false });
+    await driver.command('control:sleep');
+    expect(driver.model().nav).toMatchObject({ to: 'menu', message: 'Sleep timer: 23 min left' });
+
+    now += 5 * 60_000;
+    await driver.command('control:sleep');
+    expect(driver.model().nav).toMatchObject({ to: 'menu', message: 'Sleep timer: 18 min left' });
+    now = at;
+    await driver.command('control:sleep');
+    expect(driver.model().nav).toMatchObject({ to: 'menu', message: 'Sleep timer' });
+  });
+
+  it('shows a chapter-end timer and leaves it unchanged on Cancel', async () => {
+    const outbox = new ReactionOutbox({ serverUrl: URL, file: file(), fetch: vi.fn() });
+    const { driver, engine } = controls(outbox);
+    engine.sleepTimer.mockReturnValue({ at: null, trackEnd: true });
+    await driver.command('control:sleep');
+    const nav = driver.model().nav;
+    expect(nav).toMatchObject({ to: 'menu', message: 'Sleep timer: until end of chapter' });
+    await driver.command(`menu:closed:${nav?.seq}`);
+    driver.dismissMenuFor('sleep:off');
+    expect(driver.model().nav).toBe(nav);
+    expect(engine.setSleepTimer).not.toHaveBeenCalled();
+  });
+
+  it('ignores a stale list close and reports failure without applying the menu’s fallback', async () => {
+    const { driver, engine } = controls(new ReactionOutbox({ serverUrl: URL, file: file(), fetch: vi.fn() }));
+    await driver.command('control:sleep');
+    const first = driver.model().nav!.seq;
+    await driver.command('control:sleep');
+    const latest = driver.model().nav!;
+    await driver.command(`menu:closed:${first}`);
+    expect(driver.model().nav).toBe(latest);
+    await driver.command(`menu:unavailable:${latest.seq}`);
+    expect(driver.model().nav).toMatchObject({ to: 'message', message: 'Menu unavailable' });
+    expect(engine.setSleepTimer).not.toHaveBeenCalled();
   });
 
   it('keeps speed and sleep inactive when there is no audiobook source', async () => {

@@ -55,7 +55,7 @@ export function mayReviewReportedMedia(db: Db, clubId: string, reportId: string,
 
 /** Reports carry references and the reporter's reason, never a copy of the reported content. D264. */
 export function contentReports(db: Db, clubId: string | null, before?: string, ownerId: string | null = null): ContentReports {
-  const conditions: string[] = [];
+  const conditions = ["(note.id IS NULL OR note.visibility = 'club')"];
   const params: (string | null)[] = [ownerId];
   if (clubId) {
     conditions.push('r.club_id = ?');

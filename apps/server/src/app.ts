@@ -7,10 +7,12 @@ import { registerAuth } from './auth/plugin';
 import { registerMediaTickets } from './auth/media-tickets';
 import { proxyKeyGuard } from './auth/proxy-key';
 import { calRoutes } from './routes/cal';
+import { adminCalRoutes } from './routes/admin-cal';
 import { calVoiceRoutes } from './routes/cal-voice';
 import { carCalRoutes } from './routes/car-cal';
 import { dictationRoutes } from './routes/dictation';
 import { searchRoutes } from './routes/search';
+import { upgradeCalConsent } from './cal/consent';
 import { resumeCalIndexing } from './cal/indexer';
 import { resumeShelfIndexing } from './cal/shelf';
 import { closeVectorSearchPool } from './cal/vector-search';
@@ -138,6 +140,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     // Shut down promptly: do not wait out idle keep-alive connections.
     forceCloseConnections: true,
   });
+  upgradeCalConsent({ config, db, log: app.log });
   // Ahead of Fastify on every request and WebSocket upgrade: forwarded headers count only from the
   // proxy that holds the key, when there is one (TRUST_PROXY_KEY).
   if (config.TRUST_PROXY_KEY) {
@@ -241,6 +244,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   privacyRoutes(app, ctx);
   wsRoutes(app, ctx);
   calRoutes(app, ctx);
+  adminCalRoutes(app, ctx);
   calVoiceRoutes(app, ctx);
   dictationRoutes(app, ctx);
   searchRoutes(app, ctx);

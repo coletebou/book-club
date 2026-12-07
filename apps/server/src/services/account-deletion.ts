@@ -2,6 +2,8 @@ import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { type AppContext } from '../context';
 import { type Db } from '../db/db';
+import { deleteUnusedBlobRow } from '../repos/blobs';
+import { type CommentMediaRow } from '../repos/comment-media';
 import { type UserRow } from '../repos/users';
 import { disbandClub, endClubVoiceFor } from './removal';
 
@@ -12,7 +14,7 @@ import { disbandClub, endClubVoiceFor } from './removal';
  * The `users` row stays, emptied, as "Former member": foreign keys that do not cascade (the clubs,
  * books and invites the person made) and what they wrote in their clubs still name it. What is
  * theirs alone is deleted outright: how they sign in, where they are in each book, their settings
- * and tokens, their private Cal conversations. What they shared with a club (notes, chat messages,
+ * and tokens, their private notes and Cal conversations. What they shared with a club (notes, chat messages,
  * books, meet-up questions) stays there, shown as a "Former member".
  */
 
@@ -99,7 +101,7 @@ export async function deleteAccount(ctx: AppContext, user: UserRow): Promise<Del
   // Voice first, while the hub still knows the rooms: a deleted person must not stay in a call.
   for (const { club_id } of clubs) endClubVoiceFor(ctx, club_id, user.id);
 
-  db.tx(() => {
+  const privateMedia = db.tx(() => {
     for (const { club_id, role } of clubs) {
       if (role === 'owner' && db.get('SELECT 1 AS x FROM memberships WHERE club_id = ? AND user_id != ? AND role = ?', [club_id, user.id, 'owner']) === undefined) {
         const heir = nextOwner(db, club_id, user.id);
@@ -118,6 +120,14 @@ export async function deleteAccount(ctx: AppContext, user: UserRow): Promise<Del
     db.exec(`DELETE FROM memberships WHERE user_id = ? AND club_id NOT IN (SELECT value FROM json_each(?))`, [user.id, JSON.stringify(sole)]);
     // Imports still uploading go (their files below); a finished import is a book the club has.
     db.exec("DELETE FROM imports WHERE user_id = ? AND status = 'uploading'", [user.id]);
+    // D347: The foreign key removes attached media rows with their private notes. Keep the
+    // blob IDs for after commit, when the reference check can safely retire unused files.
+    const media = db.all<Pick<CommentMediaRow, 'original_blob_id' | 'derived_blob_id' | 'poster_blob_id'>>(
+      `SELECT m.original_blob_id, m.derived_blob_id, m.poster_blob_id
+       FROM comment_media m JOIN comments c ON c.id = m.comment_id
+       WHERE c.user_id = ? AND c.visibility = 'private'`, [user.id],
+    );
+    db.exec("DELETE FROM comments WHERE user_id = ? AND visibility = 'private'", [user.id]);
     for (const [table, column] of ERASED) db.exec(`DELETE FROM ${table} WHERE ${column} = ?`, [user.id]);
     for (const [table, column] of CLEARED) db.exec(`UPDATE ${table} SET ${column} = NULL WHERE ${column} = ?`, [user.id]);
     // The merge record keeps who went into whom and when, and loses what it archived (migration 032).
@@ -126,6 +136,7 @@ export async function deleteAccount(ctx: AppContext, user: UserRow): Promise<Del
       `UPDATE users SET display_name = ?, email = NULL, password_hash = NULL, upstream_subject = NULL, disabled_at = COALESCE(disabled_at, ?), deleted_at = ? WHERE id = ?`,
       [FORMER_MEMBER, now, now, user.id],
     );
+    return media;
   });
 
   // Told after the commit: their sockets close, and each club they left hears that its members changed.
@@ -134,6 +145,11 @@ export async function deleteAccount(ctx: AppContext, user: UserRow): Promise<Del
   for (const { club_id } of clubs) ctx.hub.revoke(club_id, user.id);
   // A sole member's club is soft-disbanded (D179): the operator can bring it back or purge it.
   for (const clubId of sole) disbandClub(ctx, clubId, user.id);
+  for (const media of privateMedia) {
+    for (const blobId of [media.original_blob_id, media.derived_blob_id, media.poster_blob_id]) {
+      if (blobId && deleteUnusedBlobRow(db, blobId)) await ctx.storage.removeBlob(blobId);
+    }
+  }
   for (const id of partial) {
     await rm(path.join(ctx.storage.uploadsDir, id), { force: true });
     await rm(path.join(ctx.storage.uploadsDir, `${id}.json`), { force: true });

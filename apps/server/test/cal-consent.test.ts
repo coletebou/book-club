@@ -4,13 +4,15 @@ import { once } from 'node:events';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
+import { buildApp } from '../src/app';
 import { DeterministicFakeChatModel } from '../src/cal/fake-model';
 import { FakeEmbeddingsProvider } from '../src/cal/embeddings/fake';
 import { queueIndexEdition } from '../src/cal/indexer';
+import { calConsentFor, calDisclosure, upgradeCalConsent } from '../src/cal/consent';
 import { saveCalConsent } from '../src/cal/store';
 import { FakeSttProvider } from '../src/cal/voice/fake';
 import { mergeAccounts } from '../src/services/account-merge';
-import { ALICE_EPUB, ALICE_TINY_AUDIO, type Client, type TestApp, allowCal, audioTracks, bookDetail, closeApp, fileFrom, joinClub, makeTestApp, openSocket, setupOwner, uploadBook } from './helpers';
+import { ALICE_EPUB, ALICE_TINY_AUDIO, Client, type TestApp, allowCal, audioTracks, bookDetail, closeApp, fileFrom, joinClub, makeTestApp, openSocket, setupOwner, uploadBook } from './helpers';
 
 const consentPath = '/api/cal/consent';
 
@@ -39,6 +41,87 @@ describe('account consent for Cal', () => {
       expect(await owner.json<CalConsent>(owner.put(consentPath, { allow: true, version: current.version }), 200)).toMatchObject({ allowed: true });
     } finally {
       await closeApp(app);
+    }
+  });
+
+  it('upgrades a matching v2 grant at boot and keeps it across a path change on the same gateway', async () => {
+    const originalUrl = 'https://gateway.example.invalid/anthropic';
+    const fixture = await makeTestApp({
+      ANTHROPIC_API_KEY: 'test-only', ANTHROPIC_BASE_URL: originalUrl,
+      CAL_MODEL: 'claude-opus-5-5', CAL_EMBEDDING_PROVIDER: 'fake', CAL_WEB_SEARCH: 'true',
+      PRIVACY_POLICY: JSON.stringify({ endpoints: { cal: 'Example Gateway' } }),
+    });
+    try {
+      const { owner, club } = await setupOwner(fixture);
+      const peer = await joinClub(fixture, club, 'Peer');
+      const config = fixture.ctx.config;
+      const legacy = (model: string) => createHash('sha256').update(JSON.stringify([
+        2, ['Example Gateway', 'Anthropic'], model, originalUrl, undefined,
+        'fake', config.CAL_STT_PROVIDER, config.CAL_TTS_PROVIDER, true,
+      ])).digest('hex');
+      const grants = [[owner, legacy('claude-opus-5-5')], [peer, legacy('claude-sonnet-5-5')]] as const;
+      for (const [member, version] of grants) {
+        const { user } = await member.json<{ user: { id: string } }>(member.get('/api/session'), 200);
+        saveCalConsent(fixture.ctx.db, user.id, version);
+      }
+      fixture.ctx.db.exec('INSERT INTO cal_backend_settings (singleton, overrides) VALUES (1, ?)', [
+        JSON.stringify({ model: 'claude-sonnet-5-5' }),
+      ]);
+      const consentOnBoot = async (url: string) => {
+        const started = await buildApp({ config: { ...config, ANTHROPIC_BASE_URL: url }, logger: false, background: false });
+        try {
+          const baseUrl = await started.app.listen({ host: '127.0.0.1', port: 0 });
+          return await Promise.all(grants.map(([member]) => {
+            const client = new Client(baseUrl);
+            for (const [name, cookie] of member.cookies) client.cookies.set(name, cookie);
+            return client.json<CalConsent>(client.get(consentPath), 200);
+          }));
+        } finally {
+          await started.close();
+        }
+      };
+      const reallow = { allowed: false, hasGrant: true };
+      expect(await consentOnBoot('https://other.example.invalid/anthropic')).toMatchObject([reallow, reallow]);
+      const [migratedEnv, migratedStored] = await consentOnBoot(originalUrl);
+      expect(migratedEnv).toMatchObject({ allowed: true, hasGrant: true });
+      expect(migratedStored).toMatchObject({ allowed: true, version: migratedEnv?.version });
+      expect(migratedEnv?.version).not.toBe(grants[0][1]);
+      expect(migratedStored?.version).not.toBe(grants[1][1]);
+      expect(await consentOnBoot('https://gateway.example.invalid/proxy')).toEqual([migratedEnv, migratedStored]);
+      expect(await consentOnBoot('https://other.example.invalid/proxy')).toMatchObject([reallow, reallow]);
+    } finally {
+      await closeApp(fixture);
+    }
+  });
+
+  it('does not carry a v2 grant over to a disclosure that names a second speech provider the grant never covered', async () => {
+    const env = { ANTHROPIC_API_KEY: 'test-only', CAL_EMBEDDING_PROVIDER: 'openai', OPENAI_API_KEY: 'sk-test', ELEVENLABS_API_KEY: 'el-test', CAL_STT_PROVIDER: 'elevenlabs', CAL_TTS_PROVIDER: 'fake' };
+    const fixture = await makeTestApp(env);
+    try {
+      const { owner } = await setupOwner(fixture);
+      const { user } = await owner.json<{ user: { id: string } }>(owner.get('/api/session'), 200);
+      const config = fixture.ctx.config;
+      // OpenAI already receives book text for embeddings, so naming it as the speech backup leaves the list of recipients unchanged.
+      const grantTo = (c: typeof config) => createHash('sha256').update(JSON.stringify([
+        2, calDisclosure(c).providers, c.CAL_MODEL, c.ANTHROPIC_BASE_URL, c.CAL_SOL_BASE_URL,
+        c.CAL_EMBEDDING_PROVIDER, c.CAL_STT_PROVIDER, c.CAL_TTS_PROVIDER, c.CAL_WEB_SEARCH,
+      ])).digest('hex');
+      const named = { ...config, CAL_STT_FALLBACK_PROVIDER: 'openai' as const };
+      expect(calDisclosure(named).providers).toEqual(calDisclosure(config).providers);
+      const version = () => fixture.ctx.db.get<{ ai_consent_version: string | null }>('SELECT ai_consent_version FROM cal_settings WHERE user_id = ?', [user.id])?.ai_consent_version;
+
+      // Control: the same grant is carried over while no second provider is named.
+      saveCalConsent(fixture.ctx.db, user.id, grantTo(config));
+      upgradeCalConsent({ ...fixture.ctx, config });
+      expect(version()).toBe(calDisclosure(config).version);
+
+      // A grant made before a second provider was named does not cover it.
+      saveCalConsent(fixture.ctx.db, user.id, grantTo(config));
+      upgradeCalConsent({ ...fixture.ctx, config: named });
+      expect(version()).toBe(grantTo(config));
+      expect(calConsentFor({ ...fixture.ctx, config: named }, user.id).allowed).toBe(false);
+    } finally {
+      await closeApp(fixture);
     }
   });
 

@@ -28,6 +28,13 @@ export const NoteMediaKindSchema = z.enum(['voice', 'photo', 'video']);
 export type NoteMediaKind = z.infer<typeof NoteMediaKindSchema>;
 export const NoteMediaStatusSchema = z.enum(['processing', 'ready', 'failed']);
 export const NoteTranscriptStatusSchema = z.enum(['none', 'queued', 'ready', 'failed']);
+/**
+ * Why a voice note's recording could not be made web-safe (D359): a class, never the tool's own
+ * words. `timeout`: it took too long; `unreadable`: the decoder could not open it; `unavailable`:
+ * the tool could not be started; `other`: anything else.
+ */
+export const NoteTranscodeErrorSchema = z.enum(['timeout', 'unreadable', 'unavailable', 'other']);
+export type NoteTranscodeError = z.infer<typeof NoteTranscodeErrorSchema>;
 export const TimelineValueSchema = z.number().min(0).max(1);
 export const IsoDateSchema = z.string();
 
@@ -86,6 +93,9 @@ export const SessionInfoSchema = z.object({
    * `SessionInfo` fixtures keep compiling); a missing value reads as off, same as `false`.
    */
   openSignup: z.boolean().optional(),
+  /** Presentation only. Admin API routes always check the current session on the server. */
+  instanceAdmin: z.boolean().optional(),
+  privateNotes: z.boolean().optional(),
 });
 export type SessionInfo = z.infer<typeof SessionInfoSchema>;
 
@@ -760,6 +770,13 @@ export const NoteMediaViewSchema = z.object({
   height: z.int().nonnegative().nullable(),
   transcript: z.string().nullable(),
   transcriptStatus: NoteTranscriptStatusSchema,
+  /**
+   * Given to the note's writer only (D359): why its voice recording could not be prepared, and how
+   * many times it may be tried again. Absent for everyone else and from servers that predate it;
+   * `null` once the recording is fine.
+   */
+  transcodeError: NoteTranscodeErrorSchema.nullable().optional(),
+  transcodeRetriesLeft: z.int().nonnegative().optional(),
 });
 export type NoteMediaView = z.infer<typeof NoteMediaViewSchema>;
 
@@ -767,11 +784,15 @@ export type NoteMediaView = z.infer<typeof NoteMediaViewSchema>;
 export const HiddenNoteMediaSchema = z.object({ kind: NoteMediaKindSchema });
 export type HiddenNoteMedia = z.infer<typeof HiddenNoteMediaSchema>;
 
+export const NoteVisibilitySchema = z.enum(['private', 'club']);
+export type NoteVisibility = z.infer<typeof NoteVisibilitySchema>;
+
 export const CreateCommentBodySchema = z
   .object({
     editionId: IdSchema,
     locator: LocatorSchema,
     endLocator: LocatorSchema.optional(),
+    visibility: NoteVisibilitySchema.optional(),
     quote: z.string().max(LIMITS.quote).optional(),
     text: z.string().trim().max(LIMITS.commentText).optional(),
     reaction: ReactionSchema.optional(),
@@ -810,6 +831,7 @@ const CommentBaseSchema = z.object({
    * their writer had read to is (D69).
    */
   parentId: IdSchema.nullable().optional(),
+  visibility: NoteVisibilitySchema.optional(),
   /** A deleted note kept, without its words, for the replies under it. */
   deleted: z.boolean().optional(),
 });

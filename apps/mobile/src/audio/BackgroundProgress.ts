@@ -243,26 +243,31 @@ export class BackgroundProgress {
   }
 
   /** Wait for acknowledgement of the actual paused position before Cal uses server-side reading. */
-  async flush(target: ProgressTarget, place: AudioPlace, rate: number, signal: AbortSignal): Promise<boolean> {
+  async flush(target: ProgressTarget, place: AudioPlace, rate: number, signal: AbortSignal, ifPlaceAt?: number | null): Promise<boolean> {
     if (signal.aborted || !sameTarget(this.target, target)) return false;
     const version = this.targetVersion;
-    this.record(place, false, rate, false);
-    this.again = false; // This flush covers the save already requested for the same place.
+    if (ifPlaceAt === undefined) {
+      this.record(place, false, rate, false);
+      this.again = false; // This flush covers the save already requested for the same place.
+    }
     while (this.saving) {
       await waitForSave(this.saving, signal);
       if (signal.aborted || version !== this.targetVersion) return false;
     }
-    return this.send(target, place, signal);
+    return this.send(target, place, signal, ifPlaceAt);
   }
 
-  private send(target: ProgressTarget, place: AudioPlace, signal?: AbortSignal): Promise<boolean> {
+  private send(target: ProgressTarget, place: AudioPlace, signal?: AbortSignal, ifPlaceAt?: number | null): Promise<boolean> {
     if (this.from) this.close();
     const version = this.targetVersion;
     const spans = this.spans;
     this.spans = [];
-    this.savedAt = this.deps.now();
-    const body = { editionId: target.editionId, locator: place, readSpans: spans, at: this.savedAt };
-    const url = `${this.deps.serverUrl.replace(/\/$/, '')}/api/books/${encodeURIComponent(target.bookId)}/progress`;
+    const at = this.deps.now();
+    const previousSavedAt = this.savedAt;
+    if (ifPlaceAt === undefined) this.savedAt = at;
+    const body = { editionId: target.editionId, locator: place, readSpans: spans, at, ifPlaceAt };
+    const endpoint = ifPlaceAt === undefined ? 'progress' : 'progress/cal-retry';
+    const url = `${this.deps.serverUrl.replace(/\/$/, '')}/api/books/${encodeURIComponent(target.bookId)}/${endpoint}`;
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (target.userId) headers['x-bookclub-user'] = target.userId;
     const request = new AbortController();
@@ -276,8 +281,11 @@ export class BackgroundProgress {
       .fetch(url, { method: 'PUT', headers, body: JSON.stringify(body), credentials: 'include', signal: request.signal })
       .then((res) => {
         // Refused for good (signed out, the book gone): nothing to keep. Otherwise keep the stretches for the next try.
-        if (!res.ok && (res.status >= 500 || res.status === 429)) retry();
-        return res.ok && !request.signal.aborted && version === this.targetVersion;
+        if (!res.ok && (res.status >= 500 || res.status === 429 || (ifPlaceAt !== undefined && res.status === 409))) retry();
+        const saved = res.ok && !request.signal.aborted && version === this.targetVersion;
+        // A background transition can set a new save deadline while this write is in flight.
+        if (saved && ifPlaceAt !== undefined && this.savedAt === previousSavedAt) this.savedAt = at;
+        return saved;
       })
       .catch(() => {
         retry();

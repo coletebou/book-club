@@ -61,8 +61,8 @@ export interface CarRow {
   readonly playing: boolean;
 }
 
-/** One of Now Playing's buttons (D232): an SF Symbol, or CarPlay's own speed button (`system: 'rate'`). */
-export type CarButton = { readonly id: string; readonly symbol: string } | { readonly id: string; readonly system: 'rate' };
+/** Build 12 draws the speed text. Earlier builds use the same button's system value (D351). */
+export type CarButton = { readonly id: string; readonly symbol: string } | { readonly id: string; readonly system: 'rate'; readonly text?: string };
 
 /** Now Playing's controls (D232): at most five buttons, and the title of its button that opens the chapters. */
 export interface CarControls {
@@ -70,7 +70,7 @@ export interface CarControls {
   readonly upNext?: string;
 }
 
-/** One choice of an action sheet (D232): its tap comes back as `control:<id>`. */
+/** One choice in a CarPlay menu: its tap comes back as `control:<id>`. */
 export interface CarAction {
   readonly id: string;
   readonly title: string;
@@ -88,7 +88,7 @@ export interface CarVoice {
 export type CarNav =
   | { readonly seq: number; readonly to: 'nowPlaying' | 'chapters' | 'dismiss' }
   | { readonly seq: number; readonly to: 'message'; readonly message?: string }
-  | { readonly seq: number; readonly to: 'sheet'; readonly message?: string; readonly actions: readonly CarAction[] }
+  | { readonly seq: number; readonly to: 'sheet' | 'menu'; readonly message?: string; readonly actions: readonly CarAction[] }
   | { readonly seq: number; readonly to: 'voice'; readonly voice: CarVoice };
 
 export interface CarPlayModel {
@@ -163,7 +163,8 @@ export type CarCommand =
   /** The voice screen (D232): shown, ended by its bar button, gone by the car's own doing, or not on this iOS. */
   | { readonly kind: 'voice'; readonly event: 'shown' | 'cancel' | 'closed' | 'unavailable' }
   /** An action sheet was asked for where an audio app has none (before iOS 17): nothing was shown. */
-  | { readonly kind: 'sheet'; readonly event: 'unavailable' };
+  | { readonly kind: 'sheet'; readonly event: 'unavailable' }
+  | { readonly kind: 'menu'; readonly event: 'closed' | 'unavailable'; readonly seq: number };
 
 /** A row's id back as the command it stands for, or null for anything else. */
 export function parseCarCommand(id: unknown): CarCommand | null {
@@ -184,6 +185,8 @@ export function parseCarCommand(id: unknown): CarCommand | null {
   const voice = /^voice:(shown|cancel|closed|unavailable)$/.exec(id);
   if (voice) return { kind: 'voice', event: voice[1] as 'shown' | 'cancel' | 'closed' | 'unavailable' };
   if (id === 'sheet:unavailable') return { kind: 'sheet', event: 'unavailable' };
+  const menu = /^menu:(closed|unavailable):(\d{1,15})$/.exec(id);
+  if (menu) return { kind: 'menu', event: menu[1] === 'closed' ? 'closed' : 'unavailable', seq: Number(menu[2]) };
   return null;
 }
 

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, api } from '../lib/api';
 import { applyPartyState, keys } from '../lib/queries';
 import { useClubPresence } from '../lib/realtime';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { MemoryRouter } from 'react-router';
 import { PlayPauseButton } from './PlayPauseButton';
 import { MiniPlayer } from './MiniPlayer';
@@ -35,11 +35,17 @@ const party: PartyState = { bookId: 'book', clubId: 'club', editionId: 'edition'
 function Interruptions() {
   const [note, setNote] = useState(false);
   const [cal, setCal] = useState(false);
+  const [turn, setTurn] = useState(false);
+  const asked = useRef(false);
   usePauseAudiobookWhile(note);
   usePauseAudiobookWhile(cal, { resumeAlone: false });
+  // A Cal turn that resumes the book unless a question was asked (U2 F14).
+  usePauseAudiobookWhile(turn, { resumeAlone: () => !asked.current });
   return <>
     <button onClick={() => setNote((v) => !v)}>Voice note</button>
     <button onClick={() => setCal((v) => !v)}>Cal speaking</button>
+    <button onClick={() => setTurn((v) => !v)}>Cal turn</button>
+    <button onClick={() => { asked.current = true; }}>Question heard</button>
   </>;
 }
 
@@ -714,6 +720,23 @@ describe('AudioProvider party transport integration', () => {
     expect(commands.some((c) => c.type === 'play')).toBe(false);
     fireEvent.click(screen.getByText('Voice note')); // Paused already: nothing for this note to resume.
     fireEvent.click(screen.getByText('Voice note'));
+    expect(commands.some((c) => c.type === 'play')).toBe(false);
+  });
+
+  it('outside a party, a hold that asks when it ends resumes the book if no question was asked, and leaves it paused if one was (F14)', () => {
+    mount(null); status(false);
+    commands.length = 0;
+    fireEvent.click(screen.getByText('Cal turn'));
+    expect(commands.some((c) => c.type === 'pause')).toBe(true);
+    nativeEvent('pause');
+    fireEvent.click(screen.getByText('Cal turn'));
+    expect(commands.some((c) => c.type === 'play')).toBe(true);
+    nativeEvent('play');
+    commands.length = 0;
+    fireEvent.click(screen.getByText('Cal turn'));
+    nativeEvent('pause');
+    fireEvent.click(screen.getByText('Question heard'));
+    fireEvent.click(screen.getByText('Cal turn'));
     expect(commands.some((c) => c.type === 'play')).toBe(false);
   });
 

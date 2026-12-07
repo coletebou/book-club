@@ -162,7 +162,8 @@ test('Cal recovers new questions by book and keeps existing conversation drafts 
     await expect(input).toHaveValue('');
     await input.fill(unsentQuestion);
     await page.getByRole('button', { name: 'Talk to Cal', exact: true }).click();
-    await expect(page.getByText('Could not use the microphone.', { exact: true })).toBeVisible();
+    // A refused microphone (NotAllowedError above) says how to allow it, or to type instead.
+    await expect(page.getByText(/microphone access is blocked/)).toBeVisible();
     await page.reload();
     await openCal(page);
     await expect(thread).toHaveText('New chat');

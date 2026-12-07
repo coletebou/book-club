@@ -194,10 +194,14 @@ so the image carries no ffmpeg (Debian's adds 481 MB). A file is opened only as 
 formats the server takes and only from itself: FFmpeg's playlist and concatenation formats, which
 read other files or the network, are not on the list.
 
-**The image's Python.** Debian 12's Python 3.11 runs the venv's versions of faster-whisper,
-CTranslate2, tokenizers and the Hub client; av and numpy are the last releases for 3.11 (18.1.0,
-2.4.6, against 19.0.2 and 2.5.4 here). In the image, chapters I and IV were transcribed word for
-word as here, and the three chapters matched the same 97.2 %.
+**The image's Python.** Debian 13's Python 3.13 runs the venv's versions of faster-whisper,
+CTranslate2, tokenizers, the Hub client, av (19.0.2) and numpy (2.5.4). The image was built on
+Debian 12 before, whose Python 3.11 held av and numpy back to 18.1.0 and 2.4.6; av 18.1.0 was
+later yanked for a double free when decoding audio with custom channel layouts. With base.en,
+the Debian 13 image transcribed chapters I and IV word for word as the Debian 12 one did, and
+in a run each, both lined up the same 6550 words of the three chapters (97.1 %). Chapter XI's
+words differ over about 30 s (8:38 to 9:06), and they differ there from one run to the next on
+either image as well: the recogniser is not deterministic in that passage.
 
 ## Reproducing the measurement
 

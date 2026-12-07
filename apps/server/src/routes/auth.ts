@@ -18,6 +18,7 @@ import {
 } from '@bookclub/shared';
 import { type FastifyInstance } from 'fastify';
 import { verifyAppleIdentityToken } from '../auth/apple';
+import { isInstanceAdmin } from '../auth/instance-admin';
 import { resolveExternalUser, takesSignIn, upsertUpstreamUser } from '../auth/external-identity';
 import {
   GOOGLE_COOKIE,
@@ -85,17 +86,22 @@ export function authRoutes(app: FastifyInstance, ctx: AppContext): void {
   // verifiers from one address, bounded the same way a guessed sign-in code would be.
   const appCodeLimiter = new RateLimiter(ctx.config.SIGNIN_ATTEMPTS, 15 * 60_000);
 
-  app.get<{ Querystring: { home?: string } }>('/api/session', async (request): Promise<HomeSessionInfo> => ({
-    user: request.user ? toUser(request.user, externalProvider(ctx.db, request.user.id)) : null,
-    setupRequired: ctx.config.WEB_SETUP && countUsers(ctx.db) === 0,
-    upstream: ctx.config.upstream ? { name: ctx.config.upstream.name, password: ctx.config.upstream.passwordUrl !== null } : null,
-    providers: { apple: ctx.config.apple !== null, google: ctx.config.google !== null },
-    // D211: the landing page's "Start a club" and /start read this to know whether the instance
-    // takes a stranger with no invite at all, from the same public config as the sign-in providers.
-    openSignup: ctx.config.OPEN_SIGNUP,
-    // Home can use the same membership-scoped list as GET /api/clubs without a second request (D238).
-    ...(request.query.home === '1' && request.user ? { homeClubs: withUpNext(ctx.db, clubsForUser(ctx.db, request.user.id)) } : {}),
-  }));
+  app.get<{ Querystring: { home?: string; privateNotes?: string } }>('/api/session', async (request, reply): Promise<HomeSessionInfo> => {
+    if (request.query.privateNotes === '1') reply.header('Cache-Control', 'private, no-store');
+    return {
+      user: request.user ? toUser(request.user, externalProvider(ctx.db, request.user.id)) : null,
+      setupRequired: ctx.config.WEB_SETUP && countUsers(ctx.db) === 0,
+      upstream: ctx.config.upstream ? { name: ctx.config.upstream.name, password: ctx.config.upstream.passwordUrl !== null } : null,
+      providers: { apple: ctx.config.apple !== null, google: ctx.config.google !== null },
+      // D211: the landing page's "Start a club" and /start read this to know whether the instance
+      // takes a stranger with no invite at all, from the same public config as the sign-in providers.
+      openSignup: ctx.config.OPEN_SIGNUP,
+      privateNotes: true,
+      ...(request.user && isInstanceAdmin(ctx.config, request.user.id) ? { instanceAdmin: true } : {}),
+      // Home can use the same membership-scoped list as GET /api/clubs without a second request (D238).
+      ...(request.query.home === '1' && request.user ? { homeClubs: withUpNext(ctx.db, clubsForUser(ctx.db, request.user.id)) } : {}),
+    };
+  });
 
   /**
    * "Continue with <name>" (D116). Signed in here already: go on to `next`. Otherwise to the

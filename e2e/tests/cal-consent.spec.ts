@@ -64,7 +64,8 @@ test('a failed Cal download leaves the library usable and can recover after reop
     const launcher = page.getByTestId('cal-launcher');
     await launcher.click();
     const error = page.getByRole('dialog', { name: 'Ask Cal' });
-    await expect(error.getByRole('alert')).toHaveText('Cal failed to load. Close and reopen Book Club to try again.');
+    await expect(error.getByRole('alert')).toHaveText('Cal failed to load. Check your connection and try again.');
+    await expect(error.getByRole('button', { name: 'Try again' })).toBeVisible();
     expect(requests).toBeGreaterThan(0);
     await expect(page.getByTestId('cal-input')).toHaveCount(0);
     await error.getByRole('button', { name: 'Close' }).click();

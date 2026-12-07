@@ -65,6 +65,7 @@ describe('the privacy policy says what this server does (D227)', () => {
     const plain = sectionText(buildPrivacyPolicy(configOf(), null), 'delete');
     expect(plain).toContain('open Settings, choose Delete account');
     expect(plain).toContain('Former member');
+    expect(plain).toContain('Private notes and their attached media are erased when you delete your account.');
     expect(plain).toContain('goes to the member who has been in it longest');
     expect(plain).not.toContain('does not yet have a button');
     expect(plain).not.toContain('Sign in with Apple');
@@ -137,7 +138,7 @@ describe('the privacy policy says what this server does (D227)', () => {
     };
     const named = rowsOf(buildPrivacyPolicy(configOf({ ...gateway, PRIVACY_POLICY: JSON.stringify(HOST_PART) }), null));
     expect(named.map((r) => r.name)).toEqual(['Example Cloud (models)', 'Example Cloud (backup model)', 'A GPU server we run', 'Example Hosting']);
-    expect(named[2]!.receives).toBe('audiobooks uploaded to a club, and voice notes');
+    expect(named[2]!.receives).toBe('audiobooks uploaded to a club, and shared voice notes');
 
     // Unnamed, the policy still says that something receives it, never that nothing does.
     const unnamed = rowsOf(buildPrivacyPolicy(configOf(gateway), null));
@@ -149,7 +150,7 @@ describe('the privacy policy says what this server does (D227)', () => {
     // A recogniser on this host itself (no remote) sends audio nowhere.
     const local = buildPrivacyPolicy(configOf({ TRANSCRIBE_COMMAND: 'python transcribe.py' }), null);
     expect(rowsOf(local)).toEqual([]);
-    expect(textOf(local)).toContain('Voice notes are transcribed so your club can read them.');
+    expect(textOf(local)).toContain('Shared voice notes are transcribed so your club can read them.');
   });
 
   it('describes each way to sign in that is on, and what it sends', () => {

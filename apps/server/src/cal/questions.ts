@@ -122,16 +122,16 @@ export class FakeQuestionModel implements QuestionModel {
   }
 }
 
-export function questionModelFor(ctx: AppContext): QuestionModel | null {
-  if (ctx.config.CAL_TEST_FAKE_MODEL) return new FakeQuestionModel();
-  const client = clientFor(ctx.config);
+export function questionModelFor(config: AppContext['config']): QuestionModel | null {
+  if (config.CAL_TEST_FAKE_MODEL) return new FakeQuestionModel();
+  const client = clientFor(config);
   return client ? client.messages : null;
 }
 
 /** Ask Cal for questions for the stop at `stopT`: the new ones, already parsed and checked against those there. */
 export async function suggestQuestions(
   ctx: AppContext,
-  input: { book: BookRow; stopT: number; userId: string; existing: readonly string[]; model: QuestionModel },
+  input: { book: BookRow; stopT: number; userId: string; existing: readonly string[]; model: QuestionModel; config: AppContext['config'] },
 ): Promise<string[]> {
   const excerpt = excerptToStop(ctx, input.book, input.stopT);
   if (!excerpt) throw new NoTextError('Cal has not read this book yet: he reads each book once its text is in.');
@@ -144,17 +144,17 @@ ${excerpt}
 </excerpt>
 
 That is the end of the text the club has read: nothing after it exists for you. Write ${QUESTIONS_PER_ASK} questions for the meeting.`;
-  const model = ctx.config.CAL_MODEL;
-  requireClubCalConsent(ctx, input.book.club_id, input.userId);
+  const model = input.config.CAL_MODEL;
+  requireClubCalConsent(ctx, input.book.club_id, input.userId, input.config);
   const reply = await input.model.create({
     model,
     max_tokens: 4000,
     thinking: { type: 'adaptive' },
-    output_config: { effort: ctx.config.CAL_EFFORT },
+    output_config: { effort: input.config.CAL_EFFORT },
     system: SYSTEM,
     messages: [{ role: 'user', content }],
   });
-  const fake = ctx.config.CAL_TEST_FAKE_MODEL;
+  const fake = input.config.CAL_TEST_FAKE_MODEL;
   logCost(ctx.db, {
     clubId: input.book.club_id,
     userId: input.userId,

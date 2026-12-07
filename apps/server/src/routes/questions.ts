@@ -4,6 +4,7 @@ import { type BookAccess, requireBook } from '../auth/access';
 import { requireUser } from '../auth/plugin';
 import { RateLimiter } from '../auth/ratelimit';
 import { requireCalConsent } from '../cal/consent';
+import { calBackendConfig } from '../cal/backend';
 import { calBudgetSpent } from '../cal/store';
 import { NoTextError, questionModelFor, suggestQuestions } from '../cal/questions';
 import { type AppContext } from '../context';
@@ -63,9 +64,10 @@ export function questionRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.post<{ Params: { bookId: string } }>('/api/books/:bookId/questions/suggest', async (request, reply) => {
     const user = requireUser(request);
     const access = requireBook(ctx.db, parse(IdSchema, request.params.bookId), user.id);
-    const model = questionModelFor(ctx);
+    const config = calBackendConfig(ctx);
+    const model = questionModelFor(config);
     if (!model) throw notFound('Cal is not set up on this server.');
-    requireCalConsent(ctx, user.id);
+    requireCalConsent(ctx, user.id, config);
     const meeting = meetingFor(ctx.db, access.book.id);
     if (!meeting) throw conflict('Choose the next stop first: questions are for a meet-up.', 'no_meetup');
     if (!askLimiter.attempt(user.id)) throw tooMany('You have asked Cal a few times just now. Try again in a little while.');
@@ -79,7 +81,7 @@ export function questionRoutes(app: FastifyInstance, ctx: AppContext): void {
     let texts: string[];
     try {
       const existing = questionsForStop(ctx.db, access.book.id, meeting.t).map((q) => q.text);
-      texts = await suggestQuestions(ctx, { book: access.book, stopT: meeting.t, userId: user.id, existing, model });
+      texts = await suggestQuestions(ctx, { book: access.book, stopT: meeting.t, userId: user.id, existing, model, config });
     } catch (err) {
       if (err instanceof NoTextError) throw conflict(err.message, 'not_indexed');
       request.log.warn({ err }, 'cal questions failed');

@@ -10,6 +10,9 @@ import type {
   BookSummary,
   BlockedMember,
   CalendarFeed,
+  CalBackendPatch,
+  CalBackendStatus,
+  CalVoiceOutcomeReport,
   ChatAgentList,
   ChatDnd,
   MeetupQuestionList,
@@ -140,13 +143,14 @@ async function request<T>(
   url: string,
   body?: unknown,
   asUser: string | null | undefined = pageUser,
-  { signal, keepErrorStatus }: { signal?: AbortSignal; keepErrorStatus?: boolean } = {},
+  { signal, keepErrorStatus, ifMatch }: { signal?: AbortSignal; keepErrorStatus?: boolean; ifMatch?: string } = {},
 ): Promise<T> {
   let res: Response;
   const headers: Record<string, string> = { Accept: 'application/json' };
   const form = body instanceof FormData;
   if (body !== undefined && !form) headers['Content-Type'] = 'application/json';
   if (method !== 'GET' && asUser) headers[EXPECTED_USER_HEADER] = asUser;
+  if (ifMatch !== undefined) headers['If-Match'] = `"${ifMatch}"`;
   try {
     res = await fetch(url, { method, credentials: 'same-origin', headers, ...(signal ? { signal } : {}), body: form ? body : body !== undefined ? JSON.stringify(body) : undefined });
   } catch {
@@ -185,6 +189,12 @@ const patch = <T>(url: string, body: unknown) => request<T>('PATCH', url, body);
 const del = (url: string) => request<void>('DELETE', url);
 
 export const api = {
+  calBackend: (signal: AbortSignal) => request<CalBackendStatus>('POST', '/api/admin/cal-backend/status', undefined, pageUser, { signal }),
+  calVoiceOutcomes: (signal: AbortSignal) => request<CalVoiceOutcomeReport>('POST', '/api/admin/cal-backend/voice-outcomes', undefined, pageUser, { signal }),
+  previewCalBackend: (edits: CalBackendPatch, revision: string, signal: AbortSignal) =>
+    request<{ requiresConsent: boolean }>('POST', '/api/admin/cal-backend/preview', edits, pageUser, { ifMatch: revision, signal }),
+  updateCalBackend: (edits: CalBackendPatch, revision: string) =>
+    request<CalBackendStatus>('PATCH', '/api/admin/cal-backend', edits, pageUser, { ifMatch: revision }),
   clubSearch: (clubId: string, query: string, signal: AbortSignal) =>
     request<ClubSearchResponse>('POST', `/api/clubs/${encodeURIComponent(clubId)}/search`, { query }, pageUser, { signal }),
   reportContent: (clubId: string, body: CreateReportBody) => post<void>(`/api/clubs/${clubId}/reports`, body),
@@ -288,7 +298,15 @@ export const api = {
     request<ProgressUpdateResult>('PUT', `/api/books/${bookId}/progress`, body, asUser ?? pageUser),
   readUpTo: (bookId: string, body: { editionId: string; locator: Locator }) => post<ProgressUpdateResult>(`/api/books/${bookId}/progress/read-up-to`, body),
 
-  comments: (bookId: string) => get<CommentView[]>(`/api/books/${bookId}/comments`),
+  comments: async (bookId: string): Promise<CommentView[]> => {
+    const url = `/api/books/${bookId}/comments`;
+    if (browserOffline()) return get<CommentView[]>(url);
+    try { return await post<CommentView[]>(`${url}/view`); }
+    catch (err) {
+      if (!isOfflineError(err) && !(err instanceof ApiError && err.status === 404)) throw err;
+      return get<CommentView[]>(url);
+    }
+  },
   /** Where on the page in front of you the closed notes it holds are (D80). */
   places: (bookId: string, query: PlacesQuery) => get<Places>(`/api/books/${bookId}/places?${new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)]))}`),
   /**
@@ -302,7 +320,9 @@ export const api = {
    */
   createComment: async (bookId: string, body: CreateCommentBody, options: { keep?: boolean } = {}): Promise<CommentView> => {
     const sent = { ...body, clientId: body.clientId ?? newClientId() };
-    const keeper = options.keep !== false ? pageUser : null;
+    const sender = pageUser;
+    const privateNote = body.visibility === 'private';
+    const keeper = options.keep !== false && !privateNote ? sender : null;
     const kept = (userId: string) => {
       keepNoteForLater(userId, { bookId, body: sent });
       return new ApiError(0, 'kept', KEPT_MESSAGE);
@@ -310,7 +330,15 @@ export const api = {
     if (keeper && browserOffline()) throw kept(keeper);
     for (let attempt = 0; ; attempt++) {
       try {
-        return await post<CommentView>(`/api/books/${bookId}/comments`, sent);
+        // D347: Check support on every private attempt; an older API ignores unknown fields.
+        // Keep private drafts out of the outbox and bind all attempts to the original account.
+        if (privateNote) {
+          const live = await get<SessionInfo>('/api/session?privateNotes=1');
+          if (!sender || live.user?.id !== sender || pageUser !== sender || live.privateNotes !== true) {
+            throw new ApiError(409, 'private_notes_unavailable', 'Private notes are unavailable.');
+          }
+        }
+        return await request<CommentView>('POST', `/api/books/${bookId}/comments`, sent, sender);
       } catch (err) {
         const dropped = isOfflineError(err);
         const again = dropped ? attempt === 0 && !browserOffline() : err instanceof ApiError && err.status >= 500 && attempt < 2;
@@ -323,6 +351,9 @@ export const api = {
     }
   },
   deleteComment: (commentId: string) => del(`/api/comments/${commentId}`),
+  shareComment: (commentId: string) => post<CommentView>(`/api/comments/${commentId}/share`, {}),
+  /** Run a voice note's failed transcode again from its stored original (D359); answers with the note as it now stands. */
+  retryNoteTranscode: (mediaId: string) => post<CommentView>(`/api/notes-media/${mediaId}/retry`, {}),
   /**
    * Upload a voice recording, a photo or a video before the note that will carry it (D140): a
    * bounded multipart request, so there is no resumability to build (these are short clips, not

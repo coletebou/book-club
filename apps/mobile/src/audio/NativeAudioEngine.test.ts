@@ -50,6 +50,24 @@ function status(partial: Partial<AudioStatus>): AudioStatus {
   return { playing: false, isLoaded: true, isBuffering: false, playbackRate: 1, error: null, didJustFinish: false, currentTime: 10, duration: 100, ...partial } as AudioStatus;
 }
 
+it('keeps the listening-place revision during narration and changes it on remote and page seeks', async () => {
+  let now = 1_000;
+  engine = new NativeAudioEngine(() => {}, { now: () => now });
+  load();
+  await tick();
+  const update = mocks.player.addListener.mock.calls.find(([event]) => event === 'playbackStatusUpdate')?.[1] as (state: AudioStatus) => void;
+  update(status({ currentTime: 10, playing: true }));
+  const playing = engine.listeningPlaceRevision();
+  now += 1_000;
+  update(status({ currentTime: 11, playing: true }));
+  expect(engine.listeningPlaceRevision()).toBe(playing);
+  update(status({ currentTime: 26, playing: true }));
+  const skipped = engine.listeningPlaceRevision();
+  expect(skipped).toBeGreaterThan(playing);
+  engine.handle(JSON.stringify({ type: 'seek', time: 26.1 }));
+  expect(engine.listeningPlaceRevision()).toBeGreaterThan(skipped);
+});
+
 describe('native audio diagnostics (mocked Expo modules)', () => {
   it('reports local file playback, without transmitting the URL/path/credentials', async () => {
     load(); await tick();
@@ -926,6 +944,7 @@ describe('CarPlay drives the player (D221)', () => {
       engine.playFromCar(carQueue, meta, 0, 0); await tick();
       engine.setSleepTimer(5_000);
       engine.playFromCar(carQueue, meta, 1, 0); await tick();
+      mocks.player.pause.mockClear(); // The outgoing chapter's player is paused as it is let go (D350); this fake is both players.
       listener()(status({ playing: true }));
       expect(mocks.player.pause).not.toHaveBeenCalled();
       vi.setSystemTime(5_001);
@@ -1004,12 +1023,13 @@ describe('CarPlay drives the player (D221)', () => {
       vi.setSystemTime(5_001);
       const chapter = engine.playFromCar(carQueue, meta, 1, 0);
       await tick();
+      mocks.player.pause.mockClear(); // The outgoing chapter's player is paused as it is let go (D350); this fake is both players.
       listener()(status({ playing: true }));
       await expect(chapter).resolves.toBe(true);
 
       expect(mocks.create).toHaveBeenLastCalledWith({ uri: T1 });
       expect(mocks.player.play).toHaveBeenCalledTimes(2);
-      expect(mocks.player.pause).toHaveBeenCalledOnce();
+      expect(mocks.player.pause).not.toHaveBeenCalled(); // the elapsed timer does not stop the chapter chosen after it
       expect(engine.sleepTimer().at).toBeNull();
     } finally {
       vi.useRealTimers();
@@ -1030,6 +1050,7 @@ describe('CarPlay drives the player (D221)', () => {
       await tick(); await tick();
       expect(mocks.create).toHaveBeenLastCalledWith({ uri: T1 });
       expect(mocks.player.play).toHaveBeenCalledTimes(2);
+      mocks.player.pause.mockClear(); // The finished chapter's player is paused as it is let go (D350); this fake is both players.
 
       vi.setSystemTime(5_000);
       listener()(status({ isLoaded: false, isBuffering: true, currentTime: 0 }));
@@ -2538,5 +2559,115 @@ describe('a skip from the watch (D222)', () => {
     onStatus(status({ currentTime: 95, duration: 100 }));
     engine.skip(30);
     expect(mocks.player.seekTo.mock.calls.map((c) => c[0])).toEqual([0, 40, 100]);
+  });
+});
+
+describe('one audible stream (D350)', () => {
+  const A = 'https://private.test/media/ed_00001/01.mp3';
+  const B = 'https://private.test/media/ed_00002/01.mp3';
+  const meta = { title: 'Chapter', artist: 'Ursula', albumTitle: 'Earthsea' };
+  const book = (n: 1 | 2) => ({ bookId: `book0${n}`, editionId: `ed_0000${n}`, userId: 'user-a', advance: true,
+    tracks: [{ url: n === 1 ? A : B, title: 'One' }, { url: `${n === 1 ? A : B}?2`, title: 'Two' }] });
+  type Fake = typeof mocks.player & { tell(partial?: Partial<AudioStatus>): void };
+
+  /**
+   * Players as expo-audio 58 has them on iOS: each its own AVPlayer, and `remove()` takes one off
+   * the module's registry without stopping it (AudioModule.swift, `Function("remove")`).
+   */
+  function realPlayers(): Fake[] {
+    const made: Fake[] = [];
+    mocks.create.mockImplementation(() => {
+      const listeners: ((state: AudioStatus) => void)[] = [];
+      const player = {
+        ...mocks.player, playing: false, currentTime: 0,
+        addListener: vi.fn((_event: string, listener: (state: AudioStatus) => void) => { listeners.push(listener); return { remove: vi.fn() }; }),
+        play: vi.fn(() => { player.playing = true; }),
+        pause: vi.fn(() => { player.playing = false; }),
+        remove: vi.fn(),
+        seekTo: vi.fn(async (seconds: number) => { player.currentTime = seconds; }),
+        tell: (partial: Partial<AudioStatus> = {}) => listeners.forEach((listener) => listener(status({ playing: player.playing, currentTime: player.currentTime, ...partial }))),
+      } as Fake;
+      made.push(player);
+      return player;
+    });
+    return made;
+  }
+  const audible = (players: Fake[]) => players.filter((player) => player.playing).length;
+  const opened = async (players: Fake[], count: number) => { await vi.waitFor(() => expect(players).toHaveLength(count)); await tick(); };
+
+  it('stops the track that was playing when the page loads another', async () => {
+    mocks.list.mockResolvedValue([]);
+    const players = realPlayers();
+    engine.handle(JSON.stringify({ type: 'load', url: A })); await opened(players, 1);
+    engine.handle(JSON.stringify({ type: 'play' }));
+    players[0]!.tell();
+    expect(audible(players)).toBe(1);
+
+    engine.handle(JSON.stringify({ type: 'load', url: B, willPlay: true }));
+    expect(players[0]!.playing).toBe(false); // before the next source is even looked up
+    await opened(players, 2);
+    engine.handle(JSON.stringify({ type: 'play' }));
+    players[1]!.tell();
+    expect(players.map((player) => player.playing)).toEqual([false, true]);
+    expect(players[0]!.remove).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { pick: 'another chapter of the car\'s book', next: () => [book(1), 1] as const },
+    { pick: 'another book', next: () => [book(2), 0] as const },
+  ])('plays only the new selection when CarPlay starts $pick over one that plays', async ({ next }) => {
+    mocks.list.mockResolvedValue([]);
+    const players = realPlayers();
+    const first = engine.playFromCar(book(1), meta, 0, 0); await opened(players, 1);
+    players[0]!.tell();
+    await expect(first).resolves.toBe(true);
+    expect(audible(players)).toBe(1);
+
+    const [queue, track] = next();
+    const second = engine.playFromCar(queue, meta, track, 0);
+    expect(audible(players)).toBe(0);
+    await opened(players, 2);
+    players[1]!.tell();
+    await expect(second).resolves.toBe(true);
+    expect(players.map((player) => player.playing)).toEqual([false, true]);
+  });
+
+  it('stops the phone\'s track when CarPlay starts a book over it', async () => {
+    mocks.list.mockResolvedValue([]);
+    const players = realPlayers();
+    engine.handle(JSON.stringify({ type: 'load', url: B })); await opened(players, 1);
+    engine.handle(JSON.stringify({ type: 'play' }));
+    players[0]!.tell();
+
+    const started = engine.playFromCar(book(1), meta, 0, 0); await opened(players, 2);
+    players[1]!.tell();
+    await expect(started).resolves.toBe(true);
+    expect(players.map((player) => player.playing)).toEqual([false, true]);
+  });
+
+  it('pauses a player it let go when a lock-screen or car Play still reaches it', async () => {
+    mocks.list.mockResolvedValue([]);
+    const players = realPlayers();
+    engine.handle(JSON.stringify({ type: 'load', url: A })); await opened(players, 1);
+    engine.handle(JSON.stringify({ type: 'load', url: B })); await opened(players, 2);
+    engine.handle(JSON.stringify({ type: 'play' }));
+    players[1]!.tell();
+
+    // expo-audio's remote Play goes to the last lock-screen player, on the native side.
+    players[0]!.playing = true;
+    players[0]!.tell();
+    expect(players.map((player) => player.playing)).toEqual([false, true]);
+    expect(messages.filter((m) => m.type === 'status' && m.event === 'pause')).toEqual([]);
+  });
+
+  it('leaves nothing playing after an unload', async () => {
+    mocks.list.mockResolvedValue([]);
+    const players = realPlayers();
+    engine.handle(JSON.stringify({ type: 'load', url: A })); await opened(players, 1);
+    engine.handle(JSON.stringify({ type: 'play' }));
+    engine.handle(JSON.stringify({ type: 'unload' }));
+    expect(audible(players)).toBe(0);
+    expect(players[0]!.clearLockScreenControls).toHaveBeenCalledOnce();
+    expect(players[0]!.remove).toHaveBeenCalledOnce();
   });
 });

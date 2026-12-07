@@ -212,6 +212,7 @@ export interface NativeAudioEngineOptions {
   readonly now?: () => number;
   /** Told of every change of what is playing (null: nothing loaded), for the Live Activity (D189). */
   readonly onNowPlaying?: (np: EngineNowPlaying | null) => void;
+  readonly onPlaybackRate?: (rate: number) => void;
   readonly onPagePlayback?: () => void;
   /** Tickets for streaming a track (D219): AVPlayer sends no session cookie; none, it streams with none. */
   readonly tickets?: MediaTickets;
@@ -261,8 +262,11 @@ export class NativeAudioEngine {
   private readonly progress: BackgroundProgress | null;
   private readonly now: () => number;
   private readonly onNowPlaying: ((np: EngineNowPlaying | null) => void) | null;
+  private readonly onPlaybackRate: ((rate: number) => void) | null;
   private readonly onPagePlayback: (() => void) | null;
   private lastStatus: AudioStatus | null = null;
+  private lastPositionSampleAt = 0;
+  private placeRevision = 0;
   /** The kept place read from the device at start; `tellKept` waits for it (D196). */
   private readonly restoring: Promise<void>;
   private readonly onQueue: ((queue: Queue, metadata: AudioMetadata | null) => void) | null;
@@ -289,6 +293,7 @@ export class NativeAudioEngine {
     this.progress = options.progress ? new BackgroundProgress(options.progress) : null;
     this.now = options.now ?? (() => Date.now());
     this.onNowPlaying = options.onNowPlaying ?? null;
+    this.onPlaybackRate = options.onPlaybackRate ?? null;
     this.onPagePlayback = options.onPagePlayback ?? null;
     this.tickets = options.tickets ?? null;
     this.onQueue = options.onQueue ?? null;
@@ -451,6 +456,7 @@ export class NativeAudioEngine {
     const player = this.player;
     const status = this.lastStatus;
     if (!player || !status?.isLoaded || !Number.isFinite(seconds)) return;
+    this.placeRevision++;
     const duration = Number.isFinite(status.duration) && status.duration > 0 ? status.duration : Infinity;
     void player.seekTo(Math.min(Math.max(0, status.currentTime + seconds), duration)).catch(() => undefined);
   }
@@ -474,7 +480,7 @@ export class NativeAudioEngine {
     this.setSleepTimer(null);
     this.sleepCommandId = undefined;
     this.metadata = null;
-    this.rate = 1;
+    this.selectPlaybackRate(1);
     this.progress?.discard();
     this.unload();
   }
@@ -503,7 +509,7 @@ export class NativeAudioEngine {
       this.sleepCommandId = this.pageSleep.commandId;
     }
     if (this.pageRate !== undefined) {
-      this.rate = this.pageRate;
+      this.selectPlaybackRate(this.pageRate);
       this.player?.setPlaybackRate(this.pageRate, PITCH_QUALITY);
     }
     this.car = false;
@@ -561,7 +567,7 @@ export class NativeAudioEngine {
   setRate(value: number, choice?: number | 'car'): void {
     const rate = nativeRate(value);
     if (rate === null) return;
-    this.rate = rate;
+    this.selectPlaybackRate(rate);
     if (!this.carSpeech || this.carSpeech.restoring) this.player?.setPlaybackRate(rate, PITCH_QUALITY);
     const speed = choice === 'car' ? rate : nativeRate(choice);
     const queue = this.queue;
@@ -572,6 +578,12 @@ export class NativeAudioEngine {
         type: 'selected-rate', bookId: queue.bookId, editionId: queue.editionId, userId: queue.userId, rate, speed,
       }));
     }
+  }
+
+  private selectPlaybackRate(rate: number): void {
+    if (this.rate === rate) return;
+    this.rate = rate;
+    this.onPlaybackRate?.(rate);
   }
 
   playbackRate(): number {
@@ -617,8 +629,13 @@ export class NativeAudioEngine {
     return { bookId: queue.bookId, editionId: queue.editionId, userId: queue.userId ?? null, locator: { kind: 'audio', track, ms: Math.round(seconds * 1000) }, trackUrl: queue.tracks[track]!.url, playing: player.playing };
   }
 
-  flushPlace(here: LiveAudioPlace, signal: AbortSignal): Promise<boolean> {
-    return this.progress?.flush(here, here.locator, this.rate, signal) ?? Promise.resolve(false);
+  /** Advances on a seek or source change, but not during ordinary narration (D348). */
+  listeningPlaceRevision(): number {
+    return this.placeRevision;
+  }
+
+  flushPlace(here: LiveAudioPlace, signal: AbortSignal, ifPlaceAt?: number | null): Promise<boolean> {
+    return this.progress?.flush(here, here.locator, this.rate, signal, ifPlaceAt) ?? Promise.resolve(false);
   }
 
   private stopCarSpeech(): void {
@@ -813,6 +830,7 @@ export class NativeAudioEngine {
           return;
         }
         if (typeof cmd.time === 'number' && this.player) {
+          this.placeRevision++;
           const started = Date.now();
           const player = this.player;
           const time = cmd.time;
@@ -893,6 +911,7 @@ export class NativeAudioEngine {
   }
 
   private async load(url: string, autoplay: boolean | 'automatic' = false, resumeAt = 0, owedSeek = false, restoreMode: PositionRestore = false, token = this.loadSequencer.begin()): Promise<void> {
+    this.placeRevision++;
     this.failedPageRestore = null;
     // Keep tracking this chapter through source retries until it plays (D241).
     this.chapterAdvance = this.chapterAdvance?.url === url ? { url, failed: false } : null;
@@ -908,8 +927,7 @@ export class NativeAudioEngine {
     this.statusPausedAt = null;
     this.currentUrl = url;
     this.playingLocal = false;
-    this.player?.remove();
-    this.player = null;
+    this.retirePlayer();
     this.prev = INITIAL_PREV;
     this.lastStatus = null;
     if (autoplay === true) this.wantPlaying = true;
@@ -935,6 +953,12 @@ export class NativeAudioEngine {
     // page hears its metadata and sends them again: native plays from the first sample at them.
     player.setPlaybackRate(this.rate, PITCH_QUALITY);
     player.addListener('playbackStatusUpdate', (status) => {
+      // A player the engine let go stays silent (D350): the lock screen or the car can still send
+      // it a Play while the next one opens, and nothing else would stop it.
+      if (this.player !== player) {
+        if (status.playing) silence(player);
+        return;
+      }
       // A failure can arrive while the initial seek is pending, and Expo reports it only once.
       if (!this.loadSequencer.isCurrent(token) || (this.holdingFor === token && !status.error)) return;
       if (checkingPageStart && status.error && restoreMode === 'page') {
@@ -1121,6 +1145,7 @@ export class NativeAudioEngine {
   }
 
   private unload(): void {
+    this.placeRevision++;
     this.stopCarSpeech();
     this.carSpeech = null;
     this.finishCarStart(false);
@@ -1135,11 +1160,23 @@ export class NativeAudioEngine {
     this.clearHeldSeek();
     this.lastStatus = null;
     this.onNowPlaying?.(null);
-    this.player?.pause(); // Release of the native shared object may happen later.
-    this.player?.clearLockScreenControls();
-    this.player?.remove();
-    this.player = null;
+    this.retirePlayer(true);
     this.prev = INITIAL_PREV;
+  }
+
+  /**
+   * Stops the player, then lets it go (D350). expo-audio's `remove()` only takes the player off its
+   * registry: the AVPlayer behind it plays on until JavaScript collects the object, which can be
+   * minutes with the page asleep. A source changed during playback (a CarPlay row, a tap on the
+   * phone, a restore) would otherwise sound over the next one, out of reach of pause and interruptions.
+   */
+  private retirePlayer(clearLockScreen = false): void {
+    const player = this.player;
+    this.player = null;
+    if (!player) return;
+    silence(player);
+    if (clearLockScreen) player.clearLockScreenControls();
+    player.remove();
   }
 
   private emit(event: string, status: Pick<AudioStatus, 'currentTime' | 'duration' | 'playing' | 'didJustFinish' | 'playbackRate' | 'isLoaded' | 'error'>, trackEnd = this.sleepTrackEnd): void {
@@ -1221,6 +1258,15 @@ export class NativeAudioEngine {
   private onStatus(status: AudioStatus, restoreMode: PositionRestore): Promise<void> | undefined {
     const previousStatus = this.lastStatus;
     if (!restoreMode) {
+      // Car and lock-screen skips can seek AVPlayer without a JavaScript command.
+      const now = this.now();
+      if (previousStatus?.isLoaded && status.isLoaded) {
+        const distance = status.currentTime - previousStatus.currentTime;
+        const elapsed = Math.max(0, now - this.lastPositionSampleAt) / 1000;
+        const expected = elapsed * Math.max(this.rate, previousStatus.playbackRate, status.playbackRate);
+        if (distance < -1 || distance > expected + 1) this.placeRevision++;
+      }
+      this.lastPositionSampleAt = now;
       this.lastStatus = status;
       this.tellNowPlaying();
     }
@@ -1321,6 +1367,12 @@ function waitForSourceError(signal: AbortSignal): Promise<void> {
     const timer = setTimeout(finish, CAR_SOURCE_ERROR_GRACE_MS);
     signal.addEventListener('abort', finish, { once: true });
   });
+}
+
+/** Pauses a player the engine is letting go or no longer owns (D350); one already released has nothing to stop. */
+function silence(player: AudioPlayer): void {
+  try { player.pause(); }
+  catch { /* released */ }
 }
 
 function seekForRestore(player: AudioPlayer, seconds: number, toleranceMs: number | undefined, signal: AbortSignal): Promise<boolean> {

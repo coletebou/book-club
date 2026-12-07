@@ -111,6 +111,10 @@ export function loadMigrations(dir = MIGRATIONS_DIR): Migration[] {
 /** Apply migrations newer than `PRAGMA user_version`, each in its own transaction. */
 export function migrate(db: Db, migrations: readonly Migration[] = loadMigrations()): number[] {
   const current = Number((db.get<{ user_version: number }>('PRAGMA user_version')?.user_version ?? 0));
+  const newest = migrations.reduce((version, migration) => Math.max(version, migration.version), 0);
+  if (current > newest) {
+    throw new Error(`Database schema version ${current} is newer than this server supports (maximum ${newest}). Start a server that supports this schema.`);
+  }
   const applied: number[] = [];
   for (const m of migrations) {
     if (m.version <= current) continue;
@@ -125,6 +129,11 @@ export function migrate(db: Db, migrations: readonly Migration[] = loadMigration
 
 export function openDb(file: string): Db {
   const db = new Db(file);
-  migrate(db);
-  return db;
+  try {
+    migrate(db);
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 }

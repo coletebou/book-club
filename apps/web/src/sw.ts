@@ -253,6 +253,8 @@ self.addEventListener('fetch', (event) => {
     }
     // Saved Cal replies need the live membership check for every spelling of the URL (D166).
     if (/^\/api\/cal\/conversations\/[^/]+\/?$/.test(apiPath)) return;
+    // D347: Check the write capability live. Private notes themselves use a POST read.
+    if (apiPath.replace(/\/$/, '') === '/api/session' && url.searchParams.has('privateNotes')) return;
     event.respondWith(apiRead(request));
     return;
   }

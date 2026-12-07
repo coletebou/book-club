@@ -34,16 +34,27 @@ export interface BookClubNativeApi {
   addListener(event: 'onTogglePlayback', listener: () => void): EventSubscription;
   /** CarPlay (D221): what the car shows (`src/carplay/model.ts`'s CarPlayModel, as JSON), drawn as is. */
   setCarPlayModel(json: string): void;
+  /** Build 12 can push action menus onto the list stack (D352). */
+  supportsCarPlayMenus?(): boolean;
   /** Build 8 can read the connection before any listener or WebView is attached (D266). */
   isCarPlayConnected?(): boolean;
   /** The widgets' snapshot as the App Group keeps it (D188), or null: the books the car lists. */
   widgetSnapshot(): string | null;
   /** The watch app (D222): what plays now (a NowPlayingRecord, as JSON), or null for nothing. */
   setWatchNowPlaying(json: string | null): void;
-  /** A button pressed on the watch: play/pause, or a skip back or forward. */
+  /** A transport or speed button pressed on the watch. */
   addListener(event: 'onWatchCommand', listener: (event: { command: string }) => void): EventSubscription;
   /** A row tapped in the car: its id (`parseCarCommand`). */
   addListener(event: 'onCarPlayCommand', listener: (event: { id: string }) => void): EventSubscription;
+  /** Build 11 Siri broker. The request id is matched in native and a late reply is ignored. */
+  finishSiriIntent?(id: string, dialog: string): Promise<void>;
+  addListener(event: 'onSiriAction', listener: (event: SiriAction) => void): EventSubscription;
+}
+
+export interface SiriAction {
+  readonly id: string;
+  readonly action: 'cal' | 'note' | 'cancel';
+  readonly text?: string;
 }
 
 export const BookClubNative: BookClubNativeApi | null = requireOptionalNativeModule<BookClubNativeApi>('BookClubNative');

@@ -24,6 +24,8 @@ import { coverSrc } from '../components/BookCard';
 import { ClubBar, barMembers } from '../components/ClubBar';
 import { Icon } from '../components/Icon';
 import { ChatSheet } from '../live/ChatSheet';
+import { AudioVoiceMemo } from '../components/QuickVoiceMemo';
+import { NoteMedia } from '../components/NoteMediaView';
 import { PartyBar } from '../live/PartyBar';
 import { VoiceBar } from '../live/VoiceBar';
 import { type MeetingReachedInfo, meetingReachedInfo } from '../components/Meeting';
@@ -73,8 +75,8 @@ export default function ListenPage() {
   const listeningRef = useRef({ userId: session.data?.user?.id, settings: listeningSettings.data });
   listeningRef.current = { userId: session.data?.user?.id, settings: listeningSettings.data };
   const presence = useClubPresence(book.data?.clubId);
-  // Ask Cal from the player's own header (D170): no floating button here, where it would sit over
-  // Play or the scrubber.
+  // Ask Cal from the player's own header (D170), or among its tools on a portrait phone (D365): no
+  // floating button here, where it would sit over Play, the scrubber or the Sleep selector.
   const cal = useClubCalContext();
   const askByVoice = useCanAskCalByVoice();
   // A portrait phone's header has no room left for Chat beside Track list (app.css, D170, D173):
@@ -402,6 +404,7 @@ export default function ListenPage() {
           <span className="reader-book">{b.title}</span>
           <span className="reader-chapter">{heardLabel}</span>
         </div>
+        {loaded ? <AudioVoiceMemo bookId={b.id} testId="quick-voice-memo-player" onSaved={(id) => setSheet([id])} /> : null}
         <button type="button" className="icon-btn" aria-label="Track list" aria-expanded={showTracks && loaded} disabled={!loaded} onClick={() => setShowTracks((v) => !v)} data-testid="toggle-tracks">
           <Icon name="toc" />
         </button>
@@ -415,9 +418,9 @@ export default function ListenPage() {
             ) : null}
           </button>
         ) : null}
-        {cal.enabled && cal.clubId ? (
+        {cal.enabled && cal.clubId && !narrowPlayer ? (
           <button type="button" className="icon-btn" aria-label={askByVoice ? 'Ask Cal by voice' : 'Ask Cal'} title={askByVoice ? 'Ask Cal by voice' : 'Ask Cal'} data-testid="cal-launcher" onClick={() => openCal(cal.clubId!, b.id, { voice: askByVoice })}>
-            <Icon name={askByVoice ? 'mic' : 'sparkle'} />
+            <Icon name={askByVoice ? 'talk' : 'sparkle'} />
           </button>
         ) : null}
       </header>
@@ -535,6 +538,13 @@ export default function ListenPage() {
               ) : null}
             </button>
           ) : null}
+          {/* A portrait phone's header has no room for Cal (D170), and a floating button sat over the Sleep selector
+              (D365): his button is one of the tools here, the way Chat's is. */}
+          {narrowPlayer && cal.enabled && cal.clubId ? (
+            <button type="button" className="btn btn-small" aria-label={askByVoice ? 'Ask Cal by voice' : 'Ask Cal'} data-testid="cal-launcher" onClick={() => openCal(cal.clubId!, b.id, { voice: askByVoice })}>
+              <Icon name={askByVoice ? 'talk' : 'sparkle'} size={16} /> Ask Cal
+            </button>
+          ) : null}
           {/* Only once this book is in the player (D195): a speed chosen sooner would be the book
               playing before, and this one would open at its own speed over it. */}
           <SpeedButton bookId={b.id} disabled={!loaded} />
@@ -589,6 +599,7 @@ export default function ListenPage() {
               {nearby.map((c) => (
                 <li key={c.id} className="note" data-testid="nearby-note">
                   <strong>{c.userId === selfId ? 'You' : c.authorName}</strong> {c.reaction ?? ''} {c.hidden ? null : c.text}
+                  {c.media?.some((media) => media.kind === 'voice') ? <NoteMedia comment={c} /> : null}
                 </li>
               ))}
             </ul>
