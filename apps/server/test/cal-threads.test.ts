@@ -192,7 +192,7 @@ describe('threads with Cal (D183)', () => {
     );
     const costsBefore = chatCosts().length;
     const deadline = new AbortController();
-    const timeout = AbortSignal.timeout;
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
     const timer = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => ms === 180_000 ? deadline.signal : timeout(ms));
     const { started, finished, release } = pauseFakeCalReply({ afterFirstCall: true, reportedUsage: { input_tokens: 3, output_tokens: 4 } });
     const first = ask(owner, thread.id, 'A question whose provider stalls');
@@ -267,7 +267,7 @@ it.each([
 
     const rejected = await owner.post(`${history}/messages`, { text: 'When should we meet?' });
     expect(rejected.statusCode).toBe(402);
-    expect(rejected.json()).toMatchObject({ error: { code: 'spend_cap', message: expect.stringContaining(notice) } });
+    expect(rejected.json()).toMatchObject({ error: { code: 'spend_cap', message: (expect.stringContaining(notice) as unknown) } });
     expect(await owner.json<ThreadDetail>(owner.get(history), 200)).toEqual(before);
   } finally {
     await closeApp(app);

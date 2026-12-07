@@ -21,7 +21,7 @@ try {
   const book = await uploadBook(owner, club.id, 'audio', audioFolder(SYNTHETIC_DIR), {
     title: 'Audiobook under a chat voice clip', author: 'Fixture',
   });
-  const other = club.members.Ben!;
+  const other = club.members.Ben;
   const earlier = Date.now() - 10_000;
   app.ctx.db.tx(() => {
     for (let i = 0; i < 500; i++) app.ctx.db.exec(

@@ -63,7 +63,7 @@ describe('club search (D251)', () => {
     await readEpubTo(reader, book, 1);
     const result = await search(reader, 'croquet');
     expect(result.results).toHaveLength(1);
-    expect(result.results[0]).toMatchObject({ kind: 'chapter', detail: 'Alice', title: expect.stringMatching(/croquet/i), href: expect.stringContaining(`/books/${book.id}/read?edition=${editionId}&at=`) });
+    expect(result.results[0]).toMatchObject({ kind: 'chapter', detail: 'Alice', title: (expect.stringMatching(/croquet/i) as unknown), href: (expect.stringContaining(`/books/${book.id}/read?edition=${editionId}&at=`) as unknown) });
   });
 
   it('keeps matching note text and its quoted words behind the writer horizon', async () => {
@@ -82,7 +82,7 @@ describe('club search (D251)', () => {
     expect(await search(reader, 'clockwork')).toEqual({ results: [] });
 
     await readEpubTo(reader, book, 1);
-    expect((await search(reader, 'viridian')).results).toEqual([expect.objectContaining({ kind: 'note', id, title: 'The viridian phantom survives.', href: expect.stringContaining(`&comment=${id}`) })]);
+    expect((await search(reader, 'viridian')).results).toEqual([expect.objectContaining({ kind: 'note', id, title: 'The viridian phantom survives.', href: (expect.stringContaining(`&comment=${id}`) as unknown) })]);
     expect((await search(reader, 'clockwork')).results).toEqual([expect.objectContaining({ kind: 'note', id, title: 'A clockwork revelation' })]);
   });
 
@@ -112,7 +112,7 @@ describe('club search (D251)', () => {
         insertChatMessage(app.ctx.db, { clubId: club.id, bookId: null, userId: root.author.userId, text: `Later reply ${i}`, parentId: root.id, threadId: root.id, clientId: null, spoilerT: null, spoilerEditionId: null });
       }
     });
-    expect((await search(reader, 'snowy plan')).results).toEqual([expect.objectContaining({ kind: 'chat', id: hit.id, title: expect.stringContaining('a snowy plan') })]);
+    expect((await search(reader, 'snowy plan')).results).toEqual([expect.objectContaining({ kind: 'chat', id: hit.id, title: (expect.stringContaining('a snowy plan') as unknown) })]);
     const recent = await reader.json<ChatThread>(reader.get(`/api/chat/${root.id}/thread`), 200);
     expect(recent.replies.some((reply) => reply.id === hit.id)).toBe(false);
     const focused = await reader.json<ChatThread>(reader.get(`/api/chat/${hit.id}/thread`), 200);

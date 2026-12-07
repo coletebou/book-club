@@ -1,3 +1,4 @@
+import type * as CalDialogsModule from './CalDialogs';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useLocation, useParams } from 'react-router';
@@ -13,7 +14,7 @@ import { cancelCalVoiceLaunch, closeCal, openCal, useCalOpen } from './calStore'
 import './cal-launcher.css';
 import './cal.css';
 
-type CalDialogs = typeof import('./CalDialogs');
+type CalDialogs = typeof CalDialogsModule;
 
 /** A portrait phone's player header has no room left for a third button (app.css, D170) — nor,
  * since D173, for the fourth Chat would make it. ListenPage moves both into the player's own

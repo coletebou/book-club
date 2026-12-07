@@ -50,7 +50,7 @@ function locationHrefs(ctx: AppContext, book: BookRow) {
     if (!edition) return bookHref(book.id);
     const params = new URLSearchParams({ edition: edition.id, at: t.toFixed(6) });
     if (comment) params.set('comment', comment.id);
-    return `${bookHref(book.id)}/${edition.kind === 'audio' ? 'listen' : 'read'}?${params}`;
+    return `${bookHref(book.id)}/${edition.kind === 'audio' ? 'listen' : 'read'}?${params.toString()}`;
   };
 }
 

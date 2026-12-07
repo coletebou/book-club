@@ -1,3 +1,4 @@
+import type { CalSettingsModal } from './CalSettings';
 import { formatWhen } from '@bookclub/shared';
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
@@ -233,7 +234,7 @@ export function CalPanel({ clubId, userId, bookId, startInVoice = false, beforeV
   const voiceStart = useRef<symbol | null>(null);
   const [sending, setSending] = useState(false);
   const [wholeSeries, setWholeSeries] = useState(false);
-  const [SettingsModal, setSettingsModal] = useState<typeof import('./CalSettings').CalSettingsModal>();
+  const [SettingsModal, setSettingsModal] = useState<typeof CalSettingsModal>();
   const [loadingSettings, setLoadingSettings] = useState(false);
   const [deleting, setDeleting] = useState<CalConversationSummary | null>(null);
   const streamingText = useRef('');
