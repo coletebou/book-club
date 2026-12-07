@@ -3,9 +3,12 @@ import type { AudioLocator, CommentView, CreateCommentBody } from '@bookclub/sha
 import { browserAs, clubWithAlice } from '../helpers/api';
 import { stubRecorderScript } from '../helpers/voice';
 
-for (const surface of ['reader', 'dock'] as const) {
+// One microphone in the reader, in its header (D369). Reading, a memo is pinned to the page; while
+// the audiobook plays over the page it is pinned to the narrator's moment, as the button the dock
+// had before D369 pinned it.
+for (const surface of ['reader', 'reader while the audiobook plays'] as const) {
   test(`one tap starts a private voice memo from the ${surface}`, async ({ browser, browserName }) => {
-    const listening = surface === 'dock';
+    const listening = surface !== 'reader';
     const { club, book } = await clubWithAlice([], { audio: listening ? 'librivox' : undefined });
     const ctx = await browserAs(browser, club.owner, browserName === 'chromium'
       ? { permissions: ['microphone'], viewport: { width: 390, height: 720 } } : {});
@@ -19,7 +22,9 @@ for (const surface of ['reader', 'dock'] as const) {
         await page.getByTestId('listen-here').click();
         await expect.poll(audioMs).toBeGreaterThan(100);
       }
-      const mic = page.getByTestId(`quick-voice-memo-${surface}`);
+      const mic = page.getByTestId('quick-voice-memo-reader');
+      // The one in the header is the only one (the dock had a second).
+      await expect(page.locator('.reader .quick-voice-memo')).toHaveCount(1);
       const composer = page.getByRole('dialog', { name: 'Leave a note' });
       await mic.click();
       await expect(mic).toHaveAttribute('data-state', 'recording');

@@ -9533,6 +9533,182 @@ no longer asserts that the chapter list ends above the floating button (there is
 one; `cal-consent.spec.ts` expects the new failure sentence and the button. Not yet seen on WebKit or in the iOS shell: that the
 browser asks again after a failed `import()`. Chromium does (one request per ask against a server that fails the first).
 
+## D366. A tap turns the page only in the outer fifth of the screen, each side
+
+**Decision.** `reader/tap-zones.ts` (`tapZone`, `TURN_ZONE = 0.2`) decides what a tap on a page
+means, for the EPUB (the text's frame and the margins beside it) and the PDF alike: within a fifth
+of the reading area's width from either edge it turns the page, and anywhere between it shows or
+hides the reader's bars (D367; the PDF has none to hide, so its middle does nothing). The share is
+of the reading area, margins and all, which on a phone is the screen. A tap made while a passage
+is selected only puts the selection away, wherever it lands: no page turns and no bar moves.
+
+**Context.** The strips were the outer 30% of the text's column in the EPUB (120 px in from the
+left of a 390 px phone and 141 px in from the right, since the note markers' margin is on that
+side) and 30% of the page in the PDF, with the EPUB's margins split down the middle. A thumb
+resting a third of the way across turned the page when the reader meant to bring the bars back,
+and only 40% of the width did not turn a page.
+
+**Rejected.** *15%* (58 px on that phone): narrower than the 44 px marker margin plus a
+comfortable target on the right, where most turns are made. *A fixed width in pixels*: too wide a
+share of a small phone, too thin on a tablet. *Measuring on the text's column as before*: the
+strips then sit at different distances from the two edges of the screen. *Different zones in the
+PDF*: one meaning for a tap in both readers.
+
+**Consequences.** `e2e/tests/visits.spec.ts` tapped three quarters of the way across to turn the
+page and taps at 86% now. A swipe turns the page from anywhere, as before.
+
+## D367. A tap on the middle of the page hides every bar, the footer with the header
+
+**Decision.** The centre tap that hid the reader's header and club bar now hides its footer too:
+the page arrows and page numbers, or the docked audiobook (scrubber, Stop, speed, the skips, Play,
+Cal). Another centre tap brings all of it back. The bars fade where they are (the footer slides
+10 px as it goes) and take no taps while hidden; the reading area under them keeps its size. The
+audiobook plays on. The bars come back by themselves for what is shown in them and waits for an
+answer: a look's way back, a chapter's end, the club's next stop, the one Play that starts
+reading along, an audiobook that would not play. Reached by keyboard, a bar shows itself while
+the focus is in it.
+
+**Rejected.** *Giving the freed space to the text* ("full bleed"): the EPUB is paged to the size
+of its area, so every tap would lay the book out again, move every page number and shift the
+line being read (D91 rejected a row of its own for the same reason; INTENT, "page numbers that
+lie"). What is hidden leaves margin, as in other reading apps. *Keeping the audiobook's controls
+when the rest hides* (what there was): the reader asked for the page alone, and the lock screen
+and the next centre tap both reach the controls. *Hiding on a timer*: bars that leave by
+themselves take the page arrows with them mid-reach.
+
+**Consequences.** With the bars away the only controls are the page's own: its edges, a swipe, a
+selection. The PDF reader has no hidden state and is unchanged.
+
+## D368. A look's buttons and the way back to the narrator are laid out in the header's row
+
+**Decision.** D91 put "Read from here" and "Follow the narrator" in the reader's header, where the
+title was. They are now children of the header (`.reader-middle`), laid out by it beside its
+buttons, and shortened with an ellipsis before they would reach one. "Follow the narrator"
+(`FollowChip`, `useBriefly`) is said in words for six seconds each time the pages stop following,
+then becomes a headphones button beside Now in this book in the docked player, and the title
+comes back; it stays there until the pages follow again, since it is all that says they do not.
+On a phone the header's buttons are 40 px wide (44 px tall), and the title is left to a screen
+reader below 350 px.
+
+**Context.** The chips were placed over the header by a rule that left room for three buttons to
+their right. The one-tap voice memo (D347) made it four, and on a phone the chip covered Contents.
+The same rule placed "Read from here".
+
+**Rejected.** *Changing the three to a four*: the next button breaks it again. *A chip over the
+foot of the page*: it covers the last line (D91). *A row of its own*: it changes the page's
+height and the EPUB is paged again (D91). *Removing the chip after a few seconds*: nothing would
+then say why the pages had stopped moving, the fault D184 fixed.
+
+**Consequences.** Ask Cal and Chat still step out of a phone's header while a chip is spelled out
+there (D170), and return with the title.
+
+## D369. A microphone records your own voice note; Cal is never a microphone
+
+**Decision.** On the reader and the player a microphone means one thing: record a voice note of
+your own. Ask Cal is never a microphone: his sparkle where he is typed to, and the talk glyph of
+D364 where he will listen for the question (the dock, Now in this book, the full player's header);
+the button's name still says "by voice". The reader shows one microphone, the header's one-tap memo
+(D347). The docked player has none: its second row is the speed, back 15 s, Play, forward 30 s and
+Cal by name, with Play in the middle whatever is beside it, and its first row is Stop, the page
+numbers and Now in this book. While this book's audiobook is playing, the header's memo is pinned
+to the narrator's moment in the audiobook, as the dock's own button pinned it (`ReaderVoiceMemo`);
+otherwise to the top of the page.
+
+**Context.** The dock showed two microphones side by side: Ask Cal by voice (D236, its icon
+swapped for a microphone when capture was possible) and the audiobook's one-tap memo (D347), with
+a third in the header. Two actions, one glyph, no words.
+
+**Rejected.** *A memo microphone in the dock as well as the header*: the same action twice, and
+two glyphs to tell apart. *The one microphone always pinned to the page*: a listener's memo is of
+what they are hearing, and a page is a coarser place than a moment (and the only place there is in
+a book whose audiobook is not lined up with its text). *Removing the header's Ask Cal while the dock
+has one*: the header's is the typed way in on every reader and what the Cal tests open.
+*Captions under bare icons in the dock*: two rows of text in a bar meant to be small.
+
+**Consequences.** D236's "one action beside Now in this book" is now beside the transport. The
+full player and the mini player keep their own memo button, where there is no second microphone.
+
+## D370. A group of notes stays on the club bar
+
+**Decision.** `keepOnTrack` (`components/ClubBar.tsx`) holds every group of notes on the track
+after they are gathered: a group's centre moves in until its pill reaches no further past the
+track's end than one note alone does there (half a 26 px target), and a neighbour it then covers
+joins it. The notes' lane is 3 px higher, clear of your own marker and its ring.
+
+**Context.** A group is drawn centred on its place and is as wide as what it shows ("😱 3 😂 2
++3" is 96 px). At the book's first lines half of it hung past the track's start, beyond the bar's
+26 px of padding and off a phone's screen.
+
+**Rejected.** *More padding at the bar's ends*: it shortens the line for every book to fit the
+widest pill of one. *Anchoring an end group by its edge in CSS*: the layout that keeps targets
+from overlapping would not know where the pill was drawn.
+
+## D371. Three reading faces, self-hosted, the chosen one kept on first use
+
+**Decision.** The reading settings offer Serif (EB Garamond, the default, D122), Sans (Atkinson
+Hyperlegible Next, where "sans" was the device's own), Dyslexia-friendly (OpenDyslexic) and
+Publisher's (the book's own faces), each shown in itself. Both new faces are SIL OFL 1.1, vendored
+from `@fontsource` like the others and served from this origin (D117); the OFL allows bundling
+with AGPL software, the fonts staying under the OFL (`public/fonts/LICENSE.md`).
+`lib/reading-fonts.ts` is the one list of their files: the reader's stylesheet declares the chosen
+face inside each section's document (and only that one, so the serif's stylesheet and the pages
+counted in it are unchanged), the app's stylesheet declares them for the book's words outside its
+pages, and the service worker keeps them in `reading-fonts` from their first fetch instead of
+installing them. Choosing a face fetches all of its files. OpenDyslexic is set ragged and
+unhyphenated whatever the book's stylesheet asks. The choice is in the reader's settings on the
+device, as size, spacing and theme are, and sets `--font-read`, in which the read-along lines are
+drawn in the player and in Now in this book.
+
+**Context.** Text size (nine steps) and line spacing (three) were already there. The read-along
+lines asked for `--font-read`, which nothing set, and fell back to Georgia.
+
+**Rejected.** *Installing the faces with the app*: 575 KB against an install budget of about one
+megabyte (D247), for faces most readers never choose. *Only Atkinson, as both the sans and the
+accessible face*: it is drawn for low vision, and readers who ask for a dyslexia face by name
+expect OpenDyslexic. *A third-party font service*: every page of every book would tell it who is
+reading (D117). *Keeping the choice on the server per account*: the other reader settings are per
+device on purpose (they depend on the screen), and signing out clears them with the rest.
+
+**Consequences.** A reader who had chosen Sans gets Atkinson in place of the system face, and their
+page counts are made again once. Offline, a face never used on this device is not there, and the
+page falls back along its stack.
+
+## D372. On a touch screen the selection's menu takes the footer's place
+
+**Decision.** Where the pointer is coarse, the reactions and Note for a selected passage
+(`SelectionMenu`) are drawn in the reader's footer, centred, inside the safe area at any width,
+and the footer's own controls fade and take no taps while it is up. With a mouse it floats by the
+passage as before.
+
+**Context.** iOS and Android draw their own menu (Copy, Look Up, Translate, Speak) against a
+selection, above it or below it as they find room. Ours went below the selection to keep clear,
+and the system's went there too whenever the selection was near the top of the page: two menus on
+each other and on the text.
+
+**Rejected.** *Suppressing the system's menu*: a web page cannot, short of making the text
+unselectable; the iOS shell could replace it only with native code, a store build, and nothing for
+the installed web app. *Folding Copy into ours*: the system's Copy would still be drawn. *Choosing
+the other side of the selection*: where the system puts its menu is not known to the page.
+
+**Consequences.** The menu is the same distance from the thumb wherever the passage is. Page
+arrows and the audiobook's controls are out of reach until the selection is put away, which a
+tap anywhere does (D366).
+
+## D373. One mark on a line of text
+
+**Decision.** In the EPUB reader a line carries one mark at a time: where the narrator's band is,
+or the mark of where you stopped (D186), a friend's note's underline under the same words is left
+out until the band has moved on. The band is softer (72% of the selection colour, a little wider
+than the words and short of the lines above and below) and the underline is a 1.5 px hairline at
+60%.
+
+**Context.** A sentence being read inside a passage a friend had marked was drawn with the band,
+the underline through it, and the next line's underline under that: the sentence the reader was
+following was the hardest one on the page to read.
+
+**Rejected.** *Hiding all notes' underlines while listening*: the rest of the page loses what
+friends marked. *A coloured text instead of a band*: the book's own colours are overridden per
+theme already, and a colour alone fails readers who cannot tell it apart.
 ## D374. A small level meter beside "Listening…" shows that the microphone hears the member
 
 Hands-free listening was a muted line of text, "Listening…", and nothing else moved: a member who spoke into a muted, wrong or

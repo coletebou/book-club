@@ -5,6 +5,7 @@ import { registerServiceWorker } from './lib/sw-register';
 import './styles/fonts.css';
 import { installNativeNavigationBridge } from './player/native-bridge';
 import { installNativeAuthBridge } from './auth/native-auth-bridge';
+import { applyReadingFont, loadSettings } from './reader/settings';
 import './styles/base.css';
 import './styles/components.css';
 import './styles/app.css';
@@ -14,6 +15,8 @@ import './styles/formats.css';
 import './styles/landing.css';
 
 if (window.location.pathname === '/') prefetchHomeSession();
+// The reading face this device's reader chose, for the book's words outside its pages (D371).
+applyReadingFont(loadSettings());
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
