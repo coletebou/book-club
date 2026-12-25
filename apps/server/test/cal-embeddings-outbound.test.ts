@@ -136,8 +136,9 @@ describe.each(providers)('%s embeddings when the provider misbehaves', (name, ma
   it('repeats nothing of a request that could not be sent, which may quote the key', async () => {
     let raw: unknown;
     vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
-      raw = new TypeError(`cannot send ${url} ${JSON.stringify(init.headers)}`, { cause: { code: 'ERR_FAKE' } });
-      return Promise.reject(raw as TypeError);
+      const error = new TypeError(`cannot send ${url} ${JSON.stringify(init.headers)}`, { cause: { code: 'ERR_FAKE' } });
+      raw = error;
+      return Promise.reject(error);
     });
     const failure = await failureOf(make('fake-key').embed(['a']));
     expect(failure.message).toBe(`${name} embeddings failed: the request could not be completed`);
