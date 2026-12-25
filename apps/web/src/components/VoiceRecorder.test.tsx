@@ -111,6 +111,13 @@ describe('a note that stops early (Q4-04)', () => {
     expect((onUse.mock.calls[0]![0] as Blob).size).toBe('first seconds'.length);
   });
 
+  it('names the player of the take you are about to use', async () => {
+    await startRecording();
+    act(() => latest().capture('some audio'));
+    act(() => latest().endByItself());
+    expect(screen.getByLabelText('Play your recording')).toBe(screen.getByTestId('voice-preview-player'));
+  });
+
   it('treats the recorder error event the same: partial take kept, microphone released, a message', async () => {
     const { onUse } = await startRecording();
     act(() => latest().capture('some audio'));

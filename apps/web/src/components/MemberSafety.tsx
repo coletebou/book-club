@@ -126,8 +126,8 @@ function ReportedItemDialog({ clubId, reportId, onClose }: { clubId: string; rep
           {content.hasVoiceMessage ? <p>Voice message</p> : null}
           {content.media.map(({ id, kind, url }) => (
             kind === 'photo' ? <img key={id} src={url} alt="Reported picture" style={{ maxWidth: '100%' }} />
-              : kind === 'voice' ? <audio key={id} src={url} controls preload="none" />
-                : <video key={id} src={url} controls preload="none" style={{ maxWidth: '100%' }} />
+              : kind === 'voice' ? <audio key={id} src={url} aria-label="Reported recording" controls preload="none" />
+                : <video key={id} src={url} aria-label="Reported video" controls preload="none" style={{ maxWidth: '100%' }} />
           ))}
         </div>
       ) : null}

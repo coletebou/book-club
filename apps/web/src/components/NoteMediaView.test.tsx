@@ -4,7 +4,7 @@ import type { CommentView, NoteMediaView as NoteMedia, RevealedComment } from '@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../lib/api';
 import { keys } from '../lib/queries';
-import { NoteMedia as NoteMediaOfComment } from './NoteMediaView';
+import { NoteMedia as NoteMediaOfComment, NoteMediaGallery } from './NoteMediaView';
 
 afterEach(() => {
   cleanup();
@@ -86,5 +86,26 @@ describe('a voice note whose recording could not be prepared (D359)', () => {
       expect(screen.getByTestId('note-voice-player')).toBeTruthy();
       cleanup();
     }
+  });
+});
+
+describe('what a screen reader calls a note’s media', () => {
+  const photo = (id: string, url: string | null = `/media/notes/${id}/file`): NoteMedia => ({ ...playable, id, kind: 'photo', url, durationMs: null });
+
+  it('names each photo’s link by its place among them, counting one that could not be read', () => {
+    render(<NoteMediaGallery media={[photo('one'), photo('two', null), photo('three')]} />);
+    expect(screen.getAllByRole('link')).toHaveLength(2);
+    expect(screen.getByRole('link', { name: 'Photo 1 of 3' }).getAttribute('href')).toBe('/media/notes/one/file');
+    expect(screen.getByRole('link', { name: 'Photo 3 of 3' }).getAttribute('href')).toBe('/media/notes/three/file');
+  });
+
+  it('calls a photo on its own just that', () => {
+    render(<NoteMediaGallery media={[photo('one')]} />);
+    expect(screen.getByRole('link', { name: 'Photo' })).toBeTruthy();
+  });
+
+  it('names the video player, as the voice player is named', () => {
+    render(<NoteMediaGallery media={[{ ...playable, id: 'clip', kind: 'video' }]} />);
+    expect(screen.getByLabelText('Play video')).toBe(screen.getByTestId('note-video-player'));
   });
 });

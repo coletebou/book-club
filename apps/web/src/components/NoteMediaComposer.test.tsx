@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../lib/api';
-import { NoteMediaComposer } from './NoteMediaComposer';
+import { type MediaAttachment, NoteMediaComposer } from './NoteMediaComposer';
 
 function carPlayConnection(connected?: boolean) {
   window.BookClubNative = { postMessage: vi.fn(), carPlayConnected: connected };
@@ -158,5 +158,35 @@ describe('voice capture from the listening sheet', () => {
     expect(resume).not.toHaveBeenCalled();
     await act(async () => { window.dispatchEvent(new Event('bookclub:carplay-connection')); });
     expect(stop).toHaveBeenCalledOnce();
+  });
+});
+
+describe('what a screen reader calls the attachments', () => {
+  const attached = (id: string, kind: MediaAttachment['kind']): MediaAttachment => ({ id, kind, status: 'ready', previewUrl: `blob:${id}`, error: null });
+
+  it('tells several photos, and the buttons that remove them, apart', () => {
+    const discard = vi.spyOn(api, 'discardNoteMedia').mockResolvedValue(undefined);
+    vi.stubGlobal('URL', class extends URL { static override revokeObjectURL = vi.fn(); });
+    render(<NoteMediaComposer bookId="book" attachments={[attached('one', 'photo'), attached('two', 'photo')]} onChange={vi.fn()} />);
+    expect(screen.getByRole('img', { name: 'Photo 1' }).getAttribute('src')).toBe('blob:one');
+    expect(screen.getByRole('img', { name: 'Photo 2' }).getAttribute('src')).toBe('blob:two');
+    expect(screen.getByRole('button', { name: 'Remove photo 1' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove photo 2' }));
+    expect(discard.mock.calls).toEqual([['two']]);
+  });
+
+  it('says what a lone photo or video is, with no number', () => {
+    render(<NoteMediaComposer bookId="book" attachments={[attached('one', 'photo')]} onChange={vi.fn()} />);
+    expect(screen.getByRole('img', { name: 'Photo' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Remove photo' })).toBeTruthy();
+    cleanup();
+    render(<NoteMediaComposer bookId="book" attachments={[attached('clip', 'video')]} onChange={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Remove video' })).toBeTruthy();
+  });
+
+  it('names an attached recording’s player and its remove button', () => {
+    render(<NoteMediaComposer bookId="book" attachments={[attached('memo', 'voice')]} onChange={vi.fn()} />);
+    expect(screen.getByLabelText('Play voice note').getAttribute('src')).toBe('blob:memo');
+    expect(screen.getByRole('button', { name: 'Remove voice note' })).toBeTruthy();
   });
 });

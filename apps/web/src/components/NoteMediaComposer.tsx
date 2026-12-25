@@ -16,6 +16,8 @@ export interface MediaAttachment {
   error: string | null;
 }
 
+const ATTACHMENT_NAME: Record<NoteMediaKind, string> = { voice: 'voice note', photo: 'photo', video: 'video' };
+
 /**
  * Attach a voice recording, 1-4 photos, or a short video to a note or reply (D140): one kind at a
  * time (attaching a photo locks out voice and video, and the other way round, until every
@@ -123,14 +125,14 @@ export function NoteMediaComposer({
       {offline ? <p className="muted small" data-testid="media-offline-notice">No connection: voice, photo and video notes need one. Text still works offline.</p> : null}
       {attachments.length > 0 ? (
         <ul className="media-attachments" aria-label="Attached media">
-          {attachments.map((a) => (
+          {attachments.map((a, i) => (
             <li key={a.id} className={`media-attachment media-attachment-${a.kind}`} data-testid="media-attachment" data-status={a.status}>
-              {a.kind === 'photo' && a.previewUrl ? <img src={a.previewUrl} alt="" /> : null}
+              {a.kind === 'photo' && a.previewUrl ? <img src={a.previewUrl} alt={attachments.length > 1 ? `Photo ${i + 1}` : 'Photo'} /> : null}
               {a.kind === 'video' && a.previewUrl ? <video src={a.previewUrl} muted /> : null}
-              {a.kind === 'voice' && a.previewUrl ? <audio src={a.previewUrl} controls /> : null}
+              {a.kind === 'voice' && a.previewUrl ? <audio src={a.previewUrl} controls aria-label="Play voice note" /> : null}
               {a.status === 'uploading' ? <span className="media-uploading small">Uploading…</span> : null}
               {a.status === 'failed' ? <span className="media-failed small" role="alert">{a.error ?? 'That failed.'}</span> : null}
-              <button type="button" className="icon-btn media-remove" aria-label="Remove" onClick={() => remove(a.id)} data-testid="media-remove">
+              <button type="button" className="icon-btn media-remove" aria-label={`Remove ${ATTACHMENT_NAME[a.kind]}${attachments.length > 1 ? ` ${i + 1}` : ''}`} onClick={() => remove(a.id)} data-testid="media-remove">
                 <Icon name="close" size={14} />
               </button>
             </li>
