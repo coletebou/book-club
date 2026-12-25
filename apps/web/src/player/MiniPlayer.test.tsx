@@ -46,8 +46,9 @@ it.each([
   ['metaKey', false],
   ['ctrlKey', false],
   ['shiftKey', false],
+  ['altKey', false],
   ['ctrlKey', true],
-] as const)('leaves a %s click on the book to the browser, for a new tab or window (in a footer: %s)', async (modifier, footer) => {
+] as const)('leaves a %s click on the book to the browser, as on any link (in a footer: %s)', async (modifier, footer) => {
   render(<MemoryRouter initialEntries={['/']}><MiniPlayer footer={footer} /><Place /></MemoryRouter>);
   const link = screen.getByRole('link');
   expect(link.getAttribute('href')).toBe('/books/book/read?edition=text');
