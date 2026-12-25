@@ -90,6 +90,17 @@ test.describe('the PDF in the reading themes', () => {
     await page.getByTestId('pdf-theme-sepia').click();
     await expect(page.getByTestId('pdf-theme-sepia')).toHaveAttribute('aria-checked', 'true');
     await expect(page.locator('.pdf-page')).toHaveClass(/theme-sepia/);
+    // The arrow keys move between the themes, round the end, and do not turn the page.
+    const at = (await page.getByTestId('reader').getAttribute('data-page-index'))!;
+    await page.getByTestId('pdf-theme-sepia').press('ArrowRight');
+    await expect(page.getByTestId('pdf-theme-vellum')).toBeFocused();
+    await expect(page.getByTestId('pdf-theme-vellum')).toHaveAttribute('aria-checked', 'true');
+    await page.getByTestId('pdf-theme-vellum').press('ArrowRight');
+    await expect(page.getByTestId('pdf-theme-lucerna')).toBeFocused();
+    await expect(page.getByTestId('reader')).toHaveAttribute('data-page-index', at);
+    await page.getByTestId('pdf-theme-lucerna').press('ArrowLeft');
+    await page.getByTestId('pdf-theme-vellum').press('ArrowLeft');
+    await expect(page.getByTestId('pdf-theme-sepia')).toHaveAttribute('aria-checked', 'true');
     await page.reload();
     await expect(page.locator('.pdf-page')).toHaveClass(/theme-sepia/, { timeout: 30_000 });
     await ctx.close();

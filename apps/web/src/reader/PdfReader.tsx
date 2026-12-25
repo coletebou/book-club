@@ -684,15 +684,28 @@ export default function PdfReader({ book, edition, start, startSource, startAt =
               </button>
             </div>
             <div className="pdf-themes" role="radiogroup" aria-label="Theme">
-              {(Object.keys(THEMES) as ThemeName[]).map((name) => (
+              {(Object.keys(THEMES) as ThemeName[]).map((name, i, names) => (
                 <button
                   key={name}
                   type="button"
                   role="radio"
                   aria-checked={theme === name}
+                  tabIndex={theme === name ? 0 : -1}
                   className={`swatch-btn theme-${name}${theme === name ? ' is-on' : ''}`}
                   style={{ background: THEMES[name].bg, color: THEMES[name].text }}
                   onClick={() => chooseTheme(name)}
+                  // Arrows move between the themes, as in the EPUB reader's native radios, and must not
+                  // reach the window's listener, which turns the page.
+                  onKeyDown={(e) => {
+                    if (e.altKey || e.ctrlKey || e.metaKey) return;
+                    const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+                    if (step === 0) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const next = (i + step + names.length) % names.length;
+                    chooseTheme(names[next]!);
+                    (e.currentTarget.parentElement?.children[next] as HTMLElement | undefined)?.focus();
+                  }}
                   data-testid={`pdf-theme-${name}`}
                 >
                   {THEMES[name].label}
