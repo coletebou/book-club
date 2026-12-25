@@ -84,8 +84,8 @@ WebView does badly on iOS (D130-D139, `docs/DECISIONS.md`):
   the page, which redeems them with `POST /api/auth/app-code` *inside the WebView*, so the session
   cookie lands in the shared cookie store (D133) rather than the ephemeral browser session.
   Unit-tested on the web side (`apps/web/src/auth/native-auth-bridge.test.ts`,
-  `apps/web/src/pages/SignInPage.providers.test.tsx`); the native glue has no native build
-  available to unit-test against here either (D139 again), verified in the simulator.
+  `apps/web/src/pages/SignInPage.providers.test.tsx`); the native glue has no unit
+  tests (D139 again) and is verified in the simulator.
 
 ## Building
 
@@ -298,8 +298,8 @@ its own, never an update to this one.
   cap/eviction policy once a club has more than one long audiobook's worth of local files.
 - No Jest/Detox/XCUITest project here (D139): verification is the scripted simulator run plus a
   manual screenshot pass, not an automated UI test suite, which would need its own setup on the
-  build Mac. Both sides of the bridge have Vitest unit tests, the native side's with Expo's modules
-  mocked; no unit test or CI job runs a native build.
+  build Mac. Both sides of the audio bridge have Vitest unit tests, the native side's with Expo's modules
+  mocked; the sign-in bridge has them on the web side only. No unit test or CI job runs a native build.
 
 ## Widgets and the Live Activity (D188, D189)
 
