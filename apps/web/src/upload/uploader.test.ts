@@ -98,6 +98,11 @@ describe('savePending, loadPending and clearPending', () => {
     expect(loadPending('club_123')).toBeNull();
   });
 
+  it.each(['{}', '7', '{"importId":"imp_abc123"}', '{"importId":"imp_abc123","files":{}}'])('treat a record of another shape as no record (the upload window reads its files as it opens): %s', (stored) => {
+    localStorage.setItem('bookclub:pending-import:club_123', stored);
+    expect(loadPending('club_123')).toBeNull();
+  });
+
   it('never fail when storage is full or disabled', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');

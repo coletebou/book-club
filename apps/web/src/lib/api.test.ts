@@ -275,6 +275,20 @@ describe('createComment', () => {
       expect(keptNotes()).toEqual([{ bookId: 'book_123', body }]);
     });
 
+    it('never says a note is kept when the device has no room for it, so the composer keeps the text', async () => {
+      setPageUser('user_ana');
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+      const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+      });
+      try {
+        await expect(api.createComment('book_123', body)).rejects.toMatchObject({ status: 0, code: 'offline', message: expect.stringContaining('could not be kept') as string });
+      } finally {
+        full.mockRestore();
+      }
+      expect(keptNotes()).toEqual([]);
+    });
+
     it('tries a dropped connection once more, soon, then keeps the note to pin later, with the client id it was sent with', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       setPageUser('user_ana');

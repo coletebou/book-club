@@ -321,13 +321,15 @@ function keptOnClosing(): (ProgressEntry & { userId: string })[] {
 
 /** At start: progress kept while a page was closing goes on its usual way (this person's only). */
 export async function adoptUnsavedProgress(): Promise<void> {
-  const raw = localStorage.getItem(UNSAVED_KEY);
-  if (raw === null) return;
   const entries = keptOnClosing();
   const userId = currentUser();
   const others = entries.filter((e) => e.userId !== userId);
-  if (others.length > 0) localStorage.setItem(UNSAVED_KEY, JSON.stringify(others));
-  else localStorage.removeItem(UNSAVED_KEY);
+  try {
+    if (others.length > 0) localStorage.setItem(UNSAVED_KEY, JSON.stringify(others));
+    else localStorage.removeItem(UNSAVED_KEY);
+  } catch {
+    // Storage full or blocked: all of it stays for the next start, and this person's still goes now.
+  }
   for (const e of entries.filter((x) => x.userId === userId)) {
     await saveProgress({ bookId: e.bookId, editionId: e.editionId, locator: e.locator, at: e.at, spans: e.spans });
   }
