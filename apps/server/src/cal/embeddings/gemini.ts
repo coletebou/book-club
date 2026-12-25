@@ -25,6 +25,17 @@ function jsonOrNothing(text: string): unknown {
   }
 }
 
+/**
+ * A request that could not be completed. Its cause is the original error's name and code alone, never
+ * the original itself: fetch quotes the key when no header can carry it, and a logged error's causes
+ * are logged too.
+ */
+function requestFailure(err: unknown): Error {
+  const name = err instanceof Error ? err.name : 'unknown';
+  const code = (err as { cause?: { code?: unknown } }).cause?.code;
+  return new Error('Gemini embeddings failed: the request could not be completed', { cause: new Error(typeof code === 'string' ? `${name} ${code}` : name) });
+}
+
 export class GeminiEmbeddingsProvider implements EmbeddingsProvider {
   readonly name = 'gemini';
   readonly dim = 3072;
@@ -50,10 +61,7 @@ export class GeminiEmbeddingsProvider implements EmbeddingsProvider {
     } catch (err) {
       signal?.throwIfAborted();
       if (deadline.aborted) throw new RetryableEmbedError(`Gemini embeddings: no answer in ${REQUEST_TIMEOUT_MS / 1000} s`);
-      // Only what kind of failure it was, not even as a cause (a logged error's causes are logged too):
-      // fetch's own message for a key that no header can carry quotes the key.
-      const code = (err as { cause?: { code?: unknown } }).cause?.code;
-      throw new Error('Gemini embeddings failed: the request could not be completed', { cause: new Error(typeof code === 'string' ? code : err instanceof Error ? err.name : 'unknown') });
+      throw requestFailure(err);
     }
     if (res.status === 429 || res.status >= 500) throw new RetryableEmbedError(`Gemini embeddings: ${res.status}`);
     if (!res.ok) {

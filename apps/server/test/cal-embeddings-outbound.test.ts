@@ -66,6 +66,20 @@ async function failureOf(run: Promise<unknown>): Promise<Error> {
   return Promise.race([failed, waiting]).finally(() => clearTimeout(timer));
 }
 
+/** Everything an error carries, at every level of its causes: message, stack and any other field. */
+function everythingIn(error: unknown): string {
+  const said: string[] = [];
+  const seen = new Set<unknown>();
+  let level = error;
+  while (level instanceof Error && !seen.has(level)) {
+    seen.add(level);
+    said.push(level.message, level.stack ?? '', inspect({ ...level }, { depth: 6 }));
+    level = level.cause;
+  }
+  if (!(level instanceof Error)) said.push(inspect(level, { depth: 6 }));
+  return said.join('\n');
+}
+
 /** A rejected key, as OpenAI words it: the message quotes part of the key, the codes say what is wrong. */
 const refusal = { error: { message: 'Incorrect API key provided: sk-ab**yz', type: 'invalid_request_error', code: 'invalid_api_key' } };
 
@@ -120,10 +134,17 @@ describe.each(providers)('%s embeddings when the provider misbehaves', (name, ma
   });
 
   it('repeats nothing of a request that could not be sent, which may quote the key', async () => {
-    vi.stubGlobal('fetch', (url: string, init: RequestInit) => Promise.reject(new TypeError(`cannot send ${url} ${JSON.stringify(init.headers)}`)));
+    let raw: unknown;
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+      raw = new TypeError(`cannot send ${url} ${JSON.stringify(init.headers)}`, { cause: { code: 'ERR_FAKE' } });
+      return Promise.reject(raw as TypeError);
+    });
     const failure = await failureOf(make('fake-key').embed(['a']));
     expect(failure.message).toBe(`${name} embeddings failed: the request could not be completed`);
-    expect(inspect(failure)).not.toContain('fake-key');
+    expect((failure.cause as Error).message).toBe('TypeError ERR_FAKE');
+    // The original quotes the key, and would be found however deep it was attached.
+    expect(everythingIn(new Error('outer', { cause: new Error('inner', { cause: raw }) }))).toContain('fake-key');
+    expect(everythingIn(failure)).not.toContain('fake-key');
   });
 
   it.each<[string, (res: ServerResponse) => void]>([
