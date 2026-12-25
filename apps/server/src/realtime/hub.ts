@@ -275,6 +275,7 @@ export class Hub {
     const timeline = editionTimeline(edition);
     if (!timeline || timeline.geometry.kind !== msg.locator.kind) return;
     const t = locatorToT(timeline, msg.locator);
+    const previousClubId = conn.reading?.clubId;
     conn.reading = {
       clubId: book.club_id,
       bookId: book.id,
@@ -284,6 +285,8 @@ export class Hub {
       label: chapterLabel(bookChapters(book), t),
       at: now,
     };
+    // Straight from another club's book, with no 'idle' in between: that club hears they stopped.
+    if (previousClubId && previousClubId !== book.club_id) this.announce(previousClubId, conn.userId);
     this.announce(book.club_id, conn.userId);
   }
 

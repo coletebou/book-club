@@ -202,6 +202,28 @@ describe('realtime', () => {
       await staying.next('club:changed');
       expect(await leaving.quiet('club:changed')).toBe(true);
     });
+
+    it('going straight to another club’s book clears the reading state in the first club', async () => {
+      const other = await owner.json<ClubDetail>(owner.post('/api/clubs', { name: 'Second Readers' }), 201);
+      const { bookId } = await uploadBook(owner, other.id, 'epub', [fileFrom(ALICE_EPUB, 'main', 'application/epub+zip')], { title: 'Alice again', author: 'Lewis Carroll' });
+      await t.settle();
+      const otherBook = await bookDetail(owner, bookId);
+      // Ana is only in the first club; the owner is in both and reads on one socket.
+      const watcher = await subscribed(ana);
+      const reader = await joined(watcher, owner, ids.owner);
+      reader.send({ type: 'subscribe', clubId: other.id });
+      await reader.next('presence', (m) => m.clubId === other.id);
+      reading(reader, epubAt(6, 0));
+      await watcher.next('presence:update', (m) => m.entry.userId === ids.owner && m.entry.reading?.bookId === book.id);
+      await pause(120);
+      reader.send({ type: 'reading', bookId: otherBook.id, editionId: otherBook.editions[0]!.id, locator: epubAt(5, 100), label: '' });
+      const update = await watcher.next('presence:update', (m) => m.entry.userId === ids.owner && m.entry.reading === null);
+      expect(update).toMatchObject({ clubId: club.id, entry: { online: true, reading: null } });
+      const moved = await reader.next('presence:update', (m) => m.clubId === other.id && m.entry.reading !== null);
+      expect(moved.entry).toMatchObject({ userId: ids.owner, online: true, reading: { bookId: otherBook.id } });
+      // The first club learns that they stopped, never what they opened in a club it cannot see.
+      expect(watcher.messages.some((m) => m.type === 'presence:update' && (m.clubId === other.id || m.entry.reading?.bookId === otherBook.id))).toBe(false);
+    });
   });
 
   describe('live updates', () => {
