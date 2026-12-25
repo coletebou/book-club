@@ -136,6 +136,7 @@ function VideoNotePlayer({ media }: { media: NoteMediaViewModel }) {
   return (
     <video
       controls
+      aria-label="Play video note"
       src={media.url}
       poster={media.posterUrl ?? undefined}
       data-testid="note-video-player"
