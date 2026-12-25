@@ -286,6 +286,21 @@ fs.writeFileSync(process.argv[process.argv.indexOf('--out') + 1], JSON.stringify
     expect(old.headers['content-type']).toBe('audio/mpeg');
   });
 
+  it('answers 404, not 500, when the file of a recording stored as audio/* is gone, and only to someone signed in', async () => {
+    // Bytes of its own: recordings with the same content share one stored file.
+    const bytes = unreadableVoice();
+    bytes.set([0, 0, 0, 0], bytes.length - 4);
+    const media = mediaOf(await voiceNote(author, bytes, { locator: at(3, 22) }))!;
+    const blobId = app.ctx.db.get<{ original_blob_id: string }>('SELECT original_blob_id FROM comment_media WHERE id = ?', [media.id])!.original_blob_id;
+    app.ctx.db.exec("UPDATE blobs SET mime = 'audio/*' WHERE id = ?", [blobId]);
+    expect((await author.get(media.url!)).statusCode).toBe(200);
+    rmSync(app.ctx.storage.blobPath(blobId));
+    const gone = await author.get(media.url!);
+    expect(gone.statusCode).toBe(404);
+    expect(errorOf(gone)).toBe('not_found');
+    expect((await app.client().get(media.url!)).statusCode).toBe(401);
+  });
+
   it('a reply is retried the same way as a note', async () => {
     const parent = await post(author, { text: 'a question', locator: at(3, 16) });
     const media = (await uploadNoteMedia(author, book.id, 'voice', unreadableVoice(), 'memo.mp3', 'audio/mpeg')).json<UploadedNoteMedia>();

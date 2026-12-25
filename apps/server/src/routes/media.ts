@@ -73,7 +73,10 @@ async function servedNoteType(media: CommentMediaRow, blobMime: string, file: st
   const declared = media.mime ?? blobMime;
   if (!declared.endsWith('/*')) return declared;
   if (media.kind !== 'voice') return 'application/octet-stream';
-  const handle = await open(file, 'r');
+  // Opened before sendFile looks for the file, so a missing one has to be the same 404 here.
+  const handle = await open(file, 'r').catch((err: NodeJS.ErrnoException) => {
+    throw err.code === 'ENOENT' ? notFound() : err;
+  });
   try {
     const head = Buffer.alloc(16);
     const { bytesRead } = await handle.read(head, 0, head.length, 0);
