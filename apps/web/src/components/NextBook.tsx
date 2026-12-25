@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useId, useState } from 'react';
 import { Link } from 'react-router';
 import { LIMITS, type CreateNominationBody, type Nomination, type Round, type UpNext, formatNames, formatWhen, topVoted } from '@bookclub/shared';
 import { Field, FormError, TextArea } from './Form';
@@ -119,12 +119,13 @@ export function CloseRoundControl({ round, busy, error, onClose }: { round: Roun
   const tied = tiedForMostVotes(round);
   const needsChoice = tied.length > 1;
   const [chosen, setChosen] = useState<string>('');
+  const promptId = useId();
   return (
     <div className="close-round stack" data-testid="close-round">
       {needsChoice ? (
         <>
-          <p className="muted small">These are tied for the most votes. Choose one to close the round:</p>
-          <fieldset className="stack-sm">
+          <p id={promptId} className="muted small">These are tied for the most votes. Choose one to close the round:</p>
+          <fieldset className="stack-sm" aria-labelledby={promptId}>
             {tied.map((id) => {
               const nomination = round.nominations.find((n) => n.id === id)!;
               return (

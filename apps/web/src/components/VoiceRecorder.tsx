@@ -298,6 +298,7 @@ export function VoiceRecorder({ onUse, onCancel, autoStart = false }: { onUse: (
           <audio
             ref={audioElRef}
             controls
+            aria-label="Play your recording"
             src={previewUrl}
             data-testid="voice-preview-player"
             onPlay={() => setPreviewPlaying(true)}

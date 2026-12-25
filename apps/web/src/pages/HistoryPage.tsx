@@ -87,7 +87,7 @@ export function HistoryPage() {
       </header>
 
       {history.isPending ? <p className="muted">Loading…</p> : null}
-      {history.isError ? <p className="error">Your history could not be loaded. Check your connection and try again.</p> : null}
+      {history.isError ? <p className="error" role="alert">Your history could not be loaded. Check your connection and try again.</p> : null}
       {history.isSuccess && entries.length === 0 ? (
         <p className="muted" data-testid="history-empty">
           Nothing yet. Read a few pages or listen for a minute and it shows here.

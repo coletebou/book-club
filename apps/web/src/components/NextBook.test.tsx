@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import type { Nomination, Round, UpNext } from '@bookclub/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -123,6 +123,12 @@ describe('CloseRoundControl', () => {
     expect(submit.disabled).toBe(false);
     fireEvent.click(submit);
     expect(onClose).toHaveBeenCalledWith('b');
+  });
+
+  it('says what the tied choices are for, to a screen reader landing on one', () => {
+    render(<CloseRoundControl round={round([nomination({ id: 'a', title: 'A', votes: 2 }), nomination({ id: 'b', title: 'B', votes: 2 })])} busy={false} onClose={vi.fn()} />);
+    const group = screen.getByRole('group', { name: 'These are tied for the most votes. Choose one to close the round:' });
+    expect(within(group).getAllByRole('radio')).toHaveLength(2);
   });
 
   it('refuses to close an empty round', () => {
