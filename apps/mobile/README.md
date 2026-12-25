@@ -121,7 +121,7 @@ built web app it serves) running directly on the build Mac itself — Node only,
 `127.0.0.1:47140`, which the iOS **Simulator** (not a device) reaches as the Mac's own loopback:
 
 ```bash
-cd apps/web && npm run build   # or: pnpm --filter @bookclub/web build, from a full checkout
+(cd apps/web && npm run build)   # or: pnpm --filter @bookclub/web build, from a full checkout
 cd apps/server && npm run build && WEB_DIST=../web/dist PORT=47140 SEED_DEMO=true node dist/main.mjs
 ```
 
