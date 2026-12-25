@@ -6,7 +6,7 @@ port: 7880
 bind_addresses:
   - "0.0.0.0"
 rtc:
-  tcp_port: 7881
+  tcp_port: ${LIVEKIT_TCP_PORT}
   # One UDP port (a mux), not a range (D159): simpler to open on a shared host's firewall than the
   # thousand-port ranges older WebRTC guides ask for, and LiveKit's own recommendation short of a
   # cluster serving thousands of concurrent calls at once (nowhere near a book club).
