@@ -4,7 +4,7 @@ import type { BookProgress, CommentView, MemberProgress, Reaction } from '@bookc
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { keys } from '../lib/queries';
 import { DEFAULT_SETTINGS } from './epub/layout';
-import { ChapterEndCard, FollowChip, LookChip, MarkerSheet, NoteComposer, SelectionMenu, SettingsPanel, TocPanel, chapterEndInfo, dockedTop, firstTimeAtEnd, stillToCome, useBriefly } from './panels';
+import { ChapterEndCard, ChatSheetButton, FollowChip, LookChip, MarkerSheet, NoteComposer, SelectionMenu, SettingsPanel, TocPanel, chapterEndInfo, dockedTop, firstTimeAtEnd, stillToCome, useBriefly } from './panels';
 
 beforeEach(() => localStorage.clear());
 afterEach(() => vi.restoreAllMocks());
@@ -32,6 +32,24 @@ describe('the end-of-book card', () => {
     });
     expect(firstTimeAtEnd('b1', 'u1', false)).toBe(true);
     expect(firstTimeAtEnd('b1', 'u1', false)).toBe(true);
+  });
+});
+
+describe('the chat button in the reader’s header', () => {
+  afterEach(cleanup);
+
+  it('says how many messages are unread, as its badge shows', () => {
+    render(<ChatSheetButton unread={3} onOpen={() => undefined} />);
+    expect(screen.getByTestId('chat-unread-badge').textContent).toBe('3');
+    expect(screen.getByRole('button', { name: "Open the club's chat and voice, 3 unread" })).toBeTruthy();
+  });
+
+  it('with nothing unread, says only what it opens', () => {
+    const onOpen = vi.fn();
+    render(<ChatSheetButton unread={0} onOpen={onOpen} />);
+    expect(screen.queryByTestId('chat-unread-badge')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: "Open the club's chat and voice" }));
+    expect(onOpen).toHaveBeenCalledOnce();
   });
 });
 

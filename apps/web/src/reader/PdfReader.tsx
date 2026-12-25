@@ -39,7 +39,7 @@ import { useBookPresence } from '../lib/realtime';
 import { ChatSheet } from '../live/ChatSheet';
 import { ReaderVoiceMemo } from '../components/QuickVoiceMemo';
 import { type ReaderProps } from './EpubReader';
-import { type ChapterEndInfo, FinishedCard, LookChip, MarkerSheet, NoteComposer, SelectionMenu, StopOrChapterEndCard, TocPanel, chapterEndInfo, firstTimeAtEnd } from './panels';
+import { ChatSheetButton, type ChapterEndInfo, FinishedCard, LookChip, MarkerSheet, NoteComposer, SelectionMenu, StopOrChapterEndCard, TocPanel, chapterEndInfo, firstTimeAtEnd } from './panels';
 import { commentLocatorIn, tOf, translatePlace } from './position';
 import { tapZone } from './tap-zones';
 import { useReadingReport } from './useReadingReport';
@@ -664,14 +664,7 @@ export default function PdfReader({ book, edition, start, startSource, startAt =
         <button type="button" className="icon-btn" aria-label="Leave a note on this page" onClick={() => setComposer({ locator: { kind: 'pdf', page, y: 0 }, quote: null })} data-testid="add-note">
           <Icon name="quill" />
         </button>
-        <button type="button" className="icon-btn chat-sheet-btn" aria-label="Open the club's chat and voice" data-testid="open-chat-sheet" onClick={() => setChatOpen(true)}>
-          <Icon name="comment" />
-          {chatUnread.data && chatUnread.data.unread > 0 ? (
-            <span className="badge" data-testid="chat-unread-badge">
-              {chatUnread.data.unread}
-            </span>
-          ) : null}
-        </button>
+        <ChatSheetButton unread={chatUnread.data?.unread ?? 0} onOpen={() => setChatOpen(true)} />
         {cal.enabled && cal.clubId ? (
           <button type="button" className="icon-btn" aria-label="Ask Cal" data-testid="cal-launcher" onClick={() => openCal(cal.clubId!, book.id)}>
             <Icon name="sparkle" />

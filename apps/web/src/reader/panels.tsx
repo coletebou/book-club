@@ -443,6 +443,20 @@ export function LookChip({ label, onBack, onStay, onFollow, elsewhere = false }:
   );
 }
 
+/** The reader header's way to the club's chat and voice (D173). Its label replaces its content for a screen reader, so it says the badge's count too. */
+export function ChatSheetButton({ unread, onOpen }: { unread: number; onOpen: () => void }) {
+  return (
+    <button type="button" className="icon-btn chat-sheet-btn" aria-label={unread > 0 ? `Open the club's chat and voice, ${unread} unread` : "Open the club's chat and voice"} data-testid="open-chat-sheet" onClick={onOpen}>
+      <Icon name="comment" />
+      {unread > 0 ? (
+        <span className="badge" data-testid="chat-unread-badge">
+          {unread}
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
 /** How long "Follow the narrator" is spelled out in the header before it makes way for the title. */
 export const FOLLOW_CHIP_MS = 6000;
 

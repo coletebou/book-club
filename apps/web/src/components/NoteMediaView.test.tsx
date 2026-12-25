@@ -88,3 +88,18 @@ describe('a voice note whose recording could not be prepared (D359)', () => {
     }
   });
 });
+
+describe('the photos on a note (D140)', () => {
+  const photo = (id: string): NoteMedia => ({ ...playable, id, kind: 'photo', url: `/media/notes/${id}/file`, durationMs: null });
+
+  it('names each photo link, so a screen reader can tell them apart', () => {
+    show({ ...note(photo('photo_1')), media: [photo('photo_1'), photo('photo_2')] });
+    expect(screen.getByRole('link', { name: 'Open photo 1 of 2' }).getAttribute('href')).toBe('/media/notes/photo_1/file');
+    expect(screen.getByRole('link', { name: 'Open photo 2 of 2' }).getAttribute('href')).toBe('/media/notes/photo_2/file');
+  });
+
+  it('names a lone photo without counting it', () => {
+    show(note(photo('photo_1')));
+    expect(screen.getByRole('link', { name: 'Open photo' })).toBeTruthy();
+  });
+});
