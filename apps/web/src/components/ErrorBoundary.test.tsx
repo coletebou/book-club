@@ -153,4 +153,95 @@ describe('ErrorBoundary', () => {
     );
     expect(reload).toHaveBeenCalledTimes(2);
   });
+
+  it('reloads again for a later deploy in the same tab, without risking a reload loop', () => {
+    let now = 1_700_000_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const stale = new TypeError('Failed to fetch dynamically imported module: https://club.example/assets/ReaderPage-3f2a9c.js');
+
+    // First deploy: automatic reload.
+    render(
+      <ErrorBoundary resetKey="/a">
+        <Boom error={stale} />
+      </ErrorBoundary>,
+    );
+    expect(reload).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    // Still missing 10 seconds later (the reload itself failed): stay on the error page.
+    now += 10_000;
+    render(
+      <ErrorBoundary resetKey="/a">
+        <Boom error={stale} />
+      </ErrorBoundary>,
+    );
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('alert')).toBeTruthy();
+    cleanup();
+
+    // A later deploy replaces the chunk again in the same tab on the same path: reload again.
+    now += 60_000;
+    render(
+      <ErrorBoundary resetKey="/a">
+        <Boom error={stale} />
+      </ErrorBoundary>,
+    );
+    expect(reload).toHaveBeenCalledTimes(2);
+    cleanup();
+
+    // Still missing right after that second reload: stop again, no loop.
+    now += 5_000;
+    render(
+      <ErrorBoundary resetKey="/a">
+        <Boom error={stale} />
+      </ErrorBoundary>,
+    );
+    expect(reload).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('alert')).toBeTruthy();
+  });
+
+  it.each([
+    ['a previous plain pathname', '/books/book_alice/read'],
+    ['corrupted JSON', '{not json'],
+  ])('reloads once and replaces %s left in sessionStorage', (_what, stored) => {
+    sessionStorage.setItem('bookclub:reloaded-for-chunk', stored);
+    const stale = new TypeError('Importing a module script failed.');
+
+    render(
+      <ErrorBoundary resetKey="/a">
+        <Boom error={stale} />
+      </ErrorBoundary>,
+    );
+    expect(reload).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    // The marker was replaced with a valid timestamped record, so an immediate repeat does not loop.
+    render(
+      <ErrorBoundary resetKey="/a">
+        <Boom error={stale} />
+      </ErrorBoundary>,
+    );
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['full', 'setItem' as const, 'QuotaExceededError'],
+    ['blocked', 'getItem' as const, 'SecurityError'],
+  ])('leaves reloading to the reader when storage is %s so it cannot loop', (_what, method, name) => {
+    vi.spyOn(Storage.prototype, method).mockImplementation(() => {
+      throw new DOMException('No storage.', name);
+    });
+    const stale = new TypeError('Failed to fetch dynamically imported module: https://club.example/assets/ReaderPage-3f2a9c.js');
+    for (let load = 0; load < 3; load++) {
+      cleanup();
+      render(
+        <ErrorBoundary resetKey="/a">
+          <Boom error={stale} />
+        </ErrorBoundary>,
+      );
+    }
+    expect(reload).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
 });
