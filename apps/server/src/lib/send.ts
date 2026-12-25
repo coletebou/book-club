@@ -21,6 +21,29 @@ export interface SendFileOptions {
  */
 const headBody = () => Readable.from([]);
 
+/** What a reply says about the file it carries: untrue of the error sent when the file cannot be read. */
+const FILE_HEADERS = ['ETag', 'Accept-Ranges', 'Content-Range', 'Content-Encoding'];
+
+/**
+ * The file's bytes as a reply's body. A file that `stat` found can still fail to open or read (no
+ * file descriptors left, a disk error); while nothing has been sent, Fastify answers that with a
+ * 500 under the headers set for the file. Tracks are `immutable` for a year, so the error would be
+ * kept in the track's place: it is made uncacheable, and loses the file's own headers, first.
+ */
+function fileBody(reply: FastifyReply, path: string, range?: { start: number; end: number }): Readable {
+  const body = createReadStream(path, range);
+  // Added before Fastify's own listener, so it runs before the error reply is made.
+  body.once('error', () => {
+    if (reply.raw.headersSent) return;
+    reply.header('Cache-Control', 'private, no-store');
+    for (const name of FILE_HEADERS) {
+      reply.removeHeader(name);
+      reply.raw.removeHeader(name); // Fastify has already copied them there to stream the file.
+    }
+  });
+  return body;
+}
+
 /**
  * Send a file with byte-range support (RFC 9110): `Accept-Ranges`, `206` + `Content-Range` for a
  * single range, `416` for an unsatisfiable one, `If-Range` and `If-None-Match`. Media elements
@@ -54,7 +77,7 @@ export async function sendFile(request: FastifyRequest, reply: FastifyReply, opt
       reply.header('Content-Encoding', encoding);
       reply.header('Content-Length', String(copy.size));
       if (request.method === 'HEAD') return reply.send(headBody());
-      return reply.send(createReadStream(copy.path));
+      return reply.send(fileBody(reply, copy.path));
     }
   }
 
@@ -80,11 +103,11 @@ export async function sendFile(request: FastifyRequest, reply: FastifyReply, opt
     reply.header('Content-Range', contentRangeHeader(range.start, range.end, size));
     reply.header('Content-Length', String(length));
     if (request.method === 'HEAD') return reply.send(headBody());
-    return reply.send(createReadStream(options.path, { start: range.start, end: range.end }));
+    return reply.send(fileBody(reply, options.path, { start: range.start, end: range.end }));
   }
   reply.code(200);
   reply.header('Content-Length', String(size));
   if (request.method === 'HEAD') return reply.send(headBody());
   if (size === 0) return reply.send();
-  return reply.send(createReadStream(options.path));
+  return reply.send(fileBody(reply, options.path));
 }

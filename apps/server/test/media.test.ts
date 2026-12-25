@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { type BookDetail, type ClubDetail, type Edition, type Publication } from '@bookclub/shared';
 import sharp from 'sharp';
@@ -164,6 +164,29 @@ describe('media', () => {
       expect(ranged.statusCode).toBe(206);
       expect(ranged.headers['content-length']).toBe('100');
       expect(ranged.headers['content-range']).toBe(`bytes 0-99/${track.byteLength}`);
+    });
+
+    it('answer a file that cannot be read with an error nobody may keep, not one cached for a year as the track', async () => {
+      const blobId = t.ctx.db.get<{ blob_id: string }>('SELECT blob_id FROM edition_files WHERE edition_id = ? AND idx = 0', [audio.id])!.blob_id;
+      const file = t.ctx.storage.blobPath(blobId);
+      renameSync(file, `${file}.aside`);
+      // A directory passes stat and fails on the first read, as a failing disk does (and for root too).
+      mkdirSync(file);
+      try {
+        for (const headers of [undefined, { range: 'bytes=0-1' }]) {
+          const res = await get(trackUrl, headers);
+          expect(res.statusCode).toBe(500);
+          expect(res.headers['cache-control']).toBe('private, no-store');
+          expect(res.headers.etag).toBeUndefined();
+          expect(res.headers['accept-ranges']).toBeUndefined();
+          expect(res.headers['content-range']).toBeUndefined();
+          expect(res.json<{ error: { code: string } }>().error.code).toBe('internal');
+        }
+      } finally {
+        rmdirSync(file);
+        renameSync(`${file}.aside`, file);
+      }
+      expect((await get(trackUrl, { range: 'bytes=0-1' })).statusCode).toBe(206);
     });
 
     it('serve every track of the edition and nothing beyond it', async () => {
