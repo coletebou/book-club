@@ -6,15 +6,6 @@
 # restore), with an image of its own (BOOKCLUB_IMAGE).
 name: ${BOOKCLUB_PROJECT:-bookclub}
 
-# The cookie adapter's lines of a deploy/.env from before D116 do nothing now (the upstream stopped
-# sharing its cookie): compose stops here, before anything changes on the host, until they are gone.
-x-retired-upstream:
-  - '${BOOKCLUB_UPSTREAM_JWT_SECRET:+${BOOKCLUB_RETIRED_SETTING:?BOOKCLUB_UPSTREAM_JWT_SECRET is set, but the cookie flow and its lines (BOOKCLUB_UPSTREAM_JWT_SECRET, _JWT_ISSUER, _JWT_AUDIENCE, _COOKIE, _LOGIN_URL) are gone, since the upstream stopped sharing its cookie. Delete them, and set BOOKCLUB_UPSTREAM_START_URL and BOOKCLUB_UPSTREAM_EXCHANGE_URL instead (docs/DEPLOY.md, "One identity")}}'
-  - '${BOOKCLUB_UPSTREAM_JWT_ISSUER:+${BOOKCLUB_RETIRED_SETTING:?BOOKCLUB_UPSTREAM_JWT_ISSUER is set, but the cookie flow and its lines (BOOKCLUB_UPSTREAM_JWT_SECRET, _JWT_ISSUER, _JWT_AUDIENCE, _COOKIE, _LOGIN_URL) are gone, since the upstream stopped sharing its cookie. Delete them, and set BOOKCLUB_UPSTREAM_START_URL and BOOKCLUB_UPSTREAM_EXCHANGE_URL instead (docs/DEPLOY.md, "One identity")}}'
-  - '${BOOKCLUB_UPSTREAM_JWT_AUDIENCE:+${BOOKCLUB_RETIRED_SETTING:?BOOKCLUB_UPSTREAM_JWT_AUDIENCE is set, but the cookie flow and its lines (BOOKCLUB_UPSTREAM_JWT_SECRET, _JWT_ISSUER, _JWT_AUDIENCE, _COOKIE, _LOGIN_URL) are gone, since the upstream stopped sharing its cookie. Delete them, and set BOOKCLUB_UPSTREAM_START_URL and BOOKCLUB_UPSTREAM_EXCHANGE_URL instead (docs/DEPLOY.md, "One identity")}}'
-  - '${BOOKCLUB_UPSTREAM_COOKIE:+${BOOKCLUB_RETIRED_SETTING:?BOOKCLUB_UPSTREAM_COOKIE is set, but the cookie flow and its lines (BOOKCLUB_UPSTREAM_JWT_SECRET, _JWT_ISSUER, _JWT_AUDIENCE, _COOKIE, _LOGIN_URL) are gone, since the upstream stopped sharing its cookie. Delete them, and set BOOKCLUB_UPSTREAM_START_URL and BOOKCLUB_UPSTREAM_EXCHANGE_URL instead (docs/DEPLOY.md, "One identity")}}'
-  - '${BOOKCLUB_UPSTREAM_LOGIN_URL:+${BOOKCLUB_RETIRED_SETTING:?BOOKCLUB_UPSTREAM_LOGIN_URL is set, but the cookie flow and its lines (BOOKCLUB_UPSTREAM_JWT_SECRET, _JWT_ISSUER, _JWT_AUDIENCE, _COOKIE, _LOGIN_URL) are gone, since the upstream stopped sharing its cookie. Delete them, and set BOOKCLUB_UPSTREAM_START_URL and BOOKCLUB_UPSTREAM_EXCHANGE_URL instead (docs/DEPLOY.md, "One identity")}}'
-
 x-logging: &logging
   driver: json-file
   options:
@@ -148,6 +139,18 @@ services:
       - data:/data
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    # The cookie adapter's lines of a deploy/.env from before D116 do nothing now (the upstream
+    # stopped sharing its cookie): compose stops here, before anything changes on the host, until
+    # they are gone. Flat ${VAR:+...} in a boolean field avoids nesting ${...:?...} inside
+    # ${VAR:+...}, which Compose 2.40+ evaluates even when VAR is unset; any set retired variable
+    # turns "false" into an invalid boolean whose error names it without printing its value.
+    privileged: "\
+      false\
+      ${BOOKCLUB_UPSTREAM_JWT_SECRET:+ — BOOKCLUB_UPSTREAM_JWT_SECRET is set, but the cookie flow and its lines (BOOKCLUB_UPSTREAM_JWT_SECRET, _JWT_ISSUER, _JWT_AUDIENCE, _COOKIE, _LOGIN_URL) are gone, since the upstream stopped sharing its cookie. Delete them, and set BOOKCLUB_UPSTREAM_START_URL and BOOKCLUB_UPSTREAM_EXCHANGE_URL instead (docs/DEPLOY.md, 'One identity')}\
+      ${BOOKCLUB_UPSTREAM_JWT_ISSUER:+ — BOOKCLUB_UPSTREAM_JWT_ISSUER is set, but the cookie flow and its lines (BOOKCLUB_UPSTREAM_JWT_SECRET, _JWT_ISSUER, _JWT_AUDIENCE, _COOKIE, _LOGIN_URL) are gone, since the upstream stopped sharing its cookie. Delete them, and set BOOKCLUB_UPSTREAM_START_URL and BOOKCLUB_UPSTREAM_EXCHANGE_URL instead (docs/DEPLOY.md, 'One identity')}\
+      ${BOOKCLUB_UPSTREAM_JWT_AUDIENCE:+ — BOOKCLUB_UPSTREAM_JWT_AUDIENCE is set, but the cookie flow and its lines (BOOKCLUB_UPSTREAM_JWT_SECRET, _JWT_ISSUER, _JWT_AUDIENCE, _COOKIE, _LOGIN_URL) are gone, since the upstream stopped sharing its cookie. Delete them, and set BOOKCLUB_UPSTREAM_START_URL and BOOKCLUB_UPSTREAM_EXCHANGE_URL instead (docs/DEPLOY.md, 'One identity')}\
+      ${BOOKCLUB_UPSTREAM_COOKIE:+ — BOOKCLUB_UPSTREAM_COOKIE is set, but the cookie flow and its lines (BOOKCLUB_UPSTREAM_JWT_SECRET, _JWT_ISSUER, _JWT_AUDIENCE, _COOKIE, _LOGIN_URL) are gone, since the upstream stopped sharing its cookie. Delete them, and set BOOKCLUB_UPSTREAM_START_URL and BOOKCLUB_UPSTREAM_EXCHANGE_URL instead (docs/DEPLOY.md, 'One identity')}\
+      ${BOOKCLUB_UPSTREAM_LOGIN_URL:+ — BOOKCLUB_UPSTREAM_LOGIN_URL is set, but the cookie flow and its lines (BOOKCLUB_UPSTREAM_JWT_SECRET, _JWT_ISSUER, _JWT_AUDIENCE, _COOKIE, _LOGIN_URL) are gone, since the upstream stopped sharing its cookie. Delete them, and set BOOKCLUB_UPSTREAM_START_URL and BOOKCLUB_UPSTREAM_EXCHANGE_URL instead (docs/DEPLOY.md, 'One identity')}"
     logging: *logging
     restart: unless-stopped
     # No ports: only the proxy reaches it. LiveKit's webhook (optional, D154) reaches it over this
@@ -177,6 +180,18 @@ services:
       - "${BOOKCLUB_LIVEKIT_UDP_PORT:-7882}:7882/udp"
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    # The cookie adapter's lines of a deploy/.env from before D116 do nothing now (the upstream
+    # stopped sharing its cookie): compose stops here, before anything changes on the host, until
+    # they are gone. Flat ${VAR:+...} in a boolean field avoids nesting ${...:?...} inside
+    # ${VAR:+...}, which Compose 2.40+ evaluates even when VAR is unset; any set retired variable
+    # turns "false" into an invalid boolean whose error names it without printing its value.
+    privileged: "\
+      false\
+      ${BOOKCLUB_UPSTREAM_JWT_SECRET:+ — BOOKCLUB_UPSTREAM_JWT_SECRET is set, but the cookie flow and its lines (BOOKCLUB_UPSTREAM_JWT_SECRET, _JWT_ISSUER, _JWT_AUDIENCE, _COOKIE, _LOGIN_URL) are gone, since the upstream stopped sharing its cookie. Delete them, and set BOOKCLUB_UPSTREAM_START_URL and BOOKCLUB_UPSTREAM_EXCHANGE_URL instead (docs/DEPLOY.md, 'One identity')}\
+      ${BOOKCLUB_UPSTREAM_JWT_ISSUER:+ — BOOKCLUB_UPSTREAM_JWT_ISSUER is set, but the cookie flow and its lines (BOOKCLUB_UPSTREAM_JWT_SECRET, _JWT_ISSUER, _JWT_AUDIENCE, _COOKIE, _LOGIN_URL) are gone, since the upstream stopped sharing its cookie. Delete them, and set BOOKCLUB_UPSTREAM_START_URL and BOOKCLUB_UPSTREAM_EXCHANGE_URL instead (docs/DEPLOY.md, 'One identity')}\
+      ${BOOKCLUB_UPSTREAM_JWT_AUDIENCE:+ — BOOKCLUB_UPSTREAM_JWT_AUDIENCE is set, but the cookie flow and its lines (BOOKCLUB_UPSTREAM_JWT_SECRET, _JWT_ISSUER, _JWT_AUDIENCE, _COOKIE, _LOGIN_URL) are gone, since the upstream stopped sharing its cookie. Delete them, and set BOOKCLUB_UPSTREAM_START_URL and BOOKCLUB_UPSTREAM_EXCHANGE_URL instead (docs/DEPLOY.md, 'One identity')}\
+      ${BOOKCLUB_UPSTREAM_COOKIE:+ — BOOKCLUB_UPSTREAM_COOKIE is set, but the cookie flow and its lines (BOOKCLUB_UPSTREAM_JWT_SECRET, _JWT_ISSUER, _JWT_AUDIENCE, _COOKIE, _LOGIN_URL) are gone, since the upstream stopped sharing its cookie. Delete them, and set BOOKCLUB_UPSTREAM_START_URL and BOOKCLUB_UPSTREAM_EXCHANGE_URL instead (docs/DEPLOY.md, 'One identity')}\
+      ${BOOKCLUB_UPSTREAM_LOGIN_URL:+ — BOOKCLUB_UPSTREAM_LOGIN_URL is set, but the cookie flow and its lines (BOOKCLUB_UPSTREAM_JWT_SECRET, _JWT_ISSUER, _JWT_AUDIENCE, _COOKIE, _LOGIN_URL) are gone, since the upstream stopped sharing its cookie. Delete them, and set BOOKCLUB_UPSTREAM_START_URL and BOOKCLUB_UPSTREAM_EXCHANGE_URL instead (docs/DEPLOY.md, 'One identity')}"
     logging: *logging
     restart: unless-stopped
 
