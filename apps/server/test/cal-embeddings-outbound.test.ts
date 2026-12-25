@@ -15,6 +15,8 @@ import { allowCal, closeApp, makeTestApp, setupOwner } from './helpers';
  */
 const DEADLINE_MS = 150;
 const PATIENCE_MS = 2_000;
+/** The same for a shelf item, which is also uploaded, read and tried again. */
+const SHELF_PATIENCE_MS = 10_000;
 
 const answered: ServerResponse[] = [];
 let answer: (res: ServerResponse) => void;
@@ -175,11 +177,14 @@ describe('Cal’s shelf when the embeddings provider fails', () => {
       await allowCal(owner);
       const upload = await owner.request({ method: 'POST', url: `/api/clubs/${club.id}/cal/shelf/upload?kind=txt&title=Guide`, headers: { 'content-type': 'text/plain' }, payload: new TextEncoder().encode('A study guide.') });
       expect(upload.statusCode).toBe(201);
-      await app.settle();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([app.settle(), new Promise((resolve) => (timer = setTimeout(resolve, SHELF_PATIENCE_MS)))]).finally(() => clearTimeout(timer));
       const shelf = (await owner.get(`/api/clubs/${club.id}/cal/shelf`)).json<{ status: string; error: string | null }[]>();
       const logged = warn.mock.calls.map((call) => inspect(call, { depth: 6 })).filter((line) => line.includes('shelf indexing failed'));
       return { shown: shelf.map(({ status, error }) => ({ status, error })), logged };
     } finally {
+      // A request still unanswered would keep the app from closing.
+      for (const res of answered) res.destroy();
       await closeApp(app);
     }
   }
@@ -201,5 +206,23 @@ describe('Cal’s shelf when the embeddings provider fails', () => {
     expect(shown).toEqual([{ status: 'failed', error: 'OpenAI embeddings failed: the request could not be completed' }]);
     expect(logged).toHaveLength(1);
     expect(logged[0]).not.toContain('fake-key');
+  });
+
+  it('indexes the item on another try when a request is never answered, instead of waiting on it', async () => {
+    cutDeadlines();
+    answer = (res) => {
+      if (requests > 1) json(200, { data: [{ embedding: [1, 2], index: 0 }] })(res);
+    };
+    const { shown, logged } = await uploadWith('test-only');
+    expect(shown).toEqual([{ status: 'ready', error: null }]);
+    expect(requests).toBe(2);
+    expect(logged).toEqual([]);
+  }, 30_000);
+
+  it('says in words that the answer held no vector for the text, and logs it', async () => {
+    answer = json(200, { data: [] });
+    const { shown, logged } = await uploadWith('test-only');
+    expect(shown).toEqual([{ status: 'failed', error: 'OpenAI embeddings failed: the answer was not one vector for each text' }]);
+    expect(logged).toHaveLength(1);
   });
 });
