@@ -99,15 +99,19 @@ Settings (`deploy/.env`; the build ones take effect with `up --build`):
 
 ### Configuration
 
-The variables the server itself reads. The deploy kit passes on only those `deploy/compose.yaml`
+The variables the server itself reads. Left out: `NODE_ENV`, which the image sets to `production`;
+`APNS_AUTHORITY`, for tests only; and `GOOGLE_AUTH_URL`, `GOOGLE_TOKEN_URL`, `GOOGLE_JWKS_URL` and
+`GOOGLE_ISSUERS`, Google's own unless the demo or a test points them at a stand-in. The GPU
+recogniser's settings are above. The deploy kit passes on only those `deploy/compose.yaml`
 lists, most of them set in `deploy/.env` with a `BOOKCLUB_` prefix; any other needs a compose override
-(docs/DEPLOY.md, "This host's own settings"). Cal, agents in chat, push and the privacy policy have
-their settings in docs/DEPLOY.md.
+(docs/DEPLOY.md, "This host's own settings"). Cal (all but its embedding
+models), agents in chat, push and the privacy policy have their settings in docs/DEPLOY.md.
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `HOST`, `PORT` | `127.0.0.1`, `47100` (`0.0.0.0:8080` in the image) | where to listen |
 | `DATA_DIR` | `.data` (`/data` in the image) | everything the app keeps |
+| `WEB_DIST` | empty (`/app/web` in the image) | the directory of the built web app to serve; empty, the server serves no web app |
 | `PUBLIC_ORIGIN` | the request's origin | the address friends use; https makes cookies Secure. Set it explicitly behind a shared cache or CDN: unset, the app shell's share-card meta (D213) follows the request's `Host`, so its response varies by `Host` (marked `Vary: Host`) — a cache that pools several names behind one address could otherwise serve one visitor's copy of the page to another |
 | `ALLOWED_ORIGINS` | none | extra origins allowed to make state-changing requests |
 | `TRUST_PROXY` | `false` | which proxies may report the client's address and scheme (`X-Forwarded-*`): their addresses, ranges or `loopback` / `uniquelocal` / `linklocal`. Never every hop: a client could then choose its own address and walk past the sign-in limits |
@@ -130,6 +134,7 @@ their settings in docs/DEPLOY.md.
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` | unset | "Continue with Google" (D178). All three or none; the redirect address, `https://<your host>/api/auth/google/callback`, is registered with Google exactly |
 | `TRANSCRIBE_COMMAND` | unset; in an image built with a recogniser (the deploy kit's), that recogniser | a speech recogniser run on each new audiobook for reading along (D46): it is given `--out FILE` and the track files and writes a `bookclub-transcript/1` document (tools/align/transcribe.py). An image built with `TRANSCRIBER_MODEL` carries one and sets this to `/opt/align/venv/bin/python -I /opt/align/transcribe_remote.py nice -n 19 /opt/align/venv/bin/python -I /opt/align/transcribe.py --model /opt/align/models/base.en --offline --threads 2` (above, "Reading along"; `transcribe_remote.py` only runs the rest unless a GPU recogniser is set); from source, `scripts/dev-stack.sh` points it at the venv of docs/ALIGNMENT.md when this host has it. Empty is off. It gets only PATH, HOME, the locale, TMPDIR, HF_HOME, XDG_CACHE_HOME and `TRANSCRIBE_*` from the environment (no secrets); one recogniser runs at a time, in a process group of its own (stopping it stops what it started), and is stopped at twice the audio's length (at least an hour). An audiobook gets two runs at most, counted across restarts (one more at a later start after a failure), and none once its owner removed its transcript; a run the server stops as it shuts down is given back, and shutting down never waits for the queue. A recogniser's transcript over 32 MiB, or with more words than the audio can hold (eight a second, plus 10,000), is refused, as an upload is; both are read and lined up in worker threads with time and memory limits (SA60). An owner uploads at most 10 transcripts an hour, one at a time (429 for a second at once); the server reads two at once (a third is told it is busy, 503, and tries again), and a transcript's body must arrive within the longer of 60 s and its length at 64 KiB/s (408 after). Every request must come in whole within ten minutes (D71). Limit its memory by wrapping the command (`prlimit`, `systemd-run --scope -p MemoryMax=`) or the container. Without it, the club owner uploads a transcript made elsewhere |
 | `TRANSCRIBE_MAX_HOURS` | 100 | the longest audiobook, in hours, the recogniser reads by itself (War and Peace is 61 h): a run may take twice the audio's length, so a longer upload would hold every other audiobook's for days; its owner can still give it a transcript. A transcript the owner gives or removes while the recogniser reads that audiobook stops the run (D79) |
+| `OPENAI_EMBEDDING_MODEL`, `GOOGLE_EMBEDDING_MODEL` | `text-embedding-3-small`, `gemini-embedding-001` | the model Cal's embeddings come from when `CAL_EMBEDDING_PROVIDER` (docs/DEPLOY.md) is `openai` or `gemini` |
 | `SEED_DEMO`, `DEMO_ASSETS` | off | seed the demo club from the books baked into the demo image |
 | `LOG_LEVEL` | `info` | pino level |
 | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | unset | voice channels and listening together (D153), self-hosted LiveKit. All three or none; voice is absent from the UI (`GET /api/livekit/config` says `enabled: false`) until they are all set. `LIVEKIT_URL` is the address the *browser* dials (its own wss or, in dev, `ws://127.0.0.1:<port>`); this server never connects to it, only mints tokens and verifies its optional webhook (docs/DEPLOY.md, "Voice and listening together") |
