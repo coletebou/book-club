@@ -67,7 +67,8 @@ bash scripts/test-dev-stack-keys.sh
 ```
 
 `.github/workflows/performance.yml` also runs on pull requests that touch the web app, the server,
-`packages/` or `e2e/`: transfer, row and render budgets, in headless Chromium.
+`packages/`, `e2e/`, `pnpm-lock.yaml` or the workflow itself: transfer, row and render budgets,
+offline reading and Lighthouse, in headless Chromium.
 
 The browser suite runs by hand (`.github/workflows/e2e.yml`: the demo stack and Playwright on a
 GitHub-hosted runner). Workflow runs for pull requests from outside contributors start once a
