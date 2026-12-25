@@ -30,6 +30,16 @@ export interface CalShelfItem {
   readonly createdAt: string;
 }
 
+/** The body as JSON. A failed answer may be a proxy's own page, which leaves the caller to name the status. */
+function parseJson(text: string, res: Response): unknown {
+  try {
+    return text ? JSON.parse(text) : null;
+  } catch {
+    if (res.ok) throw new Error(`Cal sent an answer that could not be read (${res.status}).`);
+    return null;
+  }
+}
+
 async function json<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -38,7 +48,7 @@ async function json<T>(method: string, url: string, body?: unknown, signal?: Abo
   const res = await fetch(url, { method, credentials: 'same-origin', headers, body: body !== undefined ? JSON.stringify(body) : undefined, signal });
   if (res.status === 204) return undefined as T;
   const text = await res.text();
-  const data = text ? (JSON.parse(text) as unknown) : null;
+  const data = parseJson(text, res);
   if (!res.ok) {
     const err = (data as { error?: { message?: string } } | null)?.error;
     throw new Error(err?.message ?? `Cal request failed (${res.status}).`);
@@ -77,7 +87,7 @@ async function uploadShelfFile(clubId: string, file: File, kind: 'pdf' | 'epub' 
   const qs = new URLSearchParams({ kind, title: file.name });
   const res = await fetch(`/api/clubs/${clubId}/cal/shelf/upload?${qs.toString()}`, { method: 'POST', credentials: 'same-origin', headers, body: file });
   const text = await res.text();
-  const data = text ? (JSON.parse(text) as unknown) : null;
+  const data = parseJson(text, res);
   if (!res.ok) {
     const err = (data as { error?: { message?: string } } | null)?.error;
     throw new Error(err?.message ?? `Cal could not take that file (${res.status}).`);
