@@ -232,7 +232,7 @@ function CalVoiceOutcomes({ viewerId }: { viewerId: string | undefined }) {
   return (
     <section className="card stack">
       <h2>Voice turns</h2>
-      {report.isPending ? <p role="status">Loading voice outcomes…</p> : report.isError || !report.data ? <p className="muted">Voice outcomes could not be loaded.</p> : <>
+      {report.isPending ? <p role="status">Loading voice outcomes…</p> : report.isError || !report.data ? <p className="muted" role="status">Voice outcomes could not be loaded.</p> : <>
         {report.data.windows.map((data) => <VoiceWindow key={data.days} data={data} />)}
         <p className="muted small">Counts only: no member, club, conversation or words are kept, and the time only to the hour. Rows are removed after {report.data.retentionDays} days.</p>
         <p className="muted small">Dictation and spoken answers are counted wherever the request ends. The voice socket is counted from the start of a turn: what it refuses before one (a rate limit, the monthly budget, a reply still pending) is not.</p>

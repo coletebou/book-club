@@ -479,7 +479,9 @@ function EditionRow({ book, edition, canManage, isOwner, onAlign }: { book: Book
           <span className="spinner spinner-inline" aria-hidden="true" /> Preparing…
         </span>
       ) : edition.status === 'failed' ? (
-        <span className="small error-text">Could not be read: {edition.error}</span>
+        // The same live region "Preparing…" was in, so the failure is read out when it comes, and not
+        // as an alert each time the dialog opens on a format that failed long ago.
+        <span className="small error-text" role="status">Could not be read: {edition.error}</span>
       ) : (
         <span className="small muted">{editionDetail(edition)}</span>
       )}

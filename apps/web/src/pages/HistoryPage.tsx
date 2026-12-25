@@ -108,6 +108,8 @@ export function HistoryPage() {
               const href = entryHref(entry, 'same', b);
               const other = entryHref(entry, 'other', b);
               const listened = entry.kind === 'audio';
+              // Which line a row's buttons are about, in the words the line itself shows.
+              const line = `${entryTitle(entry, b)}${!bookId && b ? `, ${b.title}` : ''}`;
               return (
                 <li key={entry.id} className="history-entry" data-testid="history-entry" data-kind={entry.kind}>
                   {!bookId && b ? <img className="history-cover" src={coverSrc(b.coverUrl, 160)} alt="" width={36} height={54} loading="lazy" /> : null}
@@ -125,12 +127,12 @@ export function HistoryPage() {
                   </Link>
                   <span className="history-actions">
                     {other ? (
-                      <Link className="btn btn-small btn-ghost" to={other} aria-label={listened ? 'Read from here' : 'Listen from here'} data-testid="history-other">
+                      <Link className="btn btn-small btn-ghost" to={other} aria-label={`${listened ? 'Read' : 'Listen'} from here: ${line}`} data-testid="history-other">
                         <Icon name={listened ? 'book' : 'headphones'} size={16} />
                         <span className="history-other-label">{listened ? 'Read' : 'Listen'}</span>
                       </Link>
                     ) : null}
-                    <button type="button" className="icon-btn" aria-label="Forget this" onClick={() => void forget(entry)} data-testid="history-forget">
+                    <button type="button" className="icon-btn" aria-label={`Forget this: ${line}`} onClick={() => void forget(entry)} data-testid="history-forget">
                       <Icon name="trash" size={16} />
                     </button>
                   </span>

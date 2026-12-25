@@ -173,18 +173,19 @@ export function ClubSettingsPage() {
                     // keeps `local` for an account that linked one of these but kept its password.
                     <span className="muted small">Signs in with {providerLabel(m.source, session.data?.upstream?.name)}</span>
                   ) : (
-                    <button type="button" className="btn btn-small btn-ghost" onClick={() => reset.mutate({ userId: m.userId, name: m.displayName })}>
+                    <button type="button" className="btn btn-small btn-ghost" aria-label={`Reset link for ${m.displayName}`} onClick={() => reset.mutate({ userId: m.userId, name: m.displayName })}>
                       Reset link
                     </button>
                   )}
                   {m.role !== 'owner' ? (
-                    <button type="button" className="btn btn-small btn-ghost" onClick={() => makeOwner.mutate(m.userId)}>
+                    <button type="button" className="btn btn-small btn-ghost" aria-label={`Make owner: ${m.displayName}`} onClick={() => makeOwner.mutate(m.userId)}>
                       Make owner
                     </button>
                   ) : null}
                   <button
                     type="button"
                     className="btn btn-small btn-ghost btn-danger"
+                    aria-label={`Remove ${m.displayName}`}
                     onClick={() =>
                       void confirmAction({
                         title: `Remove ${m.displayName} from ${c.name}?`,

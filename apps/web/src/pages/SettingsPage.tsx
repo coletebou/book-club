@@ -1,6 +1,6 @@
 import { DELETE_ACCOUNT_WORD } from '@bookclub/shared';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { lazy, Suspense, useState } from 'react';
+import { type KeyboardEvent, lazy, Suspense, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { CalendarFeedCard } from '../components/CalendarFeed';
 import { Field, FormError, PrivacyLink, fieldErrors } from '../components/Form';
@@ -311,16 +311,26 @@ function LiveActivity() {
 
 function Appearance() {
   const [theme, setTheme] = useAppTheme();
+  /** A radio group is one Tab stop, and its arrow keys choose the next or previous, round the ends. */
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (!step || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    e.preventDefault();
+    const next = (THEME_OPTIONS.findIndex((opt) => opt.value === theme) + step + THEME_OPTIONS.length) % THEME_OPTIONS.length;
+    setTheme(THEME_OPTIONS[next]!.value);
+    e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
+  };
   return (
     <section className="card stack" aria-labelledby="appearance-title">
       <h2 id="appearance-title">Appearance</h2>
-      <div className="row" role="radiogroup" aria-labelledby="appearance-title">
+      <div className="row" role="radiogroup" aria-labelledby="appearance-title" onKeyDown={onKeyDown}>
         {THEME_OPTIONS.map((opt) => (
           <button
             key={opt.value}
             type="button"
             role="radio"
             aria-checked={theme === opt.value}
+            tabIndex={theme === opt.value ? 0 : -1}
             className={`btn btn-small${theme === opt.value ? ' btn-primary' : ' btn-ghost'}`}
             onClick={() => setTheme(opt.value)}
             data-testid={`theme-${opt.value}`}

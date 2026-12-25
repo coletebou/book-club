@@ -74,7 +74,7 @@ export function BookCard({
         </span>
       </Link>
       <div className="book-card-meta">
-        <span className="kinds" aria-label={`Formats: ${book.kinds.map((k) => KIND_NAMES[k]).join(', ') || 'processing'}`}>
+        <span className="kinds" role="img" aria-label={`Formats: ${book.kinds.map((k) => KIND_NAMES[k]).join(', ') || 'processing'}`}>
           {book.kinds.map((k) => (
             <span key={k} className="chip">
               {KIND_NAMES[k]}
