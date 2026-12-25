@@ -43,13 +43,16 @@ step between them. A package's typecheck and tests already exercise the shared c
 |---|---|---|
 | `packages/shared` | book timeline, read ranges, locators, alignment, zod API contracts | everything: epub, server, web, mobile, e2e |
 | `packages/epub` | EPUB parse/sanitise/normalise | epub, server, web |
-| `packages/chat-core` | chat model | chat-core, server, web |
 | `apps/server` | Fastify API, WS hub, ingest, SQLite (`src/db/migrations/NNN_name.sql`, applied by `PRAGMA user_version`: add the next number, never edit a shipped one), CLI | server, e2e |
 | `apps/web` | React SPA, reader, player, service worker | web, e2e (the mobile shell wraps it) |
 | `apps/mobile` | Expo iOS WebView shell, audio engine | mobile |
 | `tools/` | `align/` recogniser (Python), stand-in IdPs and agent, OTA planner | their own tests |
 
-Server tests live in `apps/server/test/`. Everywhere else, tests sit beside the code (`*.test.ts(x)`).
+The chat model is not in this repository: it is the dependency `@coletebou/chat-core`, pinned by tag in
+`apps/server/package.json` and `apps/web/package.json`, and bumping it can break server and web.
+
+Most server tests live in `apps/server/test/`; some unit tests sit beside the code in `apps/server/src/`.
+Elsewhere, tests sit beside the code (`*.test.ts(x)`), except those in `packages/epub/test/` and `apps/mobile/test/`.
 
 ## Checks: run what your diff can break, and let CI run the rest
 

@@ -299,7 +299,7 @@ its own, never an update to this one.
 - No Jest/Detox/XCUITest project here (D139): verification is the scripted simulator run plus a
   manual screenshot pass, not an automated UI test suite, which would need its own setup on the
   build Mac. Both sides of the bridge have Vitest unit tests, the native side's with Expo's modules
-  mocked; nothing automated runs a native build.
+  mocked; no unit test or CI job runs a native build.
 
 ## Widgets and the Live Activity (D188, D189)
 

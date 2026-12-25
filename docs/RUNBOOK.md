@@ -2,8 +2,9 @@
 
 ## The stack
 
-One container (`compose.yaml`, project `bookclubv2`) runs one Node process: the web app, the
-API, the WebSocket and the media files on one origin. Its data is one directory (`/data`, the
+The app is one container (`compose.yaml`, project `bookclubv2`) running one Node process: the web app, the
+API, the WebSocket and the media files on one origin. Four more run beside it for the demo: a dev
+LiveKit, and stand-ins for the upstream, Google and a chat agent. The app's data is one directory (`/data`, the
 `data` volume): `bookclub.db` (SQLite, WAL), `blobs/` (uploaded files, each content once),
 `pubs/` (normalised EPUBs with their compressed copies), `derived/` (cover thumbnails, safe to
 delete), `uploads/` (unfinished uploads, expired after a week).
