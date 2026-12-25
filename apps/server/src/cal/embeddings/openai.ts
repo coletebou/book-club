@@ -15,13 +15,26 @@ const DIMS: Record<string, number> = {
 /**
  * For the whole request, its answer's body included. Indexing passes no signal of its own and runs one
  * job at a time, so a provider that never answered would hold up every book and shelf item behind it.
+ * A minute, since a full batch is no small request: 64 chunks (EMBED_BATCH_SIZE) of about 500 tokens,
+ * answered with megabytes of JSON at 3072 numbers a chunk, which a slow but healthy link must have time for.
  */
-const REQUEST_TIMEOUT_MS = 30_000;
+const REQUEST_TIMEOUT_MS = 60_000;
 
 const AnswerSchema = z.object({
   data: z.array(z.object({ embedding: z.array(z.number()).min(1), index: z.number() })),
   usage: z.object({ total_tokens: z.number().nullish() }).nullish(),
 });
+
+/** The words a provider's refusal uses as codes (`invalid_api_key`, `INVALID_ARGUMENT`): its prose may quote the key or the text it was sent. */
+const CODES = /"([a-z]+(?:_[a-z]+)+|[A-Z]+(?:_[A-Z]+)+)"/g;
+
+function jsonOrNothing(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
 
 export class OpenAiEmbeddingsProvider implements EmbeddingsProvider {
   readonly name = 'openai';
@@ -33,30 +46,37 @@ export class OpenAiEmbeddingsProvider implements EmbeddingsProvider {
 
   async embed(texts: readonly string[], signal?: AbortSignal): Promise<EmbedResult> {
     const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    let res: Response;
+    let text = '';
     try {
-      const res = await fetch('https://api.openai.com/v1/embeddings', {
+      res = await fetch('https://api.openai.com/v1/embeddings', {
         method: 'POST',
         signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
         headers: { 'content-type': 'application/json', authorization: `Bearer ${this.apiKey}` },
         body: JSON.stringify({ model: this.model, input: texts }),
       });
-      if (res.status === 429 || res.status >= 500) throw new RetryableEmbedError(`OpenAI embeddings: ${res.status}`);
-      if (!res.ok) {
-        // What it said goes in the cause, never the message: a shelf item shows its message to the whole club.
-        throw new Error(`OpenAI embeddings failed: ${res.status}`, { cause: new Error((await res.text()).slice(0, 500)) });
-      }
-      const answer = AnswerSchema.safeParse(await res.json().catch((err: unknown) => {
-        if (!(err instanceof SyntaxError)) throw err;
-      }));
-      if (!answer.success || answer.data.data.length !== texts.length) throw new Error('OpenAI embeddings failed: the answer was not one vector for each text');
-      const body = answer.data;
-      const vectors = [...body.data].sort((a, b) => a.index - b.index).map((d) => new Float32Array(d.embedding));
-      const inputUnits = body.usage?.total_tokens ?? texts.reduce((s, t) => s + Math.ceil(t.length / 4), 0);
-      const price = PRICE_PER_TOKEN[this.model] ?? PRICE_PER_TOKEN['text-embedding-3-small']!;
-      return { vectors, inputUnits, costUsd: inputUnits * price };
+      if (res.status === 429 || res.status >= 500) await res.body?.cancel().catch(() => {});
+      else text = await res.text();
     } catch (err) {
-      if (deadline.aborted && !signal?.aborted) throw new RetryableEmbedError(`OpenAI embeddings: no answer in ${REQUEST_TIMEOUT_MS / 1000} s`, { cause: err });
-      throw err;
+      signal?.throwIfAborted();
+      if (deadline.aborted) throw new RetryableEmbedError(`OpenAI embeddings: no answer in ${REQUEST_TIMEOUT_MS / 1000} s`);
+      // Only what kind of failure it was, not even as a cause (a logged error's causes are logged too):
+      // fetch's own message for a key that no header can carry quotes the key.
+      const code = (err as { cause?: { code?: unknown } }).cause?.code;
+      throw new Error('OpenAI embeddings failed: the request could not be completed', { cause: new Error(typeof code === 'string' ? code : err instanceof Error ? err.name : 'unknown') });
     }
+    if (res.status === 429 || res.status >= 500) throw new RetryableEmbedError(`OpenAI embeddings: ${res.status}`);
+    if (!res.ok) {
+      const codes = [...text.matchAll(CODES)].map((match) => match[1]).join(', ').slice(0, 500);
+      throw new Error(`OpenAI embeddings failed: ${res.status}`, codes ? { cause: new Error(codes) } : undefined);
+    }
+    const answer = AnswerSchema.safeParse(jsonOrNothing(text));
+    const data = answer.success ? [...answer.data.data].sort((a, b) => a.index - b.index) : [];
+    // Each text's index exactly once: in order, the indexes are 0, 1, 2…
+    if (!answer.success || data.length !== texts.length || data.some((d, i) => d.index !== i)) throw new Error('OpenAI embeddings failed: the answer was not one vector for each text');
+    const vectors = data.map((d) => new Float32Array(d.embedding));
+    const inputUnits = answer.data.usage?.total_tokens ?? texts.reduce((s, t) => s + Math.ceil(t.length / 4), 0);
+    const price = PRICE_PER_TOKEN[this.model] ?? PRICE_PER_TOKEN['text-embedding-3-small']!;
+    return { vectors, inputUnits, costUsd: inputUnits * price };
   }
 }

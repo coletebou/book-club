@@ -1,5 +1,6 @@
 import { type RequestListener, type ServerResponse, createServer } from 'node:http';
 import { type AddressInfo } from 'node:net';
+import { inspect } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GeminiEmbeddingsProvider } from '../src/cal/embeddings/gemini';
 import { OpenAiEmbeddingsProvider } from '../src/cal/embeddings/openai';
@@ -65,10 +66,13 @@ async function failureOf(run: Promise<unknown>): Promise<Error> {
   return Promise.race([failed, waiting]).finally(() => clearTimeout(timer));
 }
 
-const providers: [string, () => EmbeddingsProvider, (vectors: number[][]) => unknown][] = [
+/** A rejected key, as OpenAI words it: the message quotes part of the key, the codes say what is wrong. */
+const refusal = { error: { message: 'Incorrect API key provided: sk-ab**yz', type: 'invalid_request_error', code: 'invalid_api_key' } };
+
+const providers: [string, (key?: string) => EmbeddingsProvider, (vectors: number[][]) => unknown][] = [
   // OpenAI may answer out of order: each vector says which text it is for.
-  ['OpenAI', () => new OpenAiEmbeddingsProvider('k'), (vectors) => ({ data: vectors.map((embedding, index) => ({ embedding, index })).reverse() })],
-  ['Gemini', () => new GeminiEmbeddingsProvider('k'), (vectors) => ({ embeddings: vectors.map((values) => ({ values })) })],
+  ['OpenAI', (key = 'k') => new OpenAiEmbeddingsProvider(key), (vectors) => ({ data: vectors.map((embedding, index) => ({ embedding, index })).reverse() })],
+  ['Gemini', (key = 'k') => new GeminiEmbeddingsProvider(key), (vectors) => ({ embeddings: vectors.map((values) => ({ values })) })],
 ];
 
 describe.each(providers)('%s embeddings when the provider misbehaves', (name, make, answerOf) => {
@@ -82,15 +86,22 @@ describe.each(providers)('%s embeddings when the provider misbehaves', (name, ma
     const deadlines = cutDeadlines();
     answer = () => {};
     const failure = await failureOf(make().embed(['a']));
-    expect(failure.message).toBe(`${name} embeddings: no answer in 30 s`);
+    expect(failure.message).toBe(`${name} embeddings: no answer in 60 s`);
     expect(failure).toBeInstanceOf(RetryableEmbedError);
-    expect(deadlines).toEqual([30_000]);
+    expect(deadlines).toEqual([60_000]);
+  });
+
+  it('gives up on it just the same for a caller with a signal of its own that never calls it off', async () => {
+    cutDeadlines();
+    answer = () => {};
+    const failure = await failureOf(make().embed(['a'], new AbortController().signal));
+    expect(failure.message).toBe(`${name} embeddings: no answer in 60 s`);
   });
 
   it('counts the deadline over the answer’s body too', async () => {
     cutDeadlines();
     answer = (res) => void res.writeHead(200, { 'content-type': 'application/json' }).write('{');
-    expect((await failureOf(make().embed(['a']))).message).toBe(`${name} embeddings: no answer in 30 s`);
+    expect((await failureOf(make().embed(['a']))).message).toBe(`${name} embeddings: no answer in 60 s`);
   });
 
   it('ends with the caller’s own reason when the caller calls it off', async () => {
@@ -100,11 +111,19 @@ describe.each(providers)('%s embeddings when the provider misbehaves', (name, ma
     expect(await failureOf(make().embed(['a'], caller.signal))).toBe(reason);
   });
 
-  it('keeps what a refusal said out of its message, and in its cause', async () => {
-    answer = json(401, { error: { message: 'Incorrect API key provided: sk-ab**yz' } });
+  it('says why it was refused by the provider’s codes, in its cause, and repeats none of its prose', async () => {
+    answer = json(401, refusal);
     const failure = await failureOf(make().embed(['a']));
     expect(failure.message).toBe(`${name} embeddings failed: 401`);
-    expect((failure.cause as Error).message).toContain('Incorrect API key');
+    expect((failure.cause as Error).message).toBe('invalid_request_error, invalid_api_key');
+    expect(inspect(failure)).not.toContain('sk-ab');
+  });
+
+  it('repeats nothing of a request that could not be sent, which may quote the key', async () => {
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => Promise.reject(new TypeError(`cannot send ${url} ${JSON.stringify(init.headers)}`)));
+    const failure = await failureOf(make('fake-key').embed(['a']));
+    expect(failure.message).toBe(`${name} embeddings failed: the request could not be completed`);
+    expect(inspect(failure)).not.toContain('fake-key');
   });
 
   it.each<[string, (res: ServerResponse) => void]>([
@@ -118,21 +137,47 @@ describe.each(providers)('%s embeddings when the provider misbehaves', (name, ma
   });
 });
 
+it('refuses OpenAI’s answer when two vectors claim the same text', async () => {
+  answer = json(200, { data: [{ embedding: [1, 2], index: 0 }, { embedding: [3, 4], index: 0 }] });
+  const failure = await failureOf(new OpenAiEmbeddingsProvider('k').embed(['a', 'b']));
+  expect(failure.message).toBe('OpenAI embeddings failed: the answer was not one vector for each text');
+});
+
 describe('Cal’s shelf when the embeddings provider fails', () => {
-  it('shows the club that indexing failed, not what the provider said about the server’s key', async () => {
-    answer = json(401, { error: { message: 'Incorrect API key provided: sk-ab**yz' } });
-    const app = await makeTestApp({ CAL_TEST_FAKE_MODEL: 'true', CAL_EMBEDDING_PROVIDER: 'openai', OPENAI_API_KEY: 'test-only' });
+  /** Upload one item with this key set: what the club is then shown of it, and what the log says of its failure. */
+  async function uploadWith(key: string): Promise<{ shown: { status: string; error: string | null }[]; logged: string[] }> {
+    const app = await makeTestApp({ CAL_TEST_FAKE_MODEL: 'true', CAL_EMBEDDING_PROVIDER: 'openai', OPENAI_API_KEY: key });
     try {
+      const warn = vi.spyOn(app.ctx.log, 'warn');
       const { owner, club } = await setupOwner(app);
       await allowCal(owner);
       const upload = await owner.request({ method: 'POST', url: `/api/clubs/${club.id}/cal/shelf/upload?kind=txt&title=Guide`, headers: { 'content-type': 'text/plain' }, payload: new TextEncoder().encode('A study guide.') });
       expect(upload.statusCode).toBe(201);
       await app.settle();
-      expect(requests).toBe(1);
       const shelf = (await owner.get(`/api/clubs/${club.id}/cal/shelf`)).json<{ status: string; error: string | null }[]>();
-      expect(shelf.map(({ status, error }) => ({ status, error }))).toEqual([{ status: 'failed', error: 'OpenAI embeddings failed: 401' }]);
+      const logged = warn.mock.calls.map((call) => inspect(call, { depth: 6 })).filter((line) => line.includes('shelf indexing failed'));
+      return { shown: shelf.map(({ status, error }) => ({ status, error })), logged };
     } finally {
       await closeApp(app);
     }
+  }
+
+  it('shows the club that indexing failed, not what the provider said about the server’s key, and logs why', async () => {
+    answer = json(401, refusal);
+    const { shown, logged } = await uploadWith('test-only');
+    expect(requests).toBe(1);
+    expect(shown).toEqual([{ status: 'failed', error: 'OpenAI embeddings failed: 401' }]);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toContain('OpenAI embeddings failed: 401');
+    expect(logged[0]).toContain('invalid_api_key');
+    expect(logged[0]).not.toMatch(/sk-ab|study guide/);
+  });
+
+  it('neither shows nor logs a key that no header can carry, which fetch quotes when it refuses it', async () => {
+    const { shown, logged } = await uploadWith('fake-key\nX');
+    expect(requests).toBe(0);
+    expect(shown).toEqual([{ status: 'failed', error: 'OpenAI embeddings failed: the request could not be completed' }]);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).not.toContain('fake-key');
   });
 });

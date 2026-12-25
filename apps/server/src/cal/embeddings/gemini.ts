@@ -7,10 +7,23 @@ const PRICE_PER_TOKEN = 0.15 / 1_000_000;
 /**
  * For the whole request, its answer's body included. Indexing passes no signal of its own and runs one
  * job at a time, so a provider that never answered would hold up every book and shelf item behind it.
+ * A minute, since a full batch is no small request: 64 chunks (EMBED_BATCH_SIZE) of about 500 tokens,
+ * answered with megabytes of JSON at 3072 numbers a chunk, which a slow but healthy link must have time for.
  */
-const REQUEST_TIMEOUT_MS = 30_000;
+const REQUEST_TIMEOUT_MS = 60_000;
 
 const AnswerSchema = z.object({ embeddings: z.array(z.object({ values: z.array(z.number()).min(1) })) });
+
+/** The words a provider's refusal uses as codes (`invalid_api_key`, `INVALID_ARGUMENT`): its prose may quote the key or the text it was sent. */
+const CODES = /"([a-z]+(?:_[a-z]+)+|[A-Z]+(?:_[A-Z]+)+)"/g;
+
+function jsonOrNothing(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
 
 export class GeminiEmbeddingsProvider implements EmbeddingsProvider {
   readonly name = 'gemini';
@@ -21,8 +34,10 @@ export class GeminiEmbeddingsProvider implements EmbeddingsProvider {
   async embed(texts: readonly string[], signal?: AbortSignal): Promise<EmbedResult> {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${this.model}:batchEmbedContents?key=${this.apiKey}`;
     const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    let res: Response;
+    let text = '';
     try {
-      const res = await fetch(url, {
+      res = await fetch(url, {
         method: 'POST',
         signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
         headers: { 'content-type': 'application/json' },
@@ -30,22 +45,25 @@ export class GeminiEmbeddingsProvider implements EmbeddingsProvider {
           requests: texts.map((t) => ({ model: `models/${this.model}`, content: { parts: [{ text: t }] } })),
         }),
       });
-      if (res.status === 429 || res.status >= 500) throw new RetryableEmbedError(`Gemini embeddings: ${res.status}`);
-      if (!res.ok) {
-        // What it said goes in the cause, never the message: a shelf item shows its message to the whole club.
-        throw new Error(`Gemini embeddings failed: ${res.status}`, { cause: new Error((await res.text()).slice(0, 500)) });
-      }
-      const answer = AnswerSchema.safeParse(await res.json().catch((err: unknown) => {
-        if (!(err instanceof SyntaxError)) throw err;
-      }));
-      if (!answer.success || answer.data.embeddings.length !== texts.length) throw new Error('Gemini embeddings failed: the answer was not one vector for each text');
-      const body = answer.data;
-      const vectors = body.embeddings.map((e) => new Float32Array(e.values));
-      const inputUnits = texts.reduce((s, t) => s + Math.ceil(t.length / 4), 0);
-      return { vectors, inputUnits, costUsd: inputUnits * PRICE_PER_TOKEN };
+      if (res.status === 429 || res.status >= 500) await res.body?.cancel().catch(() => {});
+      else text = await res.text();
     } catch (err) {
-      if (deadline.aborted && !signal?.aborted) throw new RetryableEmbedError(`Gemini embeddings: no answer in ${REQUEST_TIMEOUT_MS / 1000} s`, { cause: err });
-      throw err;
+      signal?.throwIfAborted();
+      if (deadline.aborted) throw new RetryableEmbedError(`Gemini embeddings: no answer in ${REQUEST_TIMEOUT_MS / 1000} s`);
+      // Only what kind of failure it was, not even as a cause (a logged error's causes are logged too):
+      // fetch's own message for a key that no header can carry quotes the key.
+      const code = (err as { cause?: { code?: unknown } }).cause?.code;
+      throw new Error('Gemini embeddings failed: the request could not be completed', { cause: new Error(typeof code === 'string' ? code : err instanceof Error ? err.name : 'unknown') });
     }
+    if (res.status === 429 || res.status >= 500) throw new RetryableEmbedError(`Gemini embeddings: ${res.status}`);
+    if (!res.ok) {
+      const codes = [...text.matchAll(CODES)].map((match) => match[1]).join(', ').slice(0, 500);
+      throw new Error(`Gemini embeddings failed: ${res.status}`, codes ? { cause: new Error(codes) } : undefined);
+    }
+    const answer = AnswerSchema.safeParse(jsonOrNothing(text));
+    if (!answer.success || answer.data.embeddings.length !== texts.length) throw new Error('Gemini embeddings failed: the answer was not one vector for each text');
+    const vectors = answer.data.embeddings.map((e) => new Float32Array(e.values));
+    const inputUnits = texts.reduce((s, t) => s + Math.ceil(t.length / 4), 0);
+    return { vectors, inputUnits, costUsd: inputUnits * PRICE_PER_TOKEN };
   }
 }
