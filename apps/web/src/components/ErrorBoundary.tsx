@@ -32,7 +32,7 @@ export class ErrorBoundary extends Component<Props, State> {
   override componentDidCatch(error: Error, info: ErrorInfo): void {
     console.error('render error', error, info.componentStack);
     if (isStaleChunk(error)) {
-      let reloaded = false;
+      let reloaded: boolean;
       try {
         reloaded = sessionStorage.getItem(RELOADED_KEY) === location.pathname;
         sessionStorage.setItem(RELOADED_KEY, location.pathname);
