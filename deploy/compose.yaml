@@ -173,8 +173,10 @@ services:
       - "127.0.0.1:${BOOKCLUB_LIVEKIT_PORT:-7880}:7880"
       # Media cannot go through an HTTP reverse proxy: these two must be reachable from the
       # internet directly (docs/DEPLOY.md lists exactly these, and nothing else, as public).
-      - "${BOOKCLUB_LIVEKIT_TCP_PORT:-7881}:7881"
-      - "${BOOKCLUB_LIVEKIT_UDP_PORT:-7882}:7882/udp"
+      # The same port on both sides: LiveKit tells browsers to dial the port it listens on, which
+      # generate-config.sh sets from these same two variables.
+      - "${BOOKCLUB_LIVEKIT_TCP_PORT:-7881}:${BOOKCLUB_LIVEKIT_TCP_PORT:-7881}"
+      - "${BOOKCLUB_LIVEKIT_UDP_PORT:-7882}:${BOOKCLUB_LIVEKIT_UDP_PORT:-7882}/udp"
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     logging: *logging
