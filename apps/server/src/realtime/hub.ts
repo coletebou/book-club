@@ -134,6 +134,8 @@ export class Hub {
       const result = ClientMessageSchema.safeParse(JSON.parse(raw));
       if (!result.success) throw new Error('invalid message');
       parsed = result.data;
+      // `voiceRoomName` throws without the id, and a throw past here is uncaught: it ends the process.
+      if ('room' in parsed && parsed.room === 'adhoc' && !parsed.adhocId) throw new Error('invalid message');
     } catch {
       this.send(conn, { type: 'error', message: 'Invalid message.' });
       return;
