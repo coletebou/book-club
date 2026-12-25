@@ -1,4 +1,4 @@
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { bodyTextWithBreaks, buildPublication } from '@bookclub/epub';
@@ -532,6 +532,20 @@ describe('an audiobook and a PDF lined up through the EPUB, whichever of them th
     expect(epub.alignment.method).toBe('forced');
     expect(recordOf(c.t, pdf)).toMatchObject({ method: 'forced', printed: { editionId: epub.id } });
     await exactBothWays(bookId);
+  });
+
+  it('a PDF whose kept text cannot be read holds up no audiobook of its book, though the timeline rests on the PDF', async () => {
+    const alice = await aliceWith(c, new Uint8Array(readFileSync(ALICE_PDF)), { pdfFirst: true, title: 'PDF damaged' });
+    await uploadBook(c.owner, c.club.id, 'audio', LIBRIVOX.files, { title: 'PDF damaged', author: 'Lewis Carroll', bookId: alice.book.id });
+    await c.t.settle();
+    writeFileSync(c.t.ctx.storage.pubFile(alice.pdf.id, PRINTED_FILE)!, 'not json');
+    await transcribe(c, alice.book.id);
+    const { book, epub, pdf } = await refreshed(c, alice.book.id);
+    expect(book.referenceEditionId).toBe(pdf.id);
+    // The PDF is lined up first, and fails; the text keeps the map it had from it.
+    await expect(alignBook(c.t.ctx, book.id)).rejects.toThrow('cannot be read');
+    expect(recordOf(c.t, epub)).toMatchObject({ method: 'forced', printed: { editionId: pdf.id } });
+    expect(book.editions.find((e) => e.kind === 'audio')!.readAlong).toMatchObject({ textEditionId: epub.id });
   });
 });
 

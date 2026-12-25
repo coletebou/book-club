@@ -719,7 +719,8 @@ async function alignPrintedPair(ctx: AppContext, book: BookRow, pdf: EditionRow,
 /**
  * Bring a book's read-alongs up to date with its editions: every audiobook with a transcript, and
  * every PDF whose printed text its ingest kept, is lined up with the book's text; anything refined
- * for a text, transcript or PDF that is gone gets its chapter map back.
+ * for a text, transcript or PDF that is gone gets its chapter map back. One that fails keeps what it
+ * had and holds up none of the others: the first failure is thrown once they have all had their turn.
  */
 export async function alignBook(ctx: AppContext, bookId: string): Promise<void> {
   const book = bookById(ctx.db, bookId);
@@ -737,6 +738,7 @@ export async function alignBook(ctx: AppContext, bookId: string): Promise<void> 
   // on); any other edition still refined by an alignment that is gone gets its chapter map back.
   const refining = new Set(text ? [...audios, ...pdfs].map((e) => (book.reference_edition_id === e.id ? text.id : e.id)) : []);
   for (const e of editions) if (!refining.has(e.id)) restoreChapterMap(ctx, book, e);
+  let failed: Error | undefined;
   if (text) {
     // The format the timeline rests on first: it refines the text, which the others are then
     // lined up against, read afresh each time (not the copy from before the first alignment).
@@ -745,11 +747,18 @@ export async function alignBook(ctx: AppContext, bookId: string): Promise<void> 
       const freshText = editionById(ctx.db, text.id);
       const freshOther = editionById(ctx.db, other.id);
       if (!freshText || !freshOther) continue;
-      if (freshOther.kind === 'audio') await alignPair(ctx, book, freshOther, freshText);
-      else await alignPrintedPair(ctx, book, freshOther, freshText);
+      try {
+        if (freshOther.kind === 'audio') await alignPair(ctx, book, freshOther, freshText);
+        else await alignPrintedPair(ctx, book, freshOther, freshText);
+      } catch (err) {
+        const error = err instanceof Error ? err : new Error(String(err));
+        failed ??= error;
+        ctx.log.warn({ bookId: book.id, editionId: other.id, text: text.id, err: error.message }, 'an edition could not be lined up with the text');
+      }
     }
   }
   ctx.hub.publish(book.club_id, () => ({ type: 'book:changed', clubId: book.club_id, bookId: book.id }));
+  if (failed) throw failed;
 }
 
 /** The sentences one track of an audiobook reads, with their text, for following along. */
