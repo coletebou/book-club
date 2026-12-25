@@ -197,6 +197,14 @@ describe('draftFromFiles', () => {
     expect(draft.tracks.map((t) => t.title)).toEqual(['The Landing', 'The Bellman’s Speech']);
   });
 
+  it('keeps the whole folder name where it has a full stop in it: a folder has no extension', async () => {
+    const audio = untaggedMp3();
+    const jekyll = await draftFromFiles([file('01 - Story of the Door.mp3', audio, 'The Strange Case of Dr. Jekyll and Mr. Hyde')]);
+    expect(jekyll).toMatchObject({ title: 'The Strange Case of Dr. Jekyll and Mr. Hyde', author: '' });
+    const wells = await draftFromFiles([file('01 - Introduction.mp3', audio, 'The Time Machine - H. G. Wells')]);
+    expect(wells).toMatchObject({ title: 'The Time Machine', author: 'H. G. Wells' });
+  });
+
   it('keeps a damaged track, named from its file, beside the readable ones', async () => {
     const dir = 'The Synthetic Tale';
     const draft = await draftFromFiles([fixture('audio/synthetic/01 - The Beginning.mp3', dir), file('07 - The Tea Party.mp3', new TextEncoder().encode('not audio at all'), dir)]);

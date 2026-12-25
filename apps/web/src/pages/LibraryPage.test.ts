@@ -1,6 +1,21 @@
-import type { BookSummary, MemberProgress } from '@bookclub/shared';
-import { describe, expect, it } from 'vitest';
-import { lastRead, orderBooks, readingOn } from './LibraryPage';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { createElement } from 'react';
+import { MemoryRouter, Route, Routes } from 'react-router';
+import type { BookSummary, ClubDetail, MemberProgress } from '@bookclub/shared';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ApiError, api } from '../lib/api';
+import { keys } from '../lib/queries';
+
+// Every question asked here is answered yes: the dialog has its own tests (confirm.test.tsx).
+vi.mock('../lib/confirm', () => ({ confirmAction: () => Promise.resolve(true) }));
+
+import { LibraryPage, lastRead, orderBooks, readingOn } from './LibraryPage';
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 const progress = (userId: string, updatedAt: string | null): MemberProgress => ({
   userId,
@@ -113,5 +128,37 @@ describe('the book you read last', () => {
       book('book_you_read_today', '2026-02-01T00:00:00.000Z', ['2026-10-23T09:00:00.000Z']),
     ];
     expect(lastRead(books, 'user_0')?.book.id).toBe(orderBooks(books, 'user_0')[0]!.id);
+  });
+});
+
+describe('Up next on the club page', () => {
+  it('says so when marking it as done fails', async () => {
+    const at = '2026-10-01T00:00:00.000Z';
+    const club: ClubDetail = {
+      id: 'club_1',
+      name: 'Tuesday Readers',
+      description: '',
+      role: 'owner',
+      memberCount: 1,
+      bookCount: 0,
+      upNext: { nominationId: 'nom_0', roundId: 'round_0', title: 'Circe', author: null, link: null, pitch: null, setAt: at },
+      members: [],
+      invite: null,
+      createdAt: at,
+      plan: { name: 'free', until: null, storage: { usedBytes: 0, maxBytes: null }, members: { count: 1, max: null }, proUrl: null },
+    };
+    vi.spyOn(api, 'club').mockResolvedValue(club);
+    vi.spyOn(api, 'books').mockResolvedValue([]);
+    vi.spyOn(api, 'chatUnread').mockResolvedValue({ clubId: 'club_1', unread: 0 });
+    const request = vi.spyOn(api, 'clearUpNext').mockRejectedValue(new ApiError(500, 'internal', 'That did not go through.'));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(keys.session, { user: { id: 'user_ana', displayName: 'Ana', email: null, color: '#FF6B6B', source: 'local' }, setupRequired: false, upstream: null });
+    const page = createElement(Route, { path: '/clubs/:clubId', element: createElement(LibraryPage) });
+    const router = createElement(MemoryRouter, { initialEntries: ['/clubs/club_1'] }, createElement(Routes, null, page));
+    render(createElement(QueryClientProvider, { client: qc }, router));
+
+    fireEvent.click(await screen.findByTestId('up-next-clear'));
+    expect((await screen.findByRole('alert')).textContent).toBe('That did not go through.');
+    expect(request).toHaveBeenCalledTimes(1);
   });
 });

@@ -66,7 +66,9 @@ export function orderTracks(files: readonly File[]): File[] {
 
 /** "Alice in Wonderland - Lewis Carroll" → title and author, for folders without tags. */
 export function guessFromName(name: string): { title: string; author: string } {
-  const base = name.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').trim();
+  // Only a book file's extension goes: a folder's name may have a full stop of its own ("… and Mr. Hyde").
+  const isFile = /\.(epub|pdf)$/i.test(name) || AUDIO_EXT.test(name);
+  const base = (isFile ? name.replace(/\.[^.]+$/, '') : name).replace(/[_]+/g, ' ').trim();
   const parts = base.split(/\s+[-–—]\s+/);
   if (parts.length >= 2) return { title: parts[0]!.trim(), author: parts.slice(1).join(' - ').trim() };
   return { title: base, author: '' };

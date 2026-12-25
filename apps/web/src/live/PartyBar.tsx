@@ -79,6 +79,8 @@ export function PartyBar({ bookId, editionId }: { bookId: string; editionId: str
       await api.leaveParty(bookId);
       qc.setQueryData<typeof party>(keys.party(bookId), (p) => p ? { ...p, members: p.members.filter((m) => m.userId !== selfId) } : null);
       await qc.invalidateQueries({ queryKey: keys.party(bookId) });
+    } catch (err) {
+      toast.show(err instanceof Error ? err.message : 'Could not leave the party.', 'error');
     } finally {
       setBusy(false);
     }

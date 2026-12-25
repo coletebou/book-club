@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { type MouseEvent, memo } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { SKIP_BACK_SECONDS, formatDuration } from '@bookclub/shared';
 import { coverSrc } from '../components/BookCard';
@@ -33,8 +33,9 @@ export const MiniPlayer = memo(function MiniPlayer({ footer = false, onPlay }: {
   const opens = text ? 'open the book' : 'open the player';
   const playLabel = roomNeedsPlayTap ? 'Play on this device' : transportPlaying ? 'Pause' : 'Play';
   /** The book opens at the narrator's locally saved place, as with Show the text (D197, D309). */
-  const open = (e: { preventDefault: () => void }) => {
-    if (!text) return;
+  const open = (e: MouseEvent) => {
+    // A click for a new tab or window is the browser's, as on any link.
+    if (!text || e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     e.preventDefault();
     void audio
       .saveNow({ waitForOutbox: false })

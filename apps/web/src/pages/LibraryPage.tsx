@@ -4,6 +4,7 @@ import { Link, useParams } from 'react-router';
 import type { BookSummary, Member, MemberProgress } from '@bookclub/shared';
 import { BookCard } from '../components/BookCard';
 import { ContinueBanner } from '../components/ContinueBanner';
+import { FormError } from '../components/Form';
 import { Icon } from '../components/Icon';
 import { InstallHint } from '../components/InstallHint';
 import { UpNextCard } from '../components/NextBook';
@@ -166,6 +167,7 @@ export function LibraryPage() {
           }
         />
       ) : null}
+      {club.data?.upNext ? <FormError error={clearUpNext.error} /> : null}
 
       {/* The book you read last, one tap from opening the app (INTENT: "He taps the book. It opens
           exactly where he stopped."), on the first screen whatever the phone. */}
