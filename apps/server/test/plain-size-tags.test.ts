@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseFile } from 'music-metadata';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { readTrack } from '../src/ingest/track-worker';
+import { FIXTURES, bookDetail, closeApp, makeTestApp, setupOwner, uploadBook } from './helpers';
 
 /*
  * An MP3 whose ID3v2.4 tag has its frame sizes as plain numbers, as older iTunes versions wrote
@@ -23,12 +24,11 @@ function plainFrame(id: string, content: Uint8Array): Buffer {
 }
 const utf8 = (text: string) => Buffer.concat([Buffer.from([3]), Buffer.from(text, 'utf8')]);
 
-let dir: string;
-let file: string;
-beforeAll(() => {
+/** The track: an album, a cover, and after them the title and the author. */
+function trackWith(cover: Uint8Array): Buffer {
   const body = Buffer.concat([
     plainFrame('TALB', utf8('Album')),
-    plainFrame('APIC', Buffer.concat([Buffer.from([0]), Buffer.from('image/jpeg\0', 'latin1'), Buffer.from([3, 0]), COVER])),
+    plainFrame('APIC', Buffer.concat([Buffer.from([0]), Buffer.from('image/jpeg\0', 'latin1'), Buffer.from([3, 0]), cover])),
     plainFrame('TIT2', utf8('The title')),
     plainFrame('TPE1', utf8('Author')),
   ]);
@@ -37,9 +37,15 @@ beforeAll(() => {
   // Fifty silent MPEG frames: 128 kbit/s at 44.1 kHz, 417 bytes each.
   const mpeg = Buffer.alloc(417);
   mpeg.set([0xff, 0xfb, 0x90, 0x64]);
+  return Buffer.concat([header, body, ...Array.from({ length: 50 }, () => mpeg)]);
+}
+
+let dir: string;
+let file: string;
+beforeAll(() => {
   dir = mkdtempSync(path.join(tmpdir(), 'bookclub-plain-size-'));
   file = path.join(dir, 'track.mp3');
-  writeFileSync(file, Buffer.concat([header, body, ...Array.from({ length: 50 }, () => mpeg)]));
+  writeFileSync(file, trackWith(COVER));
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -54,4 +60,23 @@ it('a track tagged so keeps its title, author and whole cover', async () => {
   if (!('track' in reply)) throw new Error(reply.error);
   expect(reply.track).toMatchObject({ title: 'The title', artist: 'Author', album: 'Album' });
   expect(Buffer.from(reply.track.picture!.data).equals(COVER)).toBe(true);
+});
+
+it('uploaded as an audiobook, it is named by its title, and its author and cover are kept', async () => {
+  const t = await makeTestApp();
+  try {
+    const { owner, club } = await setupOwner(t);
+    const cover = readFileSync(path.join(FIXTURES, 'audio/alice-tiny/Alice_in_Wonderland.jpg'));
+    const { bookId, editionId } = await uploadBook(owner, club.id, 'audio', [{ name: '01.mp3', bytes: trackWith(cover), type: 'audio/mpeg', role: 'track' }]);
+    await t.settle();
+    const book = await bookDetail(owner, bookId);
+    const audio = book.editions.find((e) => e.kind === 'audio')!;
+    expect(audio.status).toBe('ready');
+    expect(audio.tracks.map((track) => track.title)).toEqual(['The title']);
+    expect(book.hasCover).toBe(true);
+    const meta = JSON.parse(t.ctx.db.get<{ meta_json: string }>('SELECT meta_json FROM editions WHERE id = ?', [editionId])!.meta_json) as Record<string, unknown>;
+    expect(meta).toMatchObject({ album: 'Album', artist: 'Author' });
+  } finally {
+    await closeApp(t);
+  }
 });
