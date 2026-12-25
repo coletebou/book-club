@@ -38,7 +38,7 @@ import { catchUpTo, textFor } from '../lib/two-formats';
 import { allowAudioOnly, readAlongFromListen } from './allow-audio-only';
 import { useClubPresence } from '../lib/realtime';
 import { splitThreads, useSheetComments } from '../lib/threads';
-import { type ChapterEndInfo, FinishedCard, MarkerSheet, StopOrChapterEndCard, chapterEndInfo, firstTimeAtEnd } from '../reader/panels';
+import { ChatSheetButton, type ChapterEndInfo, FinishedCard, MarkerSheet, StopOrChapterEndCard, chapterEndInfo, firstTimeAtEnd } from '../reader/panels';
 import { type Heard, followListening } from './arrival';
 import { audioLocatorOf, chapterAt, chapterNamedAt, chaptersInTrack, trackName, unitIndexAtM } from './tracks';
 import { ListeningChapterList, UpcomingChapter } from './ListeningChapterList';
@@ -409,14 +409,7 @@ export default function ListenPage() {
           <Icon name="toc" />
         </button>
         {!narrowPlayer ? (
-          <button type="button" className="icon-btn chat-sheet-btn" aria-label="Open the club's chat and voice" data-testid="open-chat-sheet" onClick={() => setChatOpen(true)}>
-            <Icon name="comment" />
-            {chatUnread.data && chatUnread.data.unread > 0 ? (
-              <span className="badge" data-testid="chat-unread-badge">
-                {chatUnread.data.unread}
-              </span>
-            ) : null}
-          </button>
+          <ChatSheetButton unread={chatUnread.data?.unread ?? 0} onOpen={() => setChatOpen(true)} />
         ) : null}
         {cal.enabled && cal.clubId && !narrowPlayer ? (
           <button type="button" className="icon-btn" aria-label={askByVoice ? 'Ask Cal by voice' : 'Ask Cal'} title={askByVoice ? 'Ask Cal by voice' : 'Ask Cal'} data-testid="cal-launcher" onClick={() => openCal(cal.clubId!, b.id, { voice: askByVoice })}>
@@ -529,7 +522,7 @@ export default function ListenPage() {
 
         <div className="listen-tools">
           {narrowPlayer ? (
-            <button type="button" className="btn btn-small" aria-label="Open the club's chat and voice" data-testid="open-chat-sheet" onClick={() => setChatOpen(true)}>
+            <button type="button" className="btn btn-small" aria-label={chatUnread.data && chatUnread.data.unread > 0 ? `Open the club's chat and voice, ${chatUnread.data.unread} unread` : "Open the club's chat and voice"} data-testid="open-chat-sheet" onClick={() => setChatOpen(true)}>
               <Icon name="comment" size={16} /> Chat
               {chatUnread.data && chatUnread.data.unread > 0 ? (
                 <span className="badge" data-testid="chat-unread-badge">
