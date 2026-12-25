@@ -1,6 +1,8 @@
 /*
- * ID3v2 tags, read here where music-metadata's reading falls short: a tag unsynchronised as a
- * whole. ID3v2.2 and 2.3 unsynchronise everything after a tag's header (a zero byte goes in after
+ * ID3v2 tags, read here where music-metadata's reading falls short: an ID3v2.4 tag whose frame
+ * sizes are plain numbers (frameSize4), and a tag unsynchronised as a whole.
+ *
+ * ID3v2.2 and 2.3 unsynchronise everything after a tag's header (a zero byte goes in after
  * every FF that could pass for the start of an MPEG frame, and after every FF 00), while a frame's
  * size counts its bytes as they were before. music-metadata (12.2.3, and 12.3.0 too) walks such a
  * tag's frames where they lie, so the first zero put in ends the tag for it ("Non-zero bytes found
@@ -237,9 +239,15 @@ function paddingStart(body: Uint8Array): number {
 
 /**
  * The size of the ID3v2.4 frame at `at`: syncsafe, as the specification has it, unless only the
- * same four bytes read as a plain number lead to another frame or to the end of the frames. Older
- * iTunes versions wrote 2.4 tags with 2.3's plain sizes; the two differ from 128 bytes up, so such
- * a tag's picture was cut short and the frames after it lost.
+ * same four bytes read as a plain number lead on. Older iTunes versions wrote 2.4 tags with 2.3's
+ * plain sizes; the two differ from 128 bytes up, so such a tag's picture was cut short and the
+ * frames after it lost.
+ *
+ * Either reading leads on when it ends at another frame or at the tag's end. At the padding, the
+ * syncsafe one may end anywhere (a frame's own last zeros look like padding), but the plain one
+ * only where the padding starts: a sound frame with bytes that are no frame after it would
+ * otherwise be read on through them, its plain size being the larger and the padding easy to hit.
+ * So a last frame of plain size that itself ends in zeros, before padding, is not made out.
  */
 function frameSize4(body: Uint8Array, at: number, paddingAt: number): number | null {
   const size = syncsafe(body, at + 4);
@@ -247,7 +255,7 @@ function frameSize4(body: Uint8Array, at: number, paddingAt: number): number | n
   if (size === plain) return size;
   const leadsOn = (n: number) => {
     const next = at + 10 + n;
-    if (next >= paddingAt) return next <= body.length;
+    if (next >= paddingAt) return next === body.length || next === paddingAt || (n === size && next < body.length);
     // Four letters inside a picture can pass for a frame's id: its size has to fit in the tag too.
     return frameId(body, next, 4) !== null && next + 10 + (syncsafe(body, next + 4) ?? u32(body, next + 4)) <= body.length;
   };

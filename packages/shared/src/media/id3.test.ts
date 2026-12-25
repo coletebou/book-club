@@ -288,7 +288,7 @@ describe('readId3v2', () => {
     });
 
     describe('frame sizes written as plain numbers, as older iTunes versions wrote them', () => {
-      // frame3 writes the size so. 176 is what 304 (00 00 01 30) says read as syncsafe; 5000 (00 00 13 88) is not syncsafe at all.
+      // frame3 writes the size so. 176 is what 304 (00 00 01 30) says read as syncsafe; the 5014 of a frame with a picture of 5000 (00 00 13 96) is not syncsafe at all.
       const photo = (length: number) => Buffer.concat([JPEG, Buffer.alloc(length - JPEG.length, 0x55)]);
       const plainTag = (length: number, options?: TagOptions) => tag(4, [frame3('TALB', utf16Text('Album')), frame3('APIC', apic('image/jpeg', 3, photo(length))), frame3('TIT2', utf16Text('Title')), frame3('TPE1', utf16Text('Artist'))], options);
 
@@ -324,6 +324,13 @@ describe('readId3v2', () => {
         // Bytes that are no frame after it: still the specification's size.
         const junk = readId3v2(tag(4, [frame4('APIC', apic('image/jpeg', 3, photo(5000))), latin1('ti t')]));
         expect(Buffer.from(junk!.picture!.data).equals(photo(5000))).toBe(true);
+      });
+
+      it('does not read a sound frame on into bytes that are no frame, its size read as a plain number ending in the padding', () => {
+        // 200 bytes (syncsafe 00 00 01 48) of title: its encoding and 199 letters. Read as a plain number the size is 328, which ends 116 bytes into the padding.
+        const title = Buffer.concat([latin1('TIT2'), bytes(0x00, 0x00, 0x01, 0x48, 0, 0), bytes(0), latin1('A'.repeat(199))]);
+        const noFrame = Buffer.concat([latin1('TCP\0'), bytes(0, 0, 0, 2, 0, 0), bytes(0, 0x78)]);
+        expect(readId3v2(tag(4, [title, noFrame], { padding: 200 }))!.title).toBe('A'.repeat(199));
       });
     });
   });
