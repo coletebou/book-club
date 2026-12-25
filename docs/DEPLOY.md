@@ -859,10 +859,11 @@ DRILL PASSED in 60s
 ## Checks and automatic deploys
 
 **Checks.** `.github/workflows/check.yml` runs on GitHub-hosted runners (`ubuntu-latest`) for every
-pull request, and is reused by the deploy workflow for master. It installs the frozen lockfile, runs
+pull request, and is reused by the deploy workflow for master. It checks that no decision or
+migration number is used twice, installs the frozen lockfile, runs
 `oxlint` with its type-aware rules (D231), sequential TypeScript checks, every non-E2E test suite,
-the OTA classifier's tests, the recogniser tools' tests and the deployment script's
-scratch-repository regression tests.
+the OTA classifier's and the numbering check's tests, the recogniser tools' tests, the deployment
+script's scratch-repository regression tests and the test that keeps provider keys out of the dev stack.
 Browser E2E (`e2e.yml`, run by hand: the demo stack and Playwright on a GitHub-hosted runner),
 coverage and a native archive remain separate developer/release tasks, not this basic gate.
 
