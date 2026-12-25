@@ -111,6 +111,8 @@ export class Realtime {
     if (this.pongTimer) clearTimeout(this.pongTimer);
     this.socket?.close();
     this.socket = null;
+    // Its onclose comes later and is ignored, the socket being no longer ours: say so here.
+    this.connected = false;
     this.presence.clear();
     this.voice.clear();
     this.emit();

@@ -433,6 +433,19 @@ describe('Realtime', () => {
     expect(FakeSocket.all).toHaveLength(1);
   });
 
+  it('is not connected once stopped, nor when started again until the new socket opens', () => {
+    const first = connected();
+    rt.stop();
+    expect(rt.connected).toBe(false);
+    rt.start();
+    expect(FakeSocket.all).toHaveLength(2);
+    // The browser reports the old socket closed only now.
+    first.drop();
+    expect(rt.connected).toBe(false);
+    FakeSocket.last.open();
+    expect(rt.connected).toBe(true);
+  });
+
   it('lets go of the socket at once when the browser goes offline, forgetting presence, and connects again online', () => {
     const socket = connected();
     socket.receive({ type: 'presence', clubId: 'club_123', members: [member('user_ana')] });
