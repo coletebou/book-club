@@ -46,6 +46,18 @@ describe('party bar explicit book binding', () => {
   });
 });
 
+describe('party bar leaving', () => {
+  it('says why leaving failed, and lets the member try again', async () => {
+    const qc = mount({ ...p, members: [self, friend] });
+    vi.spyOn(api, 'leaveParty').mockRejectedValue(new Error('The club server did not answer.'));
+    fireEvent.click(screen.getByTestId('party-leave'));
+    expect(screen.getByTestId<HTMLButtonElement>('party-leave').disabled).toBe(true);
+    expect((await screen.findByTestId('toast')).textContent).toBe('The club server did not answer.');
+    await waitFor(() => expect(screen.getByTestId<HTMLButtonElement>('party-leave').disabled).toBe(false));
+    qc.clear();
+  });
+});
+
 describe('party bar join/start responses are fenced by hub events', () => {
   it('a delayed start response does not resurrect a party the hub has since ended', async () => {
     const qc = mount(null);
