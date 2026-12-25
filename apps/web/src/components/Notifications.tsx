@@ -52,6 +52,7 @@ export function NotificationBell() {
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const wrap = useRef<HTMLSpanElement>(null);
+  const bell = useRef<HTMLButtonElement>(null);
   const unread = list.data?.unread ?? 0;
 
   const markAllRead = () => {
@@ -65,13 +66,17 @@ export function NotificationBell() {
       className="bell"
       ref={wrap}
       onKeyDown={(e) => {
-        if (e.key === 'Escape') setOpen(false);
+        if (e.key !== 'Escape') return;
+        // Before the panel goes, taking a focused link (and the keyboard's place) with it.
+        bell.current?.focus();
+        setOpen(false);
       }}
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false);
       }}
     >
       <button
+        ref={bell}
         type="button"
         className="icon-btn"
         aria-label={unread ? `Notifications, ${unread} new` : 'Notifications'}
