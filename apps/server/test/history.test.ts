@@ -190,6 +190,22 @@ describe('your history, kept by the server (D191)', () => {
     expect(entries[0]).toEqual(expect.objectContaining({ startedAt: start, endedAt: start + msOf(SIX), activeMs: msOf(SIX), from: audioAt(0, 0), to: spans[5]!.to }));
   });
 
+  it('a late report that fills the gap between two sittings makes them one, not shown again on the next page', async () => {
+    const c = await reader();
+    const start = Date.now() - 3 * 3600_000;
+    const minutes = 60_000;
+    // Fifteen minutes apart: two sittings, until what was heard halfway between them arrives.
+    await listen(c, heard(SIX, start));
+    await listen(c, heard(SIX, start + 15 * minutes));
+    expect((await history(c)).entries).toHaveLength(2);
+    await listen(c, heard(SIX, start + 7.5 * minutes));
+    const url = `/api/books/${book.id}/history?limit=1`;
+    const first = await history(c, url);
+    expect(first.entries).toEqual([expect.objectContaining({ startedAt: start, endedAt: start + 15 * minutes + msOf(SIX), activeMs: 3 * msOf(SIX) })]);
+    expect(first.next).toBe(first.entries[0]!.endedAt);
+    expect((await history(c, `${url}&before=${first.next}`)).entries).toEqual([]);
+  });
+
   it('a book opened and closed is not a line; a look is never history (it reports nothing read)', async () => {
     const c = await reader();
     const at = Date.now() - 60_000;

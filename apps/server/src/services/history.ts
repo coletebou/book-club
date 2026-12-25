@@ -313,7 +313,17 @@ export function recordHistory(db: Db, userId: string, book: BookRow, edition: Ed
         [userId, book.id, edition.id, device, p.since - SITTING_GAP_MS, p.at + SITTING_GAP_MS],
       );
       const row = candidates.find((r) => continues(sittingOf(r), p, kind));
-      save(db, row?.id ?? newId(), key, fold(row ? sittingOf(row) : null, p, kind));
+      let sitting = fold(row ? sittingOf(row) : null, p, kind);
+      let id = row?.id;
+      // A late stretch may fill the gap between two sittings: kept as two, they would be shown as
+      // one, and the earlier again on the next page of history (D191).
+      for (const other of candidates) {
+        if (other === row || !mergeable(sitting, sittingOf(other), kind)) continue;
+        sitting = merge(sitting, sittingOf(other), kind);
+        if (id === undefined) id = other.id;
+        else db.exec('DELETE FROM reading_sessions WHERE id = ?', [other.id]);
+      }
+      save(db, id ?? newId(), key, sitting);
     }
   });
 }
