@@ -105,15 +105,22 @@ export function locatorToM(geometry: EditionGeometry, locator: Locator): number 
 }
 
 /**
+ * How far short of a unit's start (in characters, pages or milliseconds) still counts as on it: a
+ * place that has been through the timeline comes back with floating-point noise.
+ */
+const BOUNDARY_EPSILON = 1e-6;
+
+/**
  * Index of the unit containing m: the last unit whose start is <= m. A position exactly on a
- * boundary belongs to the unit that starts there (the start of the next page or track).
+ * boundary, give or take BOUNDARY_EPSILON, belongs to the unit that starts there (the start of the
+ * next page or track).
  */
 function unitForM(starts: readonly number[], m: number): number {
   let lo = 0;
   let hi = starts.length - 2;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
-    if (starts[mid]! <= m) lo = mid;
+    if (starts[mid]! <= m + BOUNDARY_EPSILON) lo = mid;
     else hi = mid - 1;
   }
   return lo;
@@ -128,19 +135,19 @@ export function mToLocator(geometry: EditionGeometry, m: number): Locator {
       if (geometry.sectionLengths.length === 0) return { kind: 'epub', section: 0, offset: 0 };
       const starts = prefixSums(geometry.sectionLengths);
       const section = unitForM(starts, x);
-      const offset = Math.round(x - starts[section]!);
+      const offset = Math.max(0, Math.round(x - starts[section]!));
       return { kind: 'epub', section, offset: Math.min(offset, geometry.sectionLengths[section]!) };
     }
     case 'pdf': {
       if (geometry.pageCount === 0) return { kind: 'pdf', page: 0, y: 0 };
-      const page = Math.min(Math.floor(x), geometry.pageCount - 1);
-      return { kind: 'pdf', page, y: Math.min(1, x - page) };
+      const page = Math.min(Math.floor(x + BOUNDARY_EPSILON), geometry.pageCount - 1);
+      return { kind: 'pdf', page, y: Math.min(1, Math.max(0, x - page)) };
     }
     case 'audio': {
       if (geometry.trackDurationsMs.length === 0) return { kind: 'audio', track: 0, ms: 0 };
       const starts = prefixSums(geometry.trackDurationsMs);
       const track = unitForM(starts, x);
-      return { kind: 'audio', track, ms: Math.min(x - starts[track]!, geometry.trackDurationsMs[track]!) };
+      return { kind: 'audio', track, ms: Math.min(Math.max(0, x - starts[track]!), geometry.trackDurationsMs[track]!) };
     }
   }
 }
