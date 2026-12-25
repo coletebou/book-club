@@ -2,6 +2,7 @@ import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router';
 import type { NextBookState } from '@bookclub/shared';
+import { FormError } from '../components/Form';
 import { Icon } from '../components/Icon';
 import { CloseRoundControl, HistoryList, NominationCard, NominationForm, formFromNomination } from '../components/NextBook';
 import { useToast } from '../components/Toasts';
@@ -143,6 +144,7 @@ export function NextBookPage() {
               Mark as done
             </button>
           ) : null}
+          <FormError error={clearUpNext.error} />
         </section>
       ) : null}
 
@@ -157,6 +159,7 @@ export function NextBookPage() {
         </div>
 
         <NominationForm key={formKey} submitLabel="Nominate" busy={nominate.isPending} error={nominate.error} onSubmit={(body) => nominate.mutate(body)} />
+        <FormError error={withdraw.error ?? vote.error ?? unvote.error ?? openRound.error} />
 
         {round ? (
           <>

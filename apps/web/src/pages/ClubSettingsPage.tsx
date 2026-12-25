@@ -154,6 +154,7 @@ export function ClubSettingsPage() {
             Replace invite link
           </button>
         </div>
+        <FormError error={rotate.error} />
       </section>
       <section className="card stack" aria-labelledby="people-title">
         <h2 id="people-title">Members</h2>
