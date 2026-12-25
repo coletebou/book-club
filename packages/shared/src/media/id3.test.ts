@@ -178,6 +178,15 @@ describe('id3v2ReadAgain', () => {
     expect(id3v2ReadAgain(header(0), [])).toBe(false);
     expect(id3v2ReadAgain(header(0), [{ message: 'Invalid ID3v2.3 frame-header-ID: abcd' }])).toBe(false);
   });
+
+  it('reads an ID3v2.4 tag again when music-metadata ran past its end, its frame sizes being plain numbers', () => {
+    const v4 = id3v2Header(Buffer.concat([latin1('ID3'), bytes(4, 0, 0), syncsafe(100)]))!;
+    const ranPast = [{ message: 'Illegal ID3v2 tag length' }];
+    expect(id3v2ReadAgain(v4, ranPast)).toBe(true);
+    expect(id3v2ReadAgain(v4, [])).toBe(false);
+    // ID3v2.3's sizes are plain numbers for every reader: one running past the tag is a tag cut short.
+    expect(id3v2ReadAgain(header(0), ranPast)).toBe(false);
+  });
 });
 
 describe('readId3v2', () => {
@@ -276,6 +285,46 @@ describe('readId3v2', () => {
     it('steps over an extended header', () => {
       const extended = Buffer.concat([syncsafe(6), bytes(1, 0)]);
       expect(readId3v2(tag(4, [extended, frame4('TIT2', utf16Text('Title'))], { flags: 0x40 }))).toMatchObject({ title: 'Title', truncated: false });
+    });
+
+    describe('frame sizes written as plain numbers, as older iTunes versions wrote them', () => {
+      // frame3 writes the size so. 176 is what 304 (00 00 01 30) says read as syncsafe; 5000 (00 00 13 88) is not syncsafe at all.
+      const photo = (length: number) => Buffer.concat([JPEG, Buffer.alloc(length - JPEG.length, 0x55)]);
+      const plainTag = (length: number, options?: TagOptions) => tag(4, [frame3('TALB', utf16Text('Album')), frame3('APIC', apic('image/jpeg', 3, photo(length))), frame3('TIT2', utf16Text('Title')), frame3('TPE1', utf16Text('Artist'))], options);
+
+      it('reads the whole picture and the frames after it', () => {
+        for (const length of [290, 5000, 40_000]) {
+          for (const padding of [0, 5, 1000]) {
+            const read = readId3v2(plainTag(length, { padding }));
+            expect(read, `${length}, padding ${padding}`).toMatchObject({ title: 'Title', album: 'Album', artist: 'Artist', truncated: false });
+            expect(Buffer.from(read!.picture!.data).equals(photo(length)), `${length}, padding ${padding}`).toBe(true);
+          }
+        }
+      });
+
+      it('reads one that is the last frame, up to the tag’s end or its padding', () => {
+        for (const padding of [0, 1000]) {
+          const read = readId3v2(tag(4, [frame3('TIT2', utf16Text('Title')), frame3('APIC', apic('image/jpeg', 3, photo(290)))], { padding }));
+          expect(read).toMatchObject({ title: 'Title', truncated: false });
+          expect(Buffer.from(read!.picture!.data).equals(photo(290))).toBe(true);
+        }
+      });
+
+      it('is not misled by a zero byte in the picture where the size read as syncsafe ends', () => {
+        const zeros = Buffer.concat([JPEG, Buffer.alloc(270), JPEG]);
+        const read = readId3v2(tag(4, [frame3('APIC', apic('image/jpeg', 3, zeros)), frame3('TIT2', utf16Text('Title'))]));
+        expect(read).toMatchObject({ title: 'Title', truncated: false });
+        expect(Buffer.from(read!.picture!.data).equals(zeros)).toBe(true);
+      });
+
+      it('takes a size as syncsafe, as the specification has it, wherever a frame or the end follows it so', () => {
+        const read = readId3v2(tag(4, [frame4('APIC', apic('image/jpeg', 3, photo(5000))), frame4('TIT2', utf16Text('Title'))], { padding: 9000 }));
+        expect(read).toMatchObject({ title: 'Title', truncated: false });
+        expect(Buffer.from(read!.picture!.data).equals(photo(5000))).toBe(true);
+        // Bytes that are no frame after it: still the specification's size.
+        const junk = readId3v2(tag(4, [frame4('APIC', apic('image/jpeg', 3, photo(5000))), latin1('ti t')]));
+        expect(Buffer.from(junk!.picture!.data).equals(photo(5000))).toBe(true);
+      });
     });
   });
 
