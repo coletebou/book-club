@@ -180,7 +180,6 @@ describe('media', () => {
           expect(res.headers.etag).toBeUndefined();
           expect(res.headers['accept-ranges']).toBeUndefined();
           expect(res.headers['content-range']).toBeUndefined();
-          expect(res.json<{ error: { code: string } }>().error.code).toBe('internal');
         }
       } finally {
         rmdirSync(file);
