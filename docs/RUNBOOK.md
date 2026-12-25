@@ -67,7 +67,8 @@ each audiobook uploaded, one at a time, and lines it up with the book sentence b
 between readers and listeners then open at their sentence, without the cross-format margin of a
 chapter map (D46, D63). The recogniser runs as the server's own user, at the lowest priority
 (`nice -n 19`), with no network (the model is a directory in the image and `--offline` forbids a
-download), on ten-minute windows of each track (`--window`), and within the server's limits (above).
+download), on ten-minute windows of each track (`--window`), and within the server's limits
+(below, `TRANSCRIBE_COMMAND`).
 
 What it costs, measured on this host (docs/ALIGNMENT.md, "The recogniser in the deploy image"):
 
