@@ -118,6 +118,17 @@ describe('realtime', () => {
       await socket.next('pong');
     });
 
+    it('refuses an ad hoc voice room with no id without closing', async () => {
+      const socket = await openSocket(t, ana);
+      open.push(socket);
+      for (const type of ['voice:join', 'voice:leave', 'voice:self'] as const) {
+        socket.send({ type, clubId: club.id, room: 'adhoc' });
+        expect((await socket.next('error')).message).toBe('Invalid message.');
+      }
+      socket.send({ type: 'ping' });
+      await socket.next('pong');
+    });
+
     it('refuses a subscription to a club you are not in', async () => {
       const ozzy = await outsider(t, owner, 'Ozzy');
       const socket = await openSocket(t, ozzy);
