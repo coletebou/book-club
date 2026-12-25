@@ -53,7 +53,7 @@ import { ReaderVoiceMemo } from '../components/QuickVoiceMemo';
 import { MARKER_TARGET, type PageGeometry, type ReaderSettings, THEMES, layoutSignature, pageGeometry } from './epub/layout';
 import { type BookPage, type PageCounts, PageCounter, bookPage, tocPageNumbers } from './epub/pagecount';
 import { type Relocation, type SelectionInfo, EpubView, handleKey } from './epub/view';
-import { type ChapterEndInfo, type ComposerTarget, FOLLOW_CHIP_MS, FinishedCard, FollowChip, LookChip, MarkerSheet, NoteComposer, SelectionMenu, SettingsPanel, StopOrChapterEndCard, TocPanel, chapterEndInfo, firstTimeAtEnd, useBriefly } from './panels';
+import { ChatSheetButton, type ChapterEndInfo, type ComposerTarget, FOLLOW_CHIP_MS, FinishedCard, FollowChip, LookChip, MarkerSheet, NoteComposer, SelectionMenu, SettingsPanel, StopOrChapterEndCard, TocPanel, chapterEndInfo, firstTimeAtEnd, useBriefly } from './panels';
 import { commentLocatorIn, tOf, translatePlace } from './position';
 import { applyReadingFont, loadSettings, saveSettings } from './settings';
 import { underlinesClearOf } from './marks';
@@ -992,14 +992,7 @@ export function EpubReader({ book, edition, publication, start, startSource, sta
         {/* The reader's one microphone (D369): your own voice note, at the narrator's moment while the
             audiobook plays, else at the top of the page. */}
         {reloc ? <ReaderVoiceMemo bookId={book.id} testId="quick-voice-memo-reader" page={() => ({ editionId: edition.id, locator: reloc.start })} onSaved={(id) => setSheet([id])} /> : null}
-        <button type="button" className="icon-btn chat-sheet-btn" aria-label="Open the club's chat and voice" data-testid="open-chat-sheet" onClick={() => setChatOpen(true)}>
-          <Icon name="comment" />
-          {chatUnread.data && chatUnread.data.unread > 0 ? (
-            <span className="badge" data-testid="chat-unread-badge">
-              {chatUnread.data.unread}
-            </span>
-          ) : null}
-        </button>
+        <ChatSheetButton unread={chatUnread.data?.unread ?? 0} onOpen={() => setChatOpen(true)} />
         {cal.enabled && cal.clubId ? (
           <button type="button" className="icon-btn" aria-label="Ask Cal" data-testid="cal-launcher" onClick={() => openCal(cal.clubId!, book.id)}>
             <Icon name="sparkle" />

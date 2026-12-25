@@ -39,7 +39,7 @@ import { useBookPresence } from '../lib/realtime';
 import { ChatSheet } from '../live/ChatSheet';
 import { ReaderVoiceMemo } from '../components/QuickVoiceMemo';
 import { type ReaderProps } from './EpubReader';
-import { type ChapterEndInfo, FinishedCard, LookChip, MarkerSheet, NoteComposer, SelectionMenu, StopOrChapterEndCard, TocPanel, chapterEndInfo, firstTimeAtEnd } from './panels';
+import { ChatSheetButton, type ChapterEndInfo, FinishedCard, LookChip, MarkerSheet, NoteComposer, SelectionMenu, StopOrChapterEndCard, TocPanel, chapterEndInfo, firstTimeAtEnd } from './panels';
 import { commentLocatorIn, tOf, translatePlace } from './position';
 import { tapZone } from './tap-zones';
 import { useReadingReport } from './useReadingReport';
@@ -664,14 +664,7 @@ export default function PdfReader({ book, edition, start, startSource, startAt =
         <button type="button" className="icon-btn" aria-label="Leave a note on this page" onClick={() => setComposer({ locator: { kind: 'pdf', page, y: 0 }, quote: null })} data-testid="add-note">
           <Icon name="quill" />
         </button>
-        <button type="button" className="icon-btn chat-sheet-btn" aria-label="Open the club's chat and voice" data-testid="open-chat-sheet" onClick={() => setChatOpen(true)}>
-          <Icon name="comment" />
-          {chatUnread.data && chatUnread.data.unread > 0 ? (
-            <span className="badge" data-testid="chat-unread-badge">
-              {chatUnread.data.unread}
-            </span>
-          ) : null}
-        </button>
+        <ChatSheetButton unread={chatUnread.data?.unread ?? 0} onOpen={() => setChatOpen(true)} />
         {cal.enabled && cal.clubId ? (
           <button type="button" className="icon-btn" aria-label="Ask Cal" data-testid="cal-launcher" onClick={() => openCal(cal.clubId!, book.id)}>
             <Icon name="sparkle" />
@@ -691,15 +684,28 @@ export default function PdfReader({ book, edition, start, startSource, startAt =
               </button>
             </div>
             <div className="pdf-themes" role="radiogroup" aria-label="Theme">
-              {(Object.keys(THEMES) as ThemeName[]).map((name) => (
+              {(Object.keys(THEMES) as ThemeName[]).map((name, i, names) => (
                 <button
                   key={name}
                   type="button"
                   role="radio"
                   aria-checked={theme === name}
+                  tabIndex={theme === name ? 0 : -1}
                   className={`swatch-btn theme-${name}${theme === name ? ' is-on' : ''}`}
                   style={{ background: THEMES[name].bg, color: THEMES[name].text }}
                   onClick={() => chooseTheme(name)}
+                  // Arrows move between the themes, as in the EPUB reader's native radios, and must not
+                  // reach the window's listener, which turns the page.
+                  onKeyDown={(e) => {
+                    if (e.altKey || e.ctrlKey || e.metaKey) return;
+                    const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+                    if (step === 0) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const next = (i + step + names.length) % names.length;
+                    chooseTheme(names[next]!);
+                    (e.currentTarget.parentElement?.children[next] as HTMLElement | undefined)?.focus();
+                  }}
                   data-testid={`pdf-theme-${name}`}
                 >
                   {THEMES[name].label}

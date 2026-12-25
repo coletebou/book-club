@@ -1,12 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router';
-import type { BookDetail, CommentView, NotificationView, SessionInfo } from '@bookclub/shared';
+import type { BookDetail, CommentView, NotificationList, NotificationView, SessionInfo } from '@bookclub/shared';
 import { afterEach, describe as group, expect, it } from 'vitest';
 import type { AnswerOpen } from '../lib/answer-open';
 import { useNoteOpener } from '../lib/note-opener';
 import { keys } from '../lib/queries';
-import { NotificationToasts, describe } from './Notifications';
+import { NotificationBell, NotificationToasts, describe } from './Notifications';
 import { ToastProvider } from './Toasts';
 
 afterEach(cleanup);
@@ -111,6 +111,28 @@ const note: CommentView = {
 };
 const answer: CommentView = { ...note, id: 'reply_2', userId: 'user_ana', authorName: 'Ana', parentId: 'note_1', text: 'Telescopes!' };
 const tell = <T,>(type: string, detail: T) => act(() => void window.dispatchEvent(new CustomEvent<T>(type, { detail })));
+
+group('the bell', () => {
+  it('closed with Escape from a link in its panel, takes the focus back', () => {
+    const qc = new QueryClient();
+    qc.setQueryData<NotificationList>(keys.notifications, { unread: 0, items: [{ ...reply, read: true }] });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <NotificationBell />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const bell = screen.getByRole('button', { name: 'Notifications' });
+    fireEvent.click(bell);
+    const link = screen.getByRole('link', { name: /Cleo replied/ });
+    link.focus();
+    expect(document.activeElement).toBe(link);
+    fireEvent.keyDown(link, { key: 'Escape' });
+    expect(screen.queryByRole('link', { name: /Cleo replied/ })).toBeNull();
+    expect(document.activeElement).toBe(bell);
+  });
+});
 
 group('the toasts of notifications', () => {
   it('show the conversation from anywhere: the note on the book page, the answer in it named', () => {
