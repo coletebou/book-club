@@ -37,9 +37,9 @@ WebView does badly on iOS (D130-D139, `docs/DECISIONS.md`):
   `NativeMediaSession` in for `navigator.mediaSession` (absent in WKWebView), so
   `AudioProvider`'s existing lock-screen effects run unchanged and simply end up telling native
   what to show. The web-side bridge is unit-tested in
-  `apps/web/src/player/native-bridge.test.ts`; `apps/mobile`'s half has no native build available
-  to unit-test against (no Jest/Detox here; D139), and is instead verified in the simulator
-  (below).
+  `apps/web/src/player/native-bridge.test.ts`; `apps/mobile`'s half is unit-tested against mocked
+  Expo modules (`src/audio/NativeAudioEngine.test.ts`), with no native build in it (no Jest/Detox
+  here; D139), and is verified for real in the simulator (below).
 - **Speed** (D195): any 0.05 step from 0.5× to 3×. The engine keeps the speed the page chose and
   gives it to each new track's player as it is made, with pitch correction at `high` (spectral).
   expo-audio's iOS `setPlaybackRate` caps every rate at 2.0; `patches/expo-audio@58.0.10.patch`
@@ -122,7 +122,7 @@ built web app it serves) running directly on the build Mac itself — Node only,
 
 ```bash
 cd apps/web && npm run build   # or: pnpm --filter @bookclub/web build, from a full checkout
-cd apps/server && WEB_DIST=../web/dist PORT=47140 SEED_DEMO=true npm run build && node dist/main.mjs
+cd apps/server && npm run build && WEB_DIST=../web/dist PORT=47140 SEED_DEMO=true node dist/main.mjs
 ```
 
 ### TestFlight
@@ -298,7 +298,8 @@ its own, never an update to this one.
   cap/eviction policy once a club has more than one long audiobook's worth of local files.
 - No Jest/Detox/XCUITest project here (D139): verification is the scripted simulator run plus a
   manual screenshot pass, not an automated UI test suite, which would need its own setup on the
-  build Mac. The web-side bridge is unit-tested; the native glue is not, beyond typecheck.
+  build Mac. Both sides of the bridge have Vitest unit tests, the native side's with Expo's modules
+  mocked; nothing automated runs a native build.
 
 ## Widgets and the Live Activity (D188, D189)
 

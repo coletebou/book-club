@@ -53,7 +53,8 @@ the demo is a stand-in mind with his real spoiler gate, search and citations, so
 API key and spends nothing.
 
 Everything listens on 127.0.0.1 only; to open it from another machine, tunnel the ports
-(`ssh -N -L 47100:127.0.0.1:47100 -L 47101:127.0.0.1:47101 -L 47180:127.0.0.1:47180 <host>`).
+(`ssh -N -L 47100:127.0.0.1:47100 -L 47101:127.0.0.1:47101 -L 47102:127.0.0.1:47102 -L 47180:127.0.0.1:47180 -L 47181:127.0.0.1:47181 <host>`:
+the app, the two stand-in identity providers, and LiveKit's signalling and its media over TCP).
 Stop it with `docker compose down` (add `-v` to delete its data).
 
 ## How it works
@@ -87,7 +88,7 @@ Stop it with `docker compose down` (add `-v` to delete its data).
   ([docs/GPU-TRANSCRIPTION.md](docs/GPU-TRANSCRIPTION.md)).
 
 More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); every choice, with the alternatives rejected,
-is in [docs/DECISIONS.md](docs/DECISIONS.md) (`D1`-`D198`, cited from the code), and what the app
+is in [docs/DECISIONS.md](docs/DECISIONS.md) (numbered from `D1`, cited from the code), and what the app
 is for (and must never do) in [docs/INTENT.md](docs/INTENT.md).
 
 ## Host your own
@@ -96,13 +97,13 @@ The deploy kit in [deploy/](deploy/) runs the app, HTTPS (Caddy, Let's Encrypt) 
 incremental backups on one small Linux host:
 
 ```sh
-cp deploy/.env.example deploy/.env    # your address and e-mail; every optional feature is listed there
+cp deploy/.env.example deploy/.env    # your address and e-mail; most optional features are listed there
 docker compose -f deploy/compose.yaml --env-file deploy/.env up -d --build --wait
 ```
 
 [docs/DEPLOY.md](docs/DEPLOY.md) covers creating the owner, running behind a web server you already
 have (nginx), voice (LiveKit), push to the iOS app, Cal, restoring, an offsite copy in S3, a full
-backup-and-restore drill, and automatic deploys from CI. Day-to-day running, every setting and
+backup-and-restore drill, and automatic deploys from CI. Day-to-day running, the server's settings and
 the read-along recogniser are in [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
 ## Develop
