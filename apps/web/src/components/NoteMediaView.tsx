@@ -136,7 +136,6 @@ function VideoNotePlayer({ media }: { media: NoteMediaViewModel }) {
   return (
     <video
       controls
-      aria-label="Play video note"
       src={media.url}
       poster={media.posterUrl ?? undefined}
       data-testid="note-video-player"
@@ -154,10 +153,10 @@ export function NoteMediaGallery({ media, transcriptExpanded = false, bookId }: 
   if (kind === 'video') return <VideoNotePlayer media={media[0]!} />;
   return (
     <ul className="note-photos" data-testid="note-photos" aria-label={`${media.length} ${media.length === 1 ? 'photo' : 'photos'}`}>
-      {media.map((m, i) =>
+      {media.map((m) =>
         m.url ? (
           <li key={m.id}>
-            <a href={m.url} target="_blank" rel="noreferrer" aria-label={media.length === 1 ? 'Open photo' : `Open photo ${i + 1} of ${media.length}`}>
+            <a href={m.url} target="_blank" rel="noreferrer">
               <img src={m.url} alt="" loading="lazy" />
             </a>
           </li>
