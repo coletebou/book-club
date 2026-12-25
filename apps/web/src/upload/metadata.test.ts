@@ -171,6 +171,25 @@ describe('draftFromFiles', () => {
     });
   });
 
+  it('fills in the title, the author and the whole cover from an ID3v2.4 tag whose frame sizes are plain numbers, as older iTunes versions wrote them', async () => {
+    // The cover comes first, so everything after it hangs on its size: 5,014 bytes, 00 00 13 96 as a plain number, which is no syncsafe one.
+    const picture = new Uint8Array(5000).fill(0x55);
+    picture.set([0xff, 0xd8, 0xff, 0xe0]);
+    const frame = (id: string, content: readonly number[]) => [...strToU8(id), 0, 0, content.length >> 8, content.length & 0xff, 0, 0, ...content];
+    const words = (text: string) => [3, ...strToU8(text)];
+    const frames = [
+      ...frame('APIC', [0, ...strToU8('image/jpeg\0'), 3, 0, ...picture]),
+      ...frame('TIT2', words('The Landing')),
+      ...frame('TALB', words('Ada’s Album')),
+      ...frame('TPE1', words('Ada Tone')),
+    ];
+    const tagged = new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, frames.length >> 7, frames.length & 0x7f, ...frames, ...untaggedMp3()]);
+    const draft = await draftFromFiles([file('01.mp3', tagged, 'Some Folder')]);
+    expect(draft).toMatchObject({ title: 'Ada’s Album', author: 'Ada Tone', coverName: 'cover.jpg', warnings: [] });
+    expect(draft.tracks.map((t) => t.title)).toEqual(['The Landing']);
+    expect(await blobBytes(draft.cover!)).toEqual(picture);
+  });
+
   it('leaves out a picture in the tags larger than a cover may be: it would have the whole upload refused', async () => {
     // An ID3v2.3 tag of one frame, a front cover (APIC) a byte larger than a cover may be.
     const picture = new Uint8Array(MAX_COVER_BYTES + 1).fill(0x55);

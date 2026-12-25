@@ -1,6 +1,8 @@
 /*
- * ID3v2 tags, read here where music-metadata's reading falls short: a tag unsynchronised as a
- * whole. ID3v2.2 and 2.3 unsynchronise everything after a tag's header (a zero byte goes in after
+ * ID3v2 tags, read here where music-metadata's reading falls short: an ID3v2.4 tag whose frame
+ * sizes are plain numbers (frameSize4), and a tag unsynchronised as a whole.
+ *
+ * ID3v2.2 and 2.3 unsynchronise everything after a tag's header (a zero byte goes in after
  * every FF that could pass for the start of an MPEG frame, and after every FF 00), while a frame's
  * size counts its bytes as they were before. music-metadata (12.2.3, and 12.3.0 too) walks such a
  * tag's frames where they lie, so the first zero put in ends the tag for it ("Non-zero bytes found
@@ -111,13 +113,18 @@ export function id3v2ReadLength(header: Id3v2Header, maxPictureBytes: number): n
 /** music-metadata's warning when it found other bytes than zeros where a tag's frames stopped. */
 const STOPPED_SHORT = /ID3v2 padding/i;
 
+/** Its warning when a frame ran past the tag's end. */
+const RAN_PAST_END = /Illegal ID3v2 tag length/i;
+
 /**
  * Whether a file's ID3v2 tag should be read again here, music-metadata's reading of it being
  * possibly incomplete: the tag is unsynchronised, or music-metadata stopped reading it at bytes
- * that are not padding (its warning "Non-zero bytes found in ID3v2 padding").
+ * that are not padding (its warning "Non-zero bytes found in ID3v2 padding"), or, in an ID3v2.4
+ * tag, ran past its end ("Illegal ID3v2 tag length"), as it does when the tag's frame sizes are
+ * plain numbers (frameSize4).
  */
 export function id3v2ReadAgain(header: Id3v2Header, warnings: readonly { readonly message: string }[]): boolean {
-  return header.unsynchronised || warnings.some((w) => STOPPED_SHORT.test(w.message));
+  return header.unsynchronised || warnings.some((w) => STOPPED_SHORT.test(w.message) || (header.version === 4 && RAN_PAST_END.test(w.message)));
 }
 
 /** Bytes with their unsynchronisation undone: every FF 00 is FF again (ID3v2.3 §5, 2.4 §6.1). */
@@ -152,6 +159,7 @@ export function readId3v2(bytes: Uint8Array, options: Id3v2ReadOptions = {}): Id
   const first = framesStart(body, header);
   let truncated = end < declared || first === null;
   const frameHead = version === 2 ? 6 : 10;
+  const paddingAt = version === 4 ? paddingStart(body) : body.length;
   let at = first ?? body.length;
   // Frames until the padding (zero bytes) or the end; a frame that is not one ends the reading.
   while (at < body.length && body[at] !== 0) {
@@ -160,7 +168,7 @@ export function readId3v2(bytes: Uint8Array, options: Id3v2ReadOptions = {}): Id
       break;
     }
     const id = frameId(body, at, version === 2 ? 3 : 4);
-    const size = version === 2 ? u24(body, at + 3) : version === 3 ? u32(body, at + 4) : syncsafe(body, at + 4);
+    const size = version === 2 ? u24(body, at + 3) : version === 3 ? u32(body, at + 4) : frameSize4(body, at, paddingAt);
     if (id === null || size === null) break;
     const start = at + frameHead;
     if (size > body.length - start) {
@@ -220,6 +228,38 @@ function frameId(bytes: Uint8Array, at: number, length: number): string | null {
     id += String.fromCharCode(c);
   }
   return id;
+}
+
+/** Where the zero bytes a tag ends with start; its length when it ends with none. */
+function paddingStart(body: Uint8Array): number {
+  let end = body.length;
+  while (end > 0 && body[end - 1] === 0) end--;
+  return end;
+}
+
+/**
+ * The size of the ID3v2.4 frame at `at`: syncsafe, as the specification has it, unless only the
+ * same four bytes read as a plain number lead on. Older iTunes versions wrote 2.4 tags with 2.3's
+ * plain sizes; the two differ from 128 bytes up, so such a tag's picture was cut short and the
+ * frames after it lost.
+ *
+ * Either reading leads on when it ends at another frame or at the tag's end. In the zeros a tag
+ * ends with, the syncsafe one may end anywhere (a frame's own last zeros look like padding), but
+ * the plain one only where they start, not even where they and the tag end: a sound frame with
+ * bytes that are no frame after it would otherwise be read on through them, its plain size being
+ * the larger. So a last frame of plain size that itself ends in zeros is not made out.
+ */
+function frameSize4(body: Uint8Array, at: number, paddingAt: number): number | null {
+  const size = syncsafe(body, at + 4);
+  const plain = u32(body, at + 4);
+  if (size === plain) return size;
+  const leadsOn = (n: number) => {
+    const next = at + 10 + n;
+    if (next >= paddingAt) return next === paddingAt || (n === size && next <= body.length);
+    // Four letters inside a picture can pass for a frame's id: its size has to fit in the tag too.
+    return frameId(body, next, 4) !== null && next + 10 + (syncsafe(body, next + 4) ?? u32(body, next + 4)) <= body.length;
+  };
+  return (size === null || !leadsOn(size)) && leadsOn(plain) ? plain : size;
 }
 
 /**
