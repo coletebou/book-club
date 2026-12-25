@@ -49,6 +49,7 @@ export async function ingestShelfItem(ctx: AppContext, shelfItemId: string): Pro
     setShelfItemStatus(ctx.db, item.id, 'ready');
   } catch (err) {
     if (err instanceof HttpError && (err.code === 'cal_consent_required' || err.code === 'not_found')) deleteChunksForShelfItem(ctx.db, item.id);
+    else ctx.log.warn({ err, shelfItemId: item.id }, 'shelf indexing failed');
     setShelfItemStatus(ctx.db, item.id, 'failed', err instanceof Error ? err.message.slice(0, 500) : 'Could not read that.');
   }
 }
