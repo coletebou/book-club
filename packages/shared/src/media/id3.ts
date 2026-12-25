@@ -243,11 +243,11 @@ function paddingStart(body: Uint8Array): number {
  * plain sizes; the two differ from 128 bytes up, so such a tag's picture was cut short and the
  * frames after it lost.
  *
- * Either reading leads on when it ends at another frame or at the tag's end. At the padding, the
- * syncsafe one may end anywhere (a frame's own last zeros look like padding), but the plain one
- * only where the padding starts: a sound frame with bytes that are no frame after it would
- * otherwise be read on through them, its plain size being the larger and the padding easy to hit.
- * So a last frame of plain size that itself ends in zeros, before padding, is not made out.
+ * Either reading leads on when it ends at another frame or at the tag's end. In the zeros a tag
+ * ends with, the syncsafe one may end anywhere (a frame's own last zeros look like padding), but
+ * the plain one only where they start, not even where they and the tag end: a sound frame with
+ * bytes that are no frame after it would otherwise be read on through them, its plain size being
+ * the larger. So a last frame of plain size that itself ends in zeros is not made out.
  */
 function frameSize4(body: Uint8Array, at: number, paddingAt: number): number | null {
   const size = syncsafe(body, at + 4);
@@ -255,7 +255,7 @@ function frameSize4(body: Uint8Array, at: number, paddingAt: number): number | n
   if (size === plain) return size;
   const leadsOn = (n: number) => {
     const next = at + 10 + n;
-    if (next >= paddingAt) return next === body.length || next === paddingAt || (n === size && next < body.length);
+    if (next >= paddingAt) return next === paddingAt || (n === size && next <= body.length);
     // Four letters inside a picture can pass for a frame's id: its size has to fit in the tag too.
     return frameId(body, next, 4) !== null && next + 10 + (syncsafe(body, next + 4) ?? u32(body, next + 4)) <= body.length;
   };

@@ -332,6 +332,13 @@ describe('readId3v2', () => {
         const noFrame = Buffer.concat([latin1('TCP\0'), bytes(0, 0, 0, 2, 0, 0), bytes(0, 0x78)]);
         expect(readId3v2(tag(4, [title, noFrame], { padding: 200 }))!.title).toBe('A'.repeat(199));
       });
+
+      it('nor where that plain number ends with the padding, at the tag’s end', () => {
+        // The same title of 200 bytes: 328 is 128 more, and the 12 bytes that are no frame with 116 of padding are those 128.
+        const title = Buffer.concat([latin1('TIT2'), bytes(0x00, 0x00, 0x01, 0x48, 0, 0), bytes(0), latin1('A'.repeat(199))]);
+        const noFrame = Buffer.concat([latin1('tit2'), bytes(0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20)]);
+        expect(readId3v2(tag(4, [title, noFrame], { padding: 116 }))!.title).toBe('A'.repeat(199));
+      });
     });
   });
 
