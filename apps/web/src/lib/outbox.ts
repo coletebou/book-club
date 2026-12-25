@@ -229,14 +229,6 @@ async function finishDelivery(d: Awaited<ReturnType<typeof db>>, entry: OutboxEn
   await tx.done;
 }
 
-/**
- * A refusal drops what was sent; but not being signed in, being rate-limited or the device's
- * session having become someone else's keep it (that person's reading is not theirs).
- */
-function refused(err: unknown): boolean {
-  return err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 401 && err.status !== 429 && err.code !== 'session_changed';
-}
-
 /** One pass over the queue, returning false when a report must wait for a retry. */
 async function sendQueued(accepted: Map<string, number>, bookId?: string): Promise<boolean> {
   try {
@@ -273,7 +265,10 @@ async function sendQueued(accepted: Map<string, number>, bookId?: string): Promi
         // Your place reached the server: the iOS app's widgets may say so (D188, lib/native-widgets.ts).
         if (typeof window !== 'undefined') window.dispatchEvent(new Event('bookclub:progress-saved'));
       } catch (err) {
-        if (!refused(err)) return false;
+        // A refusal drops the report; but not being signed in, being rate-limited or the device's
+        // session having become someone else's keep it (that person's reading is not theirs).
+        const kept = !(err instanceof ApiError) || err.status < 400 || err.status >= 500 || err.status === 401 || err.status === 429 || err.code === 'session_changed';
+        if (kept) return false;
         await finishDelivery(d, entry);
       }
     }
@@ -348,15 +343,13 @@ export async function flushPendingNotes(): Promise<number> {
   if (!userId) return 0;
   let sent = 0;
   for (const note of pendingNotes(userId)) {
-    // Each note goes out as whoever the page belongs to by then: never one person's as another's.
-    if (currentUser() !== userId) return sent;
     try {
       const created = await api.createComment(note.bookId, note.body, { keep: false });
       if (queryClient) mergeComment(queryClient, note.bookId, created);
       forgetPendingNote(userId, note.body.clientId);
       sent++;
     } catch (err) {
-      if (refused(err)) forgetPendingNote(userId, note.body.clientId);
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) forgetPendingNote(userId, note.body.clientId);
       else return sent;
     }
   }
