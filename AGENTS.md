@@ -105,7 +105,7 @@ Learned from a pass over the whole suite, which kept almost every test and remov
 
 | What | How | Port |
 |---|---|---|
-| Demo stack (Docker) | `docker compose up -d --build --wait` | 47100 app, 47101 stand-in IdP, 47180 LiveKit |
+| Demo stack (Docker) | `docker compose up -d --build --wait` | 47100 app, 47101 and 47102 stand-in IdPs, 47103 stand-in agent, 47180-47182 LiveKit |
 | Server from source | `scripts/dev-stack.sh [port]` | 47120 |
 | E2E against a stack | `pnpm e2e` (`BOOKCLUB_URL` to point elsewhere) | — |
 
