@@ -53,10 +53,9 @@ WebView does badly on iOS (D130-D139, `docs/DECISIONS.md`):
   paragraph is the original design, still true for the app's own requests: nothing bespoke. `sharedCookiesEnabled` on the `<WebView>`
   mirrors cookies between WKWebView's own store and `NSHTTPCookieStorage.sharedHTTPCookieStorage`
   in both directions (confirmed by reading react-native-webview's iOS implementation, not assumed)
-  — the session cookie set by signing in inside the page lands there too, and `AVURLAsset`
-  (`expo-audio`) and this app's own `fetch` calls both consult that same store by default on iOS.
-  A track's URL is handed to native exactly as the page already has it; no signed URL, no manual
-  `Cookie` header.
+  — the session cookie set by signing in inside the page lands there too, and this app's
+  own `fetch` calls consult that same store by default on iOS.
+  A track's URL is handed to native exactly as the page already has it; no signed URL.
 - **Offline reading** (D135): WKWebView's service worker support is unreliable without
   App-Bound Domains. `plugins/with-app-bound-domains.ts` sets `WKAppBoundDomains` in Info.plist
   (the production host plus whatever `BOOKCLUB_SERVER_URL` points a dev build at); the `<WebView>`
