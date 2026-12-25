@@ -58,6 +58,28 @@ describe('notes kept on the device', () => {
     expect(pendingNotes('user_ana').map((n) => n.body.clientId)).toEqual(['c2']);
   });
 
+  it.each([
+    ['null', 'null'],
+    ['an object', '{}'],
+    ['a string', '"c1"'],
+    ['a list of nothing usable', JSON.stringify([null, 5, {}, { bookId: BOOK }, { bookId: BOOK, body: null }, { bookId: BOOK, body: {} }, { body: { clientId: 'c0' } }])],
+  ])('can still be kept and forgotten when what was stored is %s', (_what, stored) => {
+    localStorage.setItem('bookclub:pending-notes:user_ana', stored);
+    expect(pendingNotes('user_ana')).toEqual([]);
+    keepNoteForLater('user_ana', { bookId: BOOK, body: body('c1') });
+    expect(JSON.parse(localStorage.getItem('bookclub:pending-notes:user_ana')!)).toEqual([{ bookId: BOOK, body: body('c1') }]);
+    localStorage.setItem('bookclub:pending-notes:user_ana', stored);
+    forgetPendingNote('user_ana', 'c1');
+    expect(localStorage.getItem('bookclub:pending-notes:user_ana')).toBeNull();
+  });
+
+  it('are pinned even when a damaged one was stored before them', async () => {
+    localStorage.setItem('bookclub:pending-notes:user_ana', JSON.stringify([null, { bookId: BOOK, body: body('c1') }]));
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(view('cm_c1')), { status: 201, headers: { 'content-type': 'application/json' } })));
+    expect(await flushPendingNotes()).toBe(1);
+    expect(localStorage.getItem('bookclub:pending-notes:user_ana')).toBeNull();
+  });
+
   it('are pinned once the network is back, each with its own client id, and show in the book', async () => {
     keepNoteForLater('user_ana', { bookId: BOOK, body: body('c1') });
     keepNoteForLater('user_ana', { bookId: BOOK, body: body('c2', '😢') });

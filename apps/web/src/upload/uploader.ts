@@ -38,7 +38,13 @@ export function savePending(p: PendingImport): void {
 export function loadPending(clubId: string): PendingImport | null {
   try {
     const raw = localStorage.getItem(`${PENDING_KEY}:${clubId}`);
-    return raw ? (JSON.parse(raw) as PendingImport) : null;
+    const kept: unknown = raw ? JSON.parse(raw) : null;
+    // A record that is not whole is no record: its files and import id are read without further checks.
+    if (typeof kept !== 'object' || kept === null) return null;
+    const { importId, files } = kept as { importId?: unknown; files?: unknown };
+    if (typeof importId !== 'string' || !Array.isArray(files)) return null;
+    if (!files.every((f: unknown) => typeof f === 'object' && f !== null && typeof (f as { name?: unknown }).name === 'string')) return null;
+    return kept as PendingImport;
   } catch {
     return null;
   }

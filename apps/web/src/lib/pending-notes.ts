@@ -13,10 +13,18 @@ export interface PendingNote {
 
 const key = (userId: string) => `bookclub:pending-notes:${userId}`;
 
+function isPendingNote(value: unknown): value is PendingNote {
+  if (typeof value !== 'object' || value === null) return false;
+  const { bookId, body } = value as { bookId?: unknown; body?: unknown };
+  return typeof bookId === 'string' && typeof body === 'object' && body !== null && typeof (body as { clientId?: unknown }).clientId === 'string';
+}
+
 export function pendingNotes(userId: string): PendingNote[] {
   try {
     const raw = localStorage.getItem(key(userId));
-    return raw ? (JSON.parse(raw) as PendingNote[]) : [];
+    const kept: unknown = raw ? JSON.parse(raw) : [];
+    // Only whole notes: one damaged entry would otherwise stop every later note being kept or pinned.
+    return Array.isArray(kept) ? kept.filter(isPendingNote) : [];
   } catch {
     return [];
   }
