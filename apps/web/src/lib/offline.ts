@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { BookDetail, Edition, Publication } from '@bookclub/shared';
+import { resetAllowAudioOnlyMemory } from '../player/allow-audio-only';
 import { REACTION_NOTICE_STORAGE_KEY, resetReactionNoticeMemory, storedReactionNotice } from '../player/reaction-notices';
 import { invalidatePageUserGeneration } from './api';
 import { clearLocalData, db } from './db';
@@ -148,6 +149,7 @@ export async function wipeDevice(reactionNoticeBeforeRequest?: ReturnType<typeof
   invalidatePageUserGeneration();
   clearNativeWidgets();
   resetReactionNoticeMemory();
+  resetAllowAudioOnlyMemory();
   navigator.serviceWorker?.controller?.postMessage({ type: 'wipe' });
   if ('caches' in window) {
     for (const name of await caches.keys()) if (name.startsWith('bc-')) await caches.delete(name);

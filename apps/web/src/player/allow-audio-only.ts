@@ -9,8 +9,11 @@ const KEY = 'bookclub:allow-audio-only';
 
 const listeners = new Set<() => void>();
 let snapshot: string | null = null;
+/** A choice the device could not store: it holds until the page is left or the person changes. */
+let unstored: string | null = null;
 
 function raw(): string {
+  if (unstored !== null) return unstored;
   try {
     return localStorage.getItem(KEY) ?? '0';
   } catch {
@@ -28,11 +31,20 @@ export function allowAudioOnly(): boolean {
 }
 
 export function setAllowAudioOnly(allowed: boolean): void {
+  const choice = allowed ? '1' : '0';
   try {
-    localStorage.setItem(KEY, allowed ? '1' : '0');
+    localStorage.setItem(KEY, choice);
+    unstored = null;
   } catch {
-    // private mode: choice lasts for this visit via memory only if we mirrored it; skip
+    unstored = choice;
   }
+  notify();
+}
+
+/** Forget a choice held only by this page, as the device's stored ones are forgotten at sign-out. */
+export function resetAllowAudioOnlyMemory(): void {
+  if (unstored === null) return;
+  unstored = null;
   notify();
 }
 

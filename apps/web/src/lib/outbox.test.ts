@@ -731,14 +731,14 @@ describe('progress kept as a page closes', () => {
     });
     try {
       await adoptUnsavedProgress();
+      await flushOutbox();
+      expect(sent).toHaveLength(1);
+      // Ben's is still there for his own start.
+      expect(localStorage.getItem('bookclub:unsaved-progress')).toContain('user_ben');
     } finally {
       full.mockRestore();
+      localStorage.clear();
     }
-    await flushOutbox();
-    expect(sent).toHaveLength(1);
-    // Ben's is still there for his own start.
-    expect(localStorage.getItem('bookclub:unsaved-progress')).toContain('user_ben');
-    localStorage.clear();
   });
 });
 

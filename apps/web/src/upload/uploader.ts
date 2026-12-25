@@ -62,9 +62,11 @@ type ResumePoint = Awaited<ReturnType<ResumePoints['findAllUploads']>>[number];
 const unstored = new Map<string, ResumePoint>();
 
 /**
- * Where tus keeps its resume points: its own storage, or this page's memory when that write fails
- * (storage filled by offline books). tus takes the failed write for a dropped connection, and would
- * try again until its retries ran out without sending any of the file.
+ * Where tus keeps its resume points: its own storage, or this page's memory when that fails (storage
+ * filled by offline books). Filled since the page loaded tus, the write throws, which tus takes for a
+ * dropped connection: it would try again until its retries ran out without sending any of the file.
+ * Full already when tus loaded, tus keeps nothing and answers with no key: the file would be created
+ * again after a dropped connection, and sent again from its start.
  */
 const resumePoints = (): ResumePoints => {
   const stored = defaultOptions.urlStorage;
@@ -79,11 +81,13 @@ const resumePoints = (): ResumePoints => {
     },
     addUpload: async (fingerprint, upload) => {
       try {
-        return await stored.addUpload(fingerprint, upload);
+        const key = (await stored.addUpload(fingerprint, upload)) as string | null;
+        if (key) return key;
       } catch {
-        unstored.set(fingerprint, { ...upload, urlStorageKey: fingerprint });
-        return fingerprint;
+        // Kept in memory, below.
       }
+      unstored.set(fingerprint, { ...upload, urlStorageKey: fingerprint });
+      return fingerprint;
     },
   };
 };
