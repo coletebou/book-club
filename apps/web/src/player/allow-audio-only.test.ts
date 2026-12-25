@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { allowAudioOnly, readAlongFromListen, setAllowAudioOnly } from './allow-audio-only';
 
 afterEach(() => {
@@ -17,6 +17,22 @@ describe('allow audio-only view (D198)', () => {
     expect(localStorage.getItem('bookclub:allow-audio-only')).toBe('1');
     setAllowAudioOnly(false);
     expect(allowAudioOnly()).toBe(false);
+  });
+
+  it('holds the choice for this visit when the device cannot store it, until one is stored', () => {
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+    });
+    try {
+      setAllowAudioOnly(true);
+      expect(allowAudioOnly()).toBe(true);
+    } finally {
+      full.mockRestore();
+    }
+    setAllowAudioOnly(false);
+    expect(allowAudioOnly()).toBe(false);
+    localStorage.setItem('bookclub:allow-audio-only', '1');
+    expect(allowAudioOnly()).toBe(true);
   });
 
   it('redirects /listen to the reader keeping at and comment', () => {

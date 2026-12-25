@@ -68,7 +68,7 @@ const tus = vi.hoisted(() => {
   return { FakeUpload };
 });
 
-vi.mock('tus-js-client', () => ({ Upload: tus.FakeUpload }));
+vi.mock('tus-js-client', () => ({ Upload: tus.FakeUpload, defaultOptions: {} }));
 
 const { RETRY_DELAYS, finishImport, uploadAll } = await import('./uploader');
 type UploadStatus = Parameters<Parameters<typeof uploadAll>[2]>[0];

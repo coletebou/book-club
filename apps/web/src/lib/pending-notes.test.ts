@@ -48,6 +48,19 @@ afterEach(() => {
 });
 
 describe('notes kept on the device', () => {
+  it.each(['{}', 'null', '"junk"'])('can be kept over a stored value that is not a list: %s', (stored) => {
+    localStorage.setItem('bookclub:pending-notes:user_ana', stored);
+    keepNoteForLater('user_ana', { bookId: BOOK, body: body('c1') });
+    expect(pendingNotes('user_ana').map((n) => n.body.clientId)).toEqual(['c1']);
+  });
+
+  it('are pinned even when a damaged one is stored before them', async () => {
+    localStorage.setItem('bookclub:pending-notes:user_ana', JSON.stringify([null, { bookId: BOOK }, { bookId: BOOK, body: body('c1') }]));
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(view('cm_1')), { status: 201, headers: { 'Content-Type': 'application/json' } })));
+    await expect(flushPendingNotes()).resolves.toBe(1);
+    expect(pendingNotes('user_ana')).toEqual([]);
+  });
+
   it('are kept once each, per person, until forgotten', () => {
     keepNoteForLater('user_ana', { bookId: BOOK, body: body('c1') });
     keepNoteForLater('user_ana', { bookId: BOOK, body: body('c1') });

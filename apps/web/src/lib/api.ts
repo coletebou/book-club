@@ -64,7 +64,7 @@ import type {
   User,
 } from '@bookclub/shared';
 import { normalizeChatView } from './chat-model';
-import { KEPT_MESSAGE, keepNoteForLater } from './pending-notes';
+import { KEPT_MESSAGE, NOT_KEPT_MESSAGE, keepNoteForLater } from './pending-notes';
 
 export class ApiError extends Error {
   override name = 'ApiError';
@@ -324,7 +324,7 @@ export const api = {
     const privateNote = body.visibility === 'private';
     const keeper = options.keep !== false && !privateNote ? sender : null;
     const kept = (userId: string) => {
-      keepNoteForLater(userId, { bookId, body: sent });
+      if (!keepNoteForLater(userId, { bookId, body: sent })) return new ApiError(0, 'offline', NOT_KEPT_MESSAGE);
       return new ApiError(0, 'kept', KEPT_MESSAGE);
     };
     if (keeper && browserOffline()) throw kept(keeper);

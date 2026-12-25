@@ -1,4 +1,4 @@
-import { Upload } from 'tus-js-client';
+import { Upload, type UploadOptions, defaultOptions } from 'tus-js-client';
 import type { Import } from '@bookclub/shared';
 import { ApiError, EXPECTED_USER_HEADER, api, getPageUser, isOfflineError } from '../lib/api';
 import { onConnectionBack } from '../lib/online';
@@ -38,7 +38,8 @@ export function savePending(p: PendingImport): void {
 export function loadPending(clubId: string): PendingImport | null {
   try {
     const raw = localStorage.getItem(`${PENDING_KEY}:${clubId}`);
-    return raw ? (JSON.parse(raw) as PendingImport) : null;
+    const pending = raw ? (JSON.parse(raw) as PendingImport | null) : null;
+    return Array.isArray(pending?.files) ? pending : null;
   } catch {
     return null;
   }
@@ -54,8 +55,46 @@ export function clearPending(clubId: string): void {
 
 const fingerprintPrefix = (importId: string) => `bookclub-${importId}-`;
 
+type ResumePoints = NonNullable<UploadOptions['urlStorage']>;
+type ResumePoint = Awaited<ReturnType<ResumePoints['findAllUploads']>>[number];
+
+/** Resume points the device had no room for, by fingerprint: they last as long as the page. */
+const unstored = new Map<string, ResumePoint>();
+
+/**
+ * Where tus keeps its resume points: its own storage, or this page's memory when that fails (storage
+ * filled by offline books). Filled since the page loaded tus, the write throws, which tus takes for a
+ * dropped connection: it would try again until its retries ran out without sending any of the file.
+ * Full already when tus loaded, tus keeps nothing and answers with no key: the file would be created
+ * again after a dropped connection, and sent again from its start.
+ */
+const resumePoints = (): ResumePoints => {
+  const stored = defaultOptions.urlStorage;
+  return {
+    findAllUploads: () => stored.findAllUploads(),
+    findUploadsByFingerprint: async (fingerprint) => {
+      const kept = unstored.get(fingerprint);
+      return kept ? [kept] : stored.findUploadsByFingerprint(fingerprint);
+    },
+    removeUpload: async (key) => {
+      if (!unstored.delete(key)) await stored.removeUpload(key);
+    },
+    addUpload: async (fingerprint, upload) => {
+      try {
+        const key = (await stored.addUpload(fingerprint, upload)) as string | null;
+        if (key) return key;
+      } catch {
+        // Kept in memory, below.
+      }
+      unstored.set(fingerprint, { ...upload, urlStorageKey: fingerprint });
+      return fingerprint;
+    },
+  };
+};
+
 /** Forget the resume points tus kept for an import's files (once it is finished or cancelled). */
 export function forgetFingerprints(importId: string): void {
+  for (const key of [...unstored.keys()]) if (key.startsWith(fingerprintPrefix(importId))) unstored.delete(key);
   try {
     const prefix = `tus::${fingerprintPrefix(importId)}`;
     for (const key of Object.keys(localStorage)) if (key.startsWith(prefix)) localStorage.removeItem(key);
@@ -125,6 +164,7 @@ export function uploadAll(
           chunkSize: 8 * 1024 * 1024,
           retryDelays: RETRY_DELAYS,
           storeFingerprintForResuming: true,
+          urlStorage: resumePoints(),
           removeFingerprintOnSuccess: false,
           fingerprint: () => Promise.resolve(`${fingerprintPrefix(importId)}${job.index}-${job.file.size}`),
           metadata: { importId, fileIndex: String(job.index), filename: job.name, filetype: job.file.type || 'application/octet-stream' },

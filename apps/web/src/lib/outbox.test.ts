@@ -722,6 +722,24 @@ describe('progress kept as a page closes', () => {
     await adoptUnsavedProgress();
     expect(localStorage.getItem('bookclub:unsaved-progress')).toBeNull();
   });
+
+  it('still sends this person’s reading when what is left for someone else cannot be written back', async () => {
+    const { sent } = progressEndpoint();
+    localStorage.setItem('bookclub:unsaved-progress', JSON.stringify([{ ...report(), userId: 'user_ben' }, { ...report({ at: 5 }), userId: ANA }]));
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+    });
+    try {
+      await adoptUnsavedProgress();
+      await flushOutbox();
+      expect(sent).toHaveLength(1);
+      // Ben's is still there for his own start.
+      expect(localStorage.getItem('bookclub:unsaved-progress')).toContain('user_ben');
+    } finally {
+      full.mockRestore();
+      localStorage.clear();
+    }
+  });
 });
 
 describe('startOutbox', () => {

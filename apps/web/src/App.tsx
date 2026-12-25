@@ -11,6 +11,7 @@ import { AudioProvider, useAudio } from './player/AudioProvider';
 import { CalHost, CalLauncher } from './cal/CalLauncher';
 import { MiniPlayer } from './player/MiniPlayer';
 import { SearchLauncher } from './search/SearchLauncher';
+import { resetAllowAudioOnlyMemory } from './player/allow-audio-only';
 import { resetReactionNoticeMemory } from './player/reaction-notices';
 import { setPageUser, unauthorizedEvents } from './lib/api';
 import { keys, makeQueryClient, sessionOrSnapshot, useSession } from './lib/queries';
@@ -212,8 +213,10 @@ function RequireAuth() {
       try {
         audio.stop();
         qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'session' });
-        if (deviceMoved) resetReactionNoticeMemory();
-        else await wipeDevice();
+        if (deviceMoved) {
+          resetReactionNoticeMemory();
+          resetAllowAudioOnlyMemory();
+        } else await wipeDevice();
       } finally {
         setForgotten(gone);
       }

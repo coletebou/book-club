@@ -2,6 +2,7 @@ import { QueryClient } from '@tanstack/react-query';
 import { act, renderHook } from '@testing-library/react';
 import type { BookDetail, Edition, Publication, SessionInfo, Track } from '@bookclub/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { allowAudioOnly, setAllowAudioOnly } from '../player/allow-audio-only';
 import { setReactionNotices, useReactionNotices } from '../player/reaction-notices';
 import { clearLocalData, db } from './db';
 import { editionCacheName, editionUrls, isEditionOffline, keepOffline, removeEditionOffline, saveEditionOffline, wipeDevice } from './offline';
@@ -158,6 +159,17 @@ describe('wipeDevice (signing out of a shared phone)', () => {
     expect(localStorage.getItem('bookclub:passing-reactions')).toBe('off');
     expect(Object.keys(localStorage).sort()).toEqual(['another-app:theme', 'bookclub:passing-reactions']);
     unmount();
+  });
+
+  it('forgets a choice of the audio-only view that only the page was holding, the device being full', async () => {
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new DOMException('Storage unavailable', 'QuotaExceededError');
+    });
+    setAllowAudioOnly(true);
+    full.mockRestore();
+    expect(allowAudioOnly()).toBe(true);
+    await wipeDevice();
+    expect(allowAudioOnly()).toBe(false);
   });
 });
 

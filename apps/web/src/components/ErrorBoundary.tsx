@@ -32,12 +32,14 @@ export class ErrorBoundary extends Component<Props, State> {
   override componentDidCatch(error: Error, info: ErrorInfo): void {
     console.error('render error', error, info.componentStack);
     if (isStaleChunk(error)) {
-      let reloaded = false;
+      let reloaded: boolean;
       try {
         reloaded = sessionStorage.getItem(RELOADED_KEY) === location.pathname;
         sessionStorage.setItem(RELOADED_KEY, location.pathname);
       } catch {
-        // ignore
+        // Nothing would remember the reload, and a screen still missing would reload for ever: the
+        // page's own Reload button is there instead.
+        reloaded = true;
       }
       if (!reloaded) location.reload();
     }

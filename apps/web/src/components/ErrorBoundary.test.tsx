@@ -153,4 +153,26 @@ describe('ErrorBoundary', () => {
     );
     expect(reload).toHaveBeenCalledTimes(2);
   });
+
+  it.each([
+    ['full', 'setItem' as const, 'QuotaExceededError'],
+    ['blocked', 'getItem' as const, 'SecurityError'],
+  ])('leaves reloading to the reader when storage is %s: nothing would stop it doing so for ever', (_what, method, name) => {
+    vi.spyOn(Storage.prototype, method).mockImplementation(() => {
+      throw new DOMException('No storage.', name);
+    });
+    const stale = new TypeError('Failed to fetch dynamically imported module: https://club.example/assets/ReaderPage-3f2a9c.js');
+    // Each render is the page as a reload finds it, the screen's code still missing.
+    for (let load = 0; load < 3; load++) {
+      cleanup();
+      render(
+        <ErrorBoundary resetKey="/a">
+          <Boom error={stale} />
+        </ErrorBoundary>,
+      );
+    }
+    expect(reload).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
 });
