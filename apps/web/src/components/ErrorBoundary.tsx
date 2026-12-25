@@ -1,11 +1,25 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 
 const RELOADED_KEY = 'bookclub:reloaded-for-chunk';
+/** How long after an automatic chunk reload the same path stays on the error page instead of reloading again. */
+const RELOAD_COOLDOWN_MS = 60_000;
 
 /** A part of the app that is no longer on the server (after an update): a reload fetches the new one. */
 export function isStaleChunk(error: unknown): boolean {
   const message = error instanceof Error ? `${error.name} ${error.message}` : String(error);
   return /dynamically imported module|Importing a module script failed|error loading dynamically imported module|ChunkLoadError|Unable to preload CSS/i.test(message);
+}
+
+function recentlyReloaded(raw: string | null, pathname: string, now: number): boolean {
+  if (!raw) return false;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return false;
+    const { path, at } = parsed as { path?: unknown; at?: unknown };
+    return path === pathname && typeof at === 'number' && Number.isFinite(at) && Math.abs(now - at) < RELOAD_COOLDOWN_MS;
+  } catch {
+    return false;
+  }
 }
 
 interface Props {
@@ -32,14 +46,18 @@ export class ErrorBoundary extends Component<Props, State> {
   override componentDidCatch(error: Error, info: ErrorInfo): void {
     console.error('render error', error, info.componentStack);
     if (isStaleChunk(error)) {
-      let reloaded = false;
+      let shouldReload = false;
       try {
-        reloaded = sessionStorage.getItem(RELOADED_KEY) === location.pathname;
-        sessionStorage.setItem(RELOADED_KEY, location.pathname);
+        const now = Date.now();
+        if (!recentlyReloaded(sessionStorage.getItem(RELOADED_KEY), location.pathname, now)) {
+          sessionStorage.setItem(RELOADED_KEY, JSON.stringify({ path: location.pathname, at: now }));
+          shouldReload = true;
+        }
       } catch {
-        // ignore
+        // Nothing would remember the reload, and a screen still missing would reload for ever: the
+        // page's own Reload button is there instead.
       }
-      if (!reloaded) location.reload();
+      if (shouldReload) location.reload();
     }
   }
 
