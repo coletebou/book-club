@@ -49,6 +49,32 @@ describe('party transition diagnostics', () => {
     vi.advanceTimersByTime(4000);
     expect(manager.get('club', 'book')?.playing).toBe(true);
   });
+
+  it.each(['still talking', 'already quiet'] as const)('auto-resumes from the new place after a seek during an interruption, speaker %s', (speaker) => {
+    manager.control('club', 'book', 'host', { action: 'play' });
+    manager.speaking('club', 'book', 'member', true);
+    vi.advanceTimersByTime(1000);
+    if (speaker === 'already quiet') manager.speaking('club', 'book', 'member', false);
+    manager.control('club', 'book', 'host', { action: 'seek', track: 1, position: 30 });
+    expect(manager.get('club', 'book')).toMatchObject({ track: 1, position: 30, playing: false, paused: { reason: 'interruption', by: 'Private member name' } });
+    if (speaker === 'still talking') {
+      vi.advanceTimersByTime(5000);
+      expect(manager.get('club', 'book')?.playing).toBe(false);
+      manager.speaking('club', 'book', 'member', false);
+    }
+    vi.advanceTimersByTime(4000);
+    // The default 2 s rewind applies to the place that was sought.
+    expect(manager.get('club', 'book')).toMatchObject({ track: 1, position: 28, playing: true, paused: null });
+  });
+
+  it('stays paused after a seek during a manual pause', () => {
+    manager.control('club', 'book', 'host', { action: 'play' });
+    manager.control('club', 'book', 'host', { action: 'pause' });
+    manager.control('club', 'book', 'host', { action: 'seek', track: 1, position: 30 });
+    vi.advanceTimersByTime(5000);
+    expect(manager.get('club', 'book')).toMatchObject({ track: 1, position: 30, playing: false });
+  });
+
   it('does not rewind the next track when a second listener ends the old track late', () => {
     manager.control('club', 'book', 'host', { action: 'play' });
     manager.control('club', 'book', 'host', { action: 'seek', track: 1, position: 0, fromTrack: 0 });

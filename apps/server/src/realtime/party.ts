@@ -206,9 +206,13 @@ export class PartyManager {
         runtime.track = body.track;
         runtime.position = body.position;
         runtime.updatedAt = now;
-        runtime.paused = null;
-        runtime.autoPause.reset();
-        runtime.speakingStates.clear();
+        // Moving the place while someone talks is not a pause (D158): keep the hold and what the
+        // engine has heard, or nothing is left to resume the party once they stop.
+        if (runtime.paused?.reason !== 'interruption') {
+          runtime.paused = null;
+          runtime.autoPause.reset();
+          runtime.speakingStates.clear();
+        }
         break;
       case 'rate':
         runtime.clockRevision++;
