@@ -81,7 +81,8 @@ export class AutoPauseEngine {
   }
 
   /**
-   * A manual play/pause/seek: there is nothing to "interrupt" while the party itself is not
+   * A manual play/pause, or a seek outside an interruption (a seek during one keeps the hold, so
+   * the party still resumes): there is nothing to "interrupt" while the party itself is not
    * playing, so every count this engine keeps starts clean the next time it is. Without this, a
    * speaker's countdown begun minutes before a manual pause would still be sitting in
    * `speakingSince` when play resumes, and could fire the instant it does.
