@@ -78,6 +78,23 @@ describe('mToLocator', () => {
     expect(mToLocator(audio, 60_000)).toEqual({ kind: 'audio', track: 1, ms: 0 });
   });
 
+  it('keeps the start of a section, page or track there through the timeline and back', () => {
+    // 1/49 * 49 is 0.9999999999999999 in floating point: a hair before the boundary.
+    const throughTimeline = (geometry: EditionGeometry, locator: Locator) => {
+      const edition = { geometry, sync: linearSyncMap(0, totalMeasure(geometry)) };
+      return tToLocator(edition, locatorToT(edition, locator));
+    };
+    const section: Locator = { kind: 'epub', section: 1, offset: 0 };
+    const page: Locator = { kind: 'pdf', page: 1, y: 0 };
+    const track: Locator = { kind: 'audio', track: 1, ms: 0 };
+    expect(throughTimeline({ kind: 'epub', sectionLengths: [100, 4800] }, section)).toEqual({ kind: 'epub', section: 1, offset: 0 });
+    expect(throughTimeline({ kind: 'pdf', pageCount: 49 }, page)).toEqual({ kind: 'pdf', page: 1, y: 0 });
+    expect(throughTimeline({ kind: 'audio', trackDurationsMs: [1000, 48_000] }, track)).toEqual({ kind: 'audio', track: 1, ms: 0 });
+    // A place really before the boundary stays before it.
+    expect(mToLocator(pdf, 2.999)).toMatchObject({ kind: 'pdf', page: 2 });
+    expect(mToLocator(audio, 59_999)).toEqual({ kind: 'audio', track: 0, ms: 59_999 });
+  });
+
   it('returns a zero locator for empty editions', () => {
     expect(mToLocator({ kind: 'epub', sectionLengths: [] }, 3)).toEqual({ kind: 'epub', section: 0, offset: 0 });
     expect(mToLocator({ kind: 'pdf', pageCount: 0 }, 3)).toEqual({ kind: 'pdf', page: 0, y: 0 });
