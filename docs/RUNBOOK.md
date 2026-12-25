@@ -303,7 +303,10 @@ test environment, not of the app:
 - **Image build fails downloading packages ("error (23)")**: the host's bridge network drops
   long downloads. Retry the build; BuildKit caches the pnpm store (D36) and cached layers make it
   quick. If it keeps failing, build with the host's network (`build.network: host`) from an override
-  of your own: `compose.yaml` and `deploy/compose.yaml` say how, beside `build:`.
+  of your own: `compose.yaml` says how, beside `build:`. For the deploy kit, build as
+  `deploy/auto-deploy.sh` does, with the compose files your host uses:
+  `docker compose -f deploy/compose.yaml -f <your override> --env-file deploy/.env build --print --build-arg "BOOKCLUB_REVISION=$(git rev-parse HEAD)" | docker buildx bake --file - --allow=network.host --progress=quiet`,
+  then start it with the same files and `up -d --no-build --wait`.
 - **A book stays "Preparing…"**: ingest runs one job at a time in the background; a restart
   re-queues interrupted ones. `docker compose logs app` shows `ingest failed` with the reason for
   a file that could not be read (it is shown on the book page too).
