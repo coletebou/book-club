@@ -49,6 +49,9 @@ tools            speech recogniser and GPU service, demo stand-ins, OTA planner,
 deploy           the single-host deploy kit (docs/DEPLOY.md)
 scripts          dev stack, CI's test and typecheck runners, fixture builders, the deploy drill
 docs             INTENT, ARCHITECTURE, DECISIONS, TRACEABILITY, REVIEW, RUNBOOK
+fixtures         sample books, audio, text and a transcript, for the tests and the demo
+patches          pnpm patches to expo-audio, expo-modules-autolinking and react-native-webview
+.github          workflows: checks, performance, Playwright, deploy, the iOS app's over-the-air update
 ```
 
 ## 3. Domain model
