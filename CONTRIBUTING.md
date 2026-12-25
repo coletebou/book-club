@@ -36,7 +36,8 @@ More on running, seeding, backups and the read-along recogniser is in
 ## Making a change
 
 - Keep a pull request to one concern, with the tests that prove it: unit or integration tests
-  (Vitest) beside the code, and a Playwright test in `e2e/` for anything a person does in the app.
+  (Vitest) beside the code (most of the server's are in `apps/server/test/`), and a Playwright test in
+  `e2e/` for anything a person does in the app.
   Never skip, weaken or delete a test to make a change pass; if a test's expectation really
   changed, say why in the pull request.
 - The spoiler gate is enforced by the server on every path (REST, WebSocket, media, search, Cal):
@@ -54,13 +55,20 @@ More on running, seeding, backups and the read-along recogniser is in
 `.github/workflows/check.yml`, on every pull request, on GitHub-hosted runners:
 
 ```sh
+node tools/check-numbers.mjs          # no decision or migration number used twice
 pnpm lint
 bash scripts/typecheck-ci.sh
 bash scripts/test-ci.sh
 node --test tools/ota-plan.test.mjs
+node --test tools/check-numbers.test.mjs
 python3 -I -m unittest discover -s tools/align -p 'test_*.py'
 bash scripts/test-auto-deploy.sh      # Linux only (flock)
+bash scripts/test-dev-stack-keys.sh
 ```
+
+`.github/workflows/performance.yml` also runs on pull requests that touch the web app, the server,
+`packages/`, `e2e/`, `pnpm-lock.yaml` or the workflow itself: transfer, row and render budgets,
+offline reading and Lighthouse, in headless Chromium.
 
 The browser suite runs by hand (`.github/workflows/e2e.yml`: the demo stack and Playwright on a
 GitHub-hosted runner). Workflow runs for pull requests from outside contributors start once a

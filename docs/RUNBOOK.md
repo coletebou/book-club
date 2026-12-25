@@ -2,8 +2,9 @@
 
 ## The stack
 
-One container (`compose.yaml`, project `bookclubv2`) runs one Node process: the web app, the
-API, the WebSocket and the media files on one origin. Its data is one directory (`/data`, the
+The app is one container (`compose.yaml`, project `bookclubv2`) running one Node process: the web app, the
+API, the WebSocket and the media files on one origin. Four more run beside it for the demo: a dev
+LiveKit, and stand-ins for the upstream, Google and a chat agent. The app's data is one directory (`/data`, the
 `data` volume): `bookclub.db` (SQLite, WAL), `blobs/` (uploaded files, each content once),
 `pubs/` (normalised EPUBs with their compressed copies), `derived/` (cover thumbnails, safe to
 delete), `uploads/` (unfinished uploads, expired after a week).
@@ -16,8 +17,11 @@ docker compose down                   # stop (data kept); down -v deletes the da
 ```
 
 The ports are published on 127.0.0.1 only: 47100 for Book Club, 47101 for the upstream identity stand-in
-(D116). To reach them from a laptop, tunnel both:
-`ssh -N -L 47100:127.0.0.1:47100 -L 47101:127.0.0.1:47101 <host>`, then <http://localhost:47100>.
+(D116), 47102 for the Google stand-in (D178), 47103 for the stand-in chat agent (D205), and LiveKit's
+47180 (signalling), 47181 (media over TCP) and 47182 (over UDP). To reach them from a laptop, tunnel
+the ones a browser uses:
+`ssh -N -L 47100:127.0.0.1:47100 -L 47101:127.0.0.1:47101 -L 47102:127.0.0.1:47102 -L 47180:127.0.0.1:47180 -L 47181:127.0.0.1:47181 <host>`,
+then <http://127.0.0.1:47100> (Google's stand-in sends the browser back to that name, not `localhost`).
 
 The runtime image carries `ffmpeg` (D141), for media notes: a voice recording and a video are made
 web-safe with it (AAC/m4a; H.264/AAC mp4 plus a poster frame), and its absence is checked once at
@@ -63,7 +67,8 @@ each audiobook uploaded, one at a time, and lines it up with the book sentence b
 between readers and listeners then open at their sentence, without the cross-format margin of a
 chapter map (D46, D63). The recogniser runs as the server's own user, at the lowest priority
 (`nice -n 19`), with no network (the model is a directory in the image and `--offline` forbids a
-download), on ten-minute windows of each track (`--window`), and within the server's limits (above).
+download), on ten-minute windows of each track (`--window`), and within the server's limits
+(below, `TRANSCRIBE_COMMAND`).
 
 What it costs, measured on this host (docs/ALIGNMENT.md, "The recogniser in the deploy image"):
 
@@ -95,10 +100,19 @@ Settings (`deploy/.env`; the build ones take effect with `up --build`):
 
 ### Configuration
 
+The variables the server itself reads. Left out: `NODE_ENV`, which the image sets to `production`;
+`APNS_AUTHORITY`, for tests only; and `GOOGLE_AUTH_URL`, `GOOGLE_TOKEN_URL`, `GOOGLE_JWKS_URL` and
+`GOOGLE_ISSUERS`, Google's own unless the demo or a test points them at a stand-in. The GPU
+recogniser's settings are above. The deploy kit passes on only those `deploy/compose.yaml`
+lists, most of them set in `deploy/.env` with a `BOOKCLUB_` prefix; any other needs a compose override
+(docs/DEPLOY.md, "This host's own settings"). Cal (all but its embedding
+models), agents in chat, push and the privacy policy have their settings in docs/DEPLOY.md.
+
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `HOST`, `PORT` | `127.0.0.1`, `47100` (`0.0.0.0:8080` in the image) | where to listen |
 | `DATA_DIR` | `.data` (`/data` in the image) | everything the app keeps |
+| `WEB_DIST` | empty (`/app/web` in the image) | the directory of the built web app to serve; empty, the server serves no web app |
 | `PUBLIC_ORIGIN` | the request's origin | the address friends use; https makes cookies Secure. Set it explicitly behind a shared cache or CDN: unset, the app shell's share-card meta (D213) follows the request's `Host`, so its response varies by `Host` (marked `Vary: Host`) — a cache that pools several names behind one address could otherwise serve one visitor's copy of the page to another |
 | `ALLOWED_ORIGINS` | none | extra origins allowed to make state-changing requests |
 | `TRUST_PROXY` | `false` | which proxies may report the client's address and scheme (`X-Forwarded-*`): their addresses, ranges or `loopback` / `uniquelocal` / `linklocal`. Never every hop: a client could then choose its own address and walk past the sign-in limits |
@@ -112,10 +126,16 @@ Settings (`deploy/.env`; the build ones take effect with `up --build`):
 | `UPLOAD_EXPIRY_HOURS` | 168 | unfinished uploads are dropped after this |
 | `SIGNIN_ATTEMPTS` | `10` | per 15 minutes, per address and email (5× that per address); also the upstream's codes that sign nobody in, per address, before the rest are not redeemed (D116) |
 | `SCRYPT_LOG_N` | `17` | password hashing cost |
+| `WEB_SETUP` | `true` (`false` in the deploy kit) | whether the first visitor to `/setup` may create the owner on an empty instance. Off, the owner comes only from `bookclub create-owner` |
+| `CLUBS_OWNED_MAX` | `5` | how many clubs one account may own at once (D176); the next is refused (409 `club_limit`) |
 | `OPEN_SIGNUP` | `false` | lets a stranger create an account and a club with no invite at all, from the landing page's "Start a club" and `POST /api/auth/start` (D211). Off by default: an instance stays invite-only to join either way (D176), and self-hosters opt in to also starting one without a link from an existing member. Rate-limited per address, more tightly than joining with an invite |
 | `UPSTREAM_START_URL`, `UPSTREAM_EXCHANGE_URL`, `UPSTREAM_NAME` | unset | friends continue with an upstream account through its sign-in grant (client `book-club`; D14, D116). The sign-in and invite pages offer "Continue with `UPSTREAM_NAME`": the browser goes to `UPSTREAM_START_URL` with a state and a PKCE challenge (S256), the sign-in under way kept in a ten-minute cookie of this host's, and comes back to `/api/auth/upstream/callback` with a one-time code, which this server redeems at `UPSTREAM_EXCHANGE_URL` (JSON, 10 s, no redirects) for the person's id, name and verified address. Both http(s) addresses or neither: two, because the browser and the server may reach the upstream by different names (the demo stack's are the stand-in's published port and its compose name). The cookie adapter's `UPSTREAM_JWT_SECRET`, `UPSTREAM_JWT_ISSUER`, `UPSTREAM_JWT_AUDIENCE`, `UPSTREAM_COOKIE` and `UPSTREAM_LOGIN_URL` are gone: with any of them set, the server will not start. A session here, once started, stands on its own (an account deactivated upstream keeps its open sessions until an owner removes it); signing out here signs out here only, and Continue brings the person back through the upstream, without a form while they are signed in there. An upstream account joins clubs by invite before it can start one. Local accounts keep working beside it |
-| `TRANSCRIBE_COMMAND` | unset; in an image built with a recogniser (the deploy kit's), that recogniser | a speech recogniser run on each new audiobook for reading along (D46): it is given `--out FILE` and the track files and writes a `bookclub-transcript/1` document (tools/align/transcribe.py). An image built with `TRANSCRIBER_MODEL` carries one and sets this to `nice -n 19 /opt/align/venv/bin/python -I /opt/align/transcribe.py --model /opt/align/models/base.en --offline --threads 2` (below, "Reading along"); from source, `scripts/dev-stack.sh` points it at the venv of docs/ALIGNMENT.md when this host has it. Empty is off. It gets only PATH, HOME, the locale, TMPDIR, HF_HOME, XDG_CACHE_HOME and `TRANSCRIBE_*` from the environment (no secrets); one recogniser runs at a time, in a process group of its own (stopping it stops what it started), and is stopped at twice the audio's length (at least an hour). An audiobook gets two runs at most, counted across restarts (one more at a later start after a failure), and none once its owner removed its transcript; a run the server stops as it shuts down is given back, and shutting down never waits for the queue. A recogniser's transcript over 32 MiB, or with more words than the audio can hold (eight a second, plus 10,000), is refused, as an upload is; both are read and lined up in worker threads with time and memory limits (SA60). An owner uploads at most 10 transcripts an hour, one at a time (429 for a second at once); the server reads two at once (a third is told it is busy, 503, and tries again), and a transcript's body must arrive within the longer of 60 s and its length at 64 KiB/s (408 after). Every request must come in whole within ten minutes (D71). Limit its memory by wrapping the command (`prlimit`, `systemd-run --scope -p MemoryMax=`) or the container. Without it, the club owner uploads a transcript made elsewhere |
+| `UPSTREAM_PASSWORD_URL`, `UPSTREAM_PASSWORD_SECRET` | unset | an upstream account's password typed into this app's own sign-in form, checked at the upstream (D173; docs/DEPLOY.md, "One identity"). Both or neither, the secret 16 characters or more, and only with the two addresses above |
+| `APPLE_AUDIENCES` | unset | Sign in with Apple in the iOS app (D178): the `aud` values accepted, comma-separated, i.e. the app's bundle id |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` | unset | "Continue with Google" (D178). All three or none; the redirect address, `https://<your host>/api/auth/google/callback`, is registered with Google exactly |
+| `TRANSCRIBE_COMMAND` | unset; in an image built with a recogniser (the deploy kit's), that recogniser | a speech recogniser run on each new audiobook for reading along (D46): it is given `--out FILE` and the track files and writes a `bookclub-transcript/1` document (tools/align/transcribe.py). An image built with `TRANSCRIBER_MODEL` carries one and sets this to `/opt/align/venv/bin/python -I /opt/align/transcribe_remote.py nice -n 19 /opt/align/venv/bin/python -I /opt/align/transcribe.py --model /opt/align/models/base.en --offline --threads 2` (above, "Reading along"; `transcribe_remote.py` only runs the rest unless a GPU recogniser is set); from source, `scripts/dev-stack.sh` points it at the venv of docs/ALIGNMENT.md when this host has it. Empty is off. It gets only PATH, HOME, the locale, TMPDIR, HF_HOME, XDG_CACHE_HOME and `TRANSCRIBE_*` from the environment (no secrets); one recogniser runs at a time, in a process group of its own (stopping it stops what it started), and is stopped at twice the audio's length (at least an hour). An audiobook gets two runs at most, counted across restarts (one more at a later start after a failure), and none once its owner removed its transcript; a run the server stops as it shuts down is given back, and shutting down never waits for the queue. A recogniser's transcript over 32 MiB, or with more words than the audio can hold (eight a second, plus 10,000), is refused, as an upload is; both are read and lined up in worker threads with time and memory limits (SA60). An owner uploads at most 10 transcripts an hour, one at a time (429 for a second at once); the server reads two at once (a third is told it is busy, 503, and tries again), and a transcript's body must arrive within the longer of 60 s and its length at 64 KiB/s (408 after). Every request must come in whole within ten minutes (D71). Limit its memory by wrapping the command (`prlimit`, `systemd-run --scope -p MemoryMax=`) or the container. Without it, the club owner uploads a transcript made elsewhere |
 | `TRANSCRIBE_MAX_HOURS` | 100 | the longest audiobook, in hours, the recogniser reads by itself (War and Peace is 61 h): a run may take twice the audio's length, so a longer upload would hold every other audiobook's for days; its owner can still give it a transcript. A transcript the owner gives or removes while the recogniser reads that audiobook stops the run (D79) |
+| `OPENAI_EMBEDDING_MODEL`, `GOOGLE_EMBEDDING_MODEL` | `text-embedding-3-small`, `gemini-embedding-001` | the model Cal's embeddings come from when `CAL_EMBEDDING_PROVIDER` (docs/DEPLOY.md) is `openai` or `gemini` |
 | `SEED_DEMO`, `DEMO_ASSETS` | off | seed the demo club from the books baked into the demo image |
 | `LOG_LEVEL` | `info` | pino level |
 | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | unset | voice channels and listening together (D153), self-hosted LiveKit. All three or none; voice is absent from the UI (`GET /api/livekit/config` says `enabled: false`) until they are all set. `LIVEKIT_URL` is the address the *browser* dials (its own wss or, in dev, `ws://127.0.0.1:<port>`); this server never connects to it, only mints tokens and verifies its optional webhook (docs/DEPLOY.md, "Voice and listening together") |
@@ -144,6 +164,8 @@ bookclub seed                                    # the demo club, into an empty 
 bookclub deleted                                 # disbanded clubs and removed books, still recoverable (D179)
 bookclub undelete (--club ID | --book ID)        # bring one back, as it was
 bookclub purge (--club ID | --book ID)           # remove a disbanded club or a removed book for good, with its files
+bookclub narrator-voice <show|design|set|calibrate|say|remove> [--book ID] ...   # the voice Cal answers a book's listeners in (D223, docs/DEPLOY.md)
+bookclub reports [--club ID]                     # members' reports, one JSON line each (D264)
 bookclub clubs                                   # every club: its plan, members and what it stores (D208)
 bookclub club-plan --club ID --plan pro [--until YYYY-MM-DD]   # Club Pro, for good or through a day (UTC)
 bookclub club-plan --club ID --plan free         # back on the free plan; nothing is taken away
@@ -246,7 +268,7 @@ What to know:
 
 | Command | What runs |
 |---------|-----------|
-| `pnpm test` | vitest in `packages/shared`, `packages/epub`, `apps/web` (jsdom), `apps/server` (real HTTP, sockets, SQLite and files in temp dirs) |
+| `pnpm test` | vitest in `packages/shared`, `packages/epub`, `apps/web` (jsdom), `apps/mobile`, `apps/server` (real HTTP, sockets, SQLite and files in temp dirs) |
 | `pnpm test:coverage` | the same with line coverage (text summary per package) |
 | `pnpm typecheck`, `pnpm lint` | `tsrs` per package; oxlint with type-aware rules, zero warnings allowed |
 | `pnpm e2e` | Playwright against `BOOKCLUB_URL` (default `http://127.0.0.1:47100`): `chromium-desktop` and `webkit-iphone` (iPhone 15), 4 workers, no retries |
@@ -280,12 +302,17 @@ test environment, not of the app:
 |------|------------------------------------------|--------------------------------------|
 | `audio.spec` "seeking uses HTTP range requests answered with 206" | Playwright's Linux WebKit plays media through GStreamer, which fetches a track whole, with no `Range` header (Safari on iOS does send ranges) | "tracks answer byte-range requests with 206, as iOS Safari asks for them" runs in both projects |
 | `touch.spec` "a swipe turns the page, and the next tap still works" | Playwright can send a moving touch only through Chromium's DevTools protocol; in WebKit it can only tap | "a tap on the right of the page turns it…" runs with real touch in both projects |
+| `live.spec` "voice channels (D153-D154)" and "auto-pause on interruption pauses the party for everyone…" | They need a microphone that is heard: Chromium's fake audio device plays a tone (`e2e/playwright.config.ts`), and Playwright's Linux WebKit has no microphone to give | nothing in WebKit; `apps/server/test/livekit.test.ts` and `packages/shared/src/live/autopause.test.ts` cover the server's side and the auto-pause rules |
 
 ## Troubleshooting
 
-- **Image build fails downloading packages ("error (23)")**: this host's bridge network drops
-  long downloads, so the build uses the host network (`build.network: host`) and BuildKit caches
-  for the pnpm store (D36). Retry the build; cached layers make it quick.
+- **Image build fails downloading packages ("error (23)")**: the host's bridge network drops
+  long downloads. Retry the build; BuildKit caches the pnpm store (D36) and cached layers make it
+  quick. If it keeps failing, build with the host's network (`build.network: host`) from an override
+  of your own: `compose.yaml` says how, beside `build:`. For the deploy kit, build as
+  `deploy/auto-deploy.sh` does, with the compose files your host uses:
+  `docker compose -f deploy/compose.yaml -f <your override> --env-file deploy/.env build --print --build-arg "BOOKCLUB_REVISION=$(git rev-parse HEAD)" | docker buildx bake --file - --allow=network.host --progress=quiet`,
+  then start it with the same files and `up -d --no-build --wait`.
 - **A book stays "Preparing…"**: ingest runs one job at a time in the background; a restart
   re-queues interrupted ones. `docker compose logs app` shows `ingest failed` with the reason for
   a file that could not be read (it is shown on the book page too).

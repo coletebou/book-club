@@ -40,12 +40,18 @@ tarball still exists for drills and moving hosts (D127).
 ```
 apps/server      Fastify server: config, db, routes, ws, ingest, CLI (seed, backup, restore)
 apps/web         React SPA: pages, reader engines (EPUB paginator, PDF, audio), service worker
+apps/mobile      Expo iOS app: a native shell around apps/web (section 16, "The iOS app")
 packages/shared  zod API schemas, timeline maths, read ranges, Range parsing, natural sort, constants
 packages/epub    EPUB parsing (container, OPF, nav/NCX), path resolution, TOC↔spine matching,
                  XHTML sanitising/normalising, text measurement, boilerplate detection
 e2e              Playwright suite (Chromium desktop + WebKit iPhone), fixtures, helpers
-scripts          fixture builders, backup/restore/offsite drills
+tools            speech recogniser and GPU service, demo stand-ins, OTA planner, number check
+deploy           the single-host deploy kit (docs/DEPLOY.md)
+scripts          dev stack, CI's test and typecheck runners, fixture builders, the deploy drill
 docs             INTENT, ARCHITECTURE, DECISIONS, TRACEABILITY, REVIEW, RUNBOOK
+fixtures         sample books, audio, text and a transcript, for the tests and the demo
+patches          pnpm patches to expo-audio, expo-modules-autolinking and react-native-webview
+.github          workflows: checks, performance, Playwright, deploy, the iOS app's over-the-air update
 ```
 
 ## 3. Domain model
@@ -315,8 +321,9 @@ script source at all, on top of sanitising and the iframe sandbox.
 
 ## 14. Deployment
 
-`compose.yaml` (project `bookclubv2`) runs one container from a multi-stage `Dockerfile`, published
-on `127.0.0.1:47100` only, with one volume for `DATA_DIR`. The `demo` image target bakes in the
+`compose.yaml` (project `bookclubv2`) runs the app as one container from a multi-stage `Dockerfile`,
+published on `127.0.0.1:47100` only, with one volume for `DATA_DIR`; beside it, for the demo, run a
+dev LiveKit and stand-ins for the upstream, Google and a chat agent. The `demo` image target bakes in the
 public-domain demo books (verified by checksum) and seeds a demo club on an empty volume.
 
 **Backups** (D125-D129, `cli/backup.ts` and `cli/backup-set.ts`). Daily, the `backup` compose
@@ -328,9 +335,9 @@ strict as the single-file restore it sits beside: the snapshot's database is che
 it names must be present, and only regular files land beside the data. `bookclub backup --out
 FILE` / `restore --from FILE` (one tarball) still exist for a drill or a move to a new host. A
 systemd timer (`deploy/offsite/bookclub-offsite-s3.*`) `aws s3 sync`s the incremental set to S3 as
-a second, independent copy after the daily backup, without delete rights (D129). All three paths
-— incremental set, single file, and S3 — are exercised by `scripts/deploy-drill.sh`. The runbook
-has the single-host TLS recipe.
+a second, independent copy after the daily backup, without delete rights (D129). The incremental
+set and the single file are exercised by `scripts/deploy-drill.sh`; S3 is not. `docs/DEPLOY.md` has
+the single-host TLS recipe.
 
 ## 15. Testing
 
@@ -515,10 +522,12 @@ web app, unchanged; nothing here reimplements them (D130-D139).
   `navigator.mediaSession` is similarly stood in for (`NativeMediaSession`), so the existing
   lock-screen effects, which do nothing in a plain WKWebView, run unchanged and tell native what to
   show.
-- **Auth for native playback** (D133): no signed URL, no manual header. `sharedCookiesEnabled` on
+- **Auth for native playback** (D133, D219): `sharedCookiesEnabled` on
   the WebView keeps WKWebView's cookie store and `NSHTTPCookieStorage.sharedHTTPCookieStorage` in
-  sync both ways; `AVURLAsset` and the app's own `fetch` calls consult that same store by default,
-  so the session cookie set by signing in inside the page already authenticates native requests.
+  sync both ways; the app's own `fetch` calls consult that same store by default,
+  so the session cookie set by signing in inside the page already authenticates them. AVPlayer's
+  requests carry no session cookie, so a streamed track carries a media ticket in a request header
+  instead (`apps/mobile/src/audio/mediaTicket.ts`).
 - **Offline reading** (D135): WKAppBoundDomains (a custom config plugin,
   `apps/mobile/plugins/with-app-bound-domains.ts`) makes the service worker (section 9) reliable
   inside WKWebView; `onShouldStartLoadWithRequest` sends anything outside the server's own host to

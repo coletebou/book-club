@@ -37,9 +37,9 @@ WebView does badly on iOS (D130-D139, `docs/DECISIONS.md`):
   `NativeMediaSession` in for `navigator.mediaSession` (absent in WKWebView), so
   `AudioProvider`'s existing lock-screen effects run unchanged and simply end up telling native
   what to show. The web-side bridge is unit-tested in
-  `apps/web/src/player/native-bridge.test.ts`; `apps/mobile`'s half has no native build available
-  to unit-test against (no Jest/Detox here; D139), and is instead verified in the simulator
-  (below).
+  `apps/web/src/player/native-bridge.test.ts`; `apps/mobile`'s half is unit-tested against mocked
+  Expo modules (`src/audio/NativeAudioEngine.test.ts`), with no native build in it (no Jest/Detox
+  here; D139), and is verified for real in the simulator (below).
 - **Speed** (D195): any 0.05 step from 0.5× to 3×. The engine keeps the speed the page chose and
   gives it to each new track's player as it is made, with pitch correction at `high` (spectral).
   expo-audio's iOS `setPlaybackRate` caps every rate at 2.0; `patches/expo-audio@58.0.10.patch`
@@ -53,10 +53,9 @@ WebView does badly on iOS (D130-D139, `docs/DECISIONS.md`):
   paragraph is the original design, still true for the app's own requests: nothing bespoke. `sharedCookiesEnabled` on the `<WebView>`
   mirrors cookies between WKWebView's own store and `NSHTTPCookieStorage.sharedHTTPCookieStorage`
   in both directions (confirmed by reading react-native-webview's iOS implementation, not assumed)
-  — the session cookie set by signing in inside the page lands there too, and `AVURLAsset`
-  (`expo-audio`) and this app's own `fetch` calls both consult that same store by default on iOS.
-  A track's URL is handed to native exactly as the page already has it; no signed URL, no manual
-  `Cookie` header.
+  — the session cookie set by signing in inside the page lands there too, and this app's
+  own `fetch` calls consult that same store by default on iOS.
+  A track's URL is handed to native exactly as the page already has it; no signed URL.
 - **Offline reading** (D135): WKWebView's service worker support is unreliable without
   App-Bound Domains. `plugins/with-app-bound-domains.ts` sets `WKAppBoundDomains` in Info.plist
   (the production host plus whatever `BOOKCLUB_SERVER_URL` points a dev build at); the `<WebView>`
@@ -84,8 +83,8 @@ WebView does badly on iOS (D130-D139, `docs/DECISIONS.md`):
   the page, which redeems them with `POST /api/auth/app-code` *inside the WebView*, so the session
   cookie lands in the shared cookie store (D133) rather than the ephemeral browser session.
   Unit-tested on the web side (`apps/web/src/auth/native-auth-bridge.test.ts`,
-  `apps/web/src/pages/SignInPage.providers.test.tsx`); the native glue has no native build
-  available to unit-test against here either (D139 again), verified in the simulator.
+  `apps/web/src/pages/SignInPage.providers.test.tsx`); the native glue has no unit
+  tests (D139 again) and is verified in the simulator.
 
 ## Building
 
@@ -121,8 +120,8 @@ built web app it serves) running directly on the build Mac itself — Node only,
 `127.0.0.1:47140`, which the iOS **Simulator** (not a device) reaches as the Mac's own loopback:
 
 ```bash
-cd apps/web && npm run build   # or: pnpm --filter @bookclub/web build, from a full checkout
-cd apps/server && WEB_DIST=../web/dist PORT=47140 SEED_DEMO=true npm run build && node dist/main.mjs
+(cd apps/web && npm run build)   # or: pnpm --filter @bookclub/web build, from a full checkout
+cd apps/server && npm run build && WEB_DIST=../web/dist PORT=47140 SEED_DEMO=true node dist/main.mjs
 ```
 
 ### TestFlight
@@ -298,7 +297,8 @@ its own, never an update to this one.
   cap/eviction policy once a club has more than one long audiobook's worth of local files.
 - No Jest/Detox/XCUITest project here (D139): verification is the scripted simulator run plus a
   manual screenshot pass, not an automated UI test suite, which would need its own setup on the
-  build Mac. The web-side bridge is unit-tested; the native glue is not, beyond typecheck.
+  build Mac. Both sides of the audio bridge have Vitest unit tests, the native side's with Expo's modules
+  mocked; the sign-in bridge has them on the web side only. No unit test or CI job runs a native build.
 
 ## Widgets and the Live Activity (D188, D189)
 

@@ -190,7 +190,8 @@ and 97.6 %, a phrase of chapter IV misheard).
 
 **Decoding.** PyAV, which faster-whisper needs anyway, decodes with FFmpeg's own libraries: these
 MP3s come out sample for sample as the `ffmpeg` program gave them (and so the same transcripts),
-so the image carries no ffmpeg (Debian's adds 481 MB). A file is opened only as one of the audio
+so the recogniser needs no ffmpeg (Debian's adds 481 MB; the image carries it since D141, for media
+notes). A file is opened only as one of the audio
 formats the server takes and only from itself: FFmpeg's playlist and concatenation formats, which
 read other files or the network, are not on the list.
 

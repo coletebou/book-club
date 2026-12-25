@@ -7,7 +7,7 @@ restore drill, all documented and tested locally." Decision D51. The kit is [dep
 |------|------|
 | `deploy/compose.yaml` | the app (the `runtime` image, no demo data, reachable only through the proxy), Caddy (HTTPS on ports 80 and 443, certificates from Let's Encrypt, renewed by Caddy), and a backup service |
 | `deploy/Caddyfile` | the site: TLS, HSTS, a reverse proxy to the app (WebSockets and long uploads pass through) |
-| `deploy/.env.example` | every setting: the address, the TLS e-mail, where backups go and how many to keep, and each optional feature |
+| `deploy/.env.example` | the settings most hosts need: the address, the TLS e-mail, where backups go and how many to keep, and most optional features (`deploy/compose.yaml` has the rest) |
 | `deploy/compose.host-proxy.yaml` | with `compose.yaml`, for a host whose own web server already holds ports 80 and 443: no Caddy, the app on the host's loopback |
 | `deploy/nginx/books.example.org.conf` | that site in nginx: certbot's certificate, HSTS, the WebSocket and uploads passed through, media unbuffered |
 | `deploy/livekit/livekit.yaml.template`, `deploy/livekit/generate-config.sh` | voice channels and listening together (D153-D159): the self-hosted LiveKit server's config, generated from `deploy/.env`, never edited by hand |
@@ -94,7 +94,7 @@ fast-forward) never touches them:
 
 | Where | What |
 |-------|------|
-| `deploy/.env` (in the clone, git-ignored, mode 600) | every setting the stack reads (`deploy/.env.example` lists them), including its secrets |
+| `deploy/.env` (in the clone, git-ignored, mode 600) | every setting the stack reads (`deploy/.env.example` lists most; `deploy/compose.yaml` has the rest), including its secrets |
 | `deploy/backups/`, `deploy/livekit/livekit.yaml` (git-ignored) | the backup set; LiveKit's generated config |
 | `~/.config/book-club/auto-deploy.env` (outside the clone) | the automatic deploy's own settings: this host's clone, its public address, and the compose files it runs, including the host's own override below (`deploy/auto-deploy.sh` documents each) |
 | `~/.config/book-club/compose.host.yaml` (outside the clone) | a compose override with whatever only this host has, such as a name for a private model gateway on the host's own network |
@@ -793,8 +793,8 @@ docker compose -f deploy/compose.yaml --env-file deploy/.env run --rm --no-deps 
 ```
 
 Tested for real against a local S3-API-compatible server (sync up, sync down, `restore
---from-set`, the restored app serving the same club, book and progress) — see the drill below and
-docs/RUNBOOK.md.
+--from-set`, the restored app serving the same club, book and progress), by hand (D129): the drill
+below does not cover S3.
 
 ## The drill
 
@@ -859,10 +859,11 @@ DRILL PASSED in 60s
 ## Checks and automatic deploys
 
 **Checks.** `.github/workflows/check.yml` runs on GitHub-hosted runners (`ubuntu-latest`) for every
-pull request, and is reused by the deploy workflow for master. It installs the frozen lockfile, runs
+pull request, and is reused by the deploy workflow for master. It checks that no decision or
+migration number is used twice, installs the frozen lockfile, runs
 `oxlint` with its type-aware rules (D231), sequential TypeScript checks, every non-E2E test suite,
-the OTA classifier's tests, the recogniser tools' tests and the deployment script's
-scratch-repository regression tests.
+the OTA classifier's and the numbering check's tests, the recogniser tools' tests, the deployment
+script's scratch-repository regression tests and the test that keeps provider keys out of the dev stack.
 Browser E2E (`e2e.yml`, run by hand: the demo stack and Playwright on a GitHub-hosted runner),
 coverage and a native archive remain separate developer/release tasks, not this basic gate.
 
@@ -887,8 +888,8 @@ the measurements per file. `scripts/typecheck-ci.sh` checks every workspace proj
 sequentially with tsrs (D230), a native compiler that needs no heap flags (about 300 MB at most).
 
 **Who can run what.** No code from a pull request ever runs on a machine of the project's own:
-`check.yml` is the only workflow a pull request triggers, and it names no self-hosted runner. The
-repository requires a maintainer's approval before workflows run for any outside contributor's pull
+`check.yml` and `performance.yml` are the only workflows a pull request triggers, and neither names a
+self-hosted runner. The repository requires a maintainer's approval before workflows run for any outside contributor's pull
 request, so a pull request that adds a workflow of its own waits for someone to read it first.
 
 **Deploys.** `deploy.yml` runs only on master pushes (or a manual run on master): never
